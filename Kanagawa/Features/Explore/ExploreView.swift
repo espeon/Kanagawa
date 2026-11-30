@@ -1,0 +1,220 @@
+import KanagawaCore
+import KanagawaDesign
+import SwiftUI
+
+struct ExploreView: View {
+    @Environment(PlaybackStore.self) private var playbackStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var shelves: [BrowseShelf] = []
+    @State private var categoryTiles: [BrowseCategoryTile] = []
+    @State private var continuationToken: String?
+    @State private var isLoading = false
+    @State private var isLoadingMore = false
+    @State private var errorMessage: String?
+    @State private var ambientColor = Color(red: 0.16, green: 0.24, blue: 0.48)
+
+    var body: some View {
+        NavigationStack {
+            ZStack(alignment: .top) {
+                LinearGradient(
+                    colors: [
+                        ambientColor.opacity(0.36),
+                        ambientColor.opacity(0.10),
+                        .clear
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 280)
+                .ignoresSafeArea(edges: .top)
+                .allowsHitTesting(false)
+
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: shelfSpacing) {
+                        #if os(macOS)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Explore")
+                                .font(.largeTitle.weight(.bold))
+                                .tracking(-0.6)
+                            Text("New releases, charts, and moods")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 28)
+                        .padding(.top, 10)
+                        #endif
+
+                        if !categoryTiles.isEmpty {
+                            categoryTilesStrip
+                        }
+
+                        if isLoading && shelves.isEmpty {
+                            ProgressView("Loading Explore…")
+                                .frame(maxWidth: .infinity, minHeight: 240)
+                        } else if let errorMessage, shelves.isEmpty {
+                            ContentUnavailableView(
+                                "Couldn’t Load Explore",
+                                systemImage: "wifi.exclamationmark",
+                                description: Text(errorMessage)
+                            )
+                        } else {
+                            ForEach(shelves) { shelf in
+                                BrowseShelfView(shelf: shelf)
+                            }
+
+                            if let token = continuationToken {
+                                Color.clear
+                                    .frame(height: 1)
+                                    .id(token)
+                                    .onAppear {
+                                        Task { await loadMore(token: token) }
+                                    }
+                            }
+
+                            if isLoadingMore {
+                                HStack {
+                                    Spacer()
+                                    ProgressView()
+                                    Spacer()
+                                }
+                                .padding(.vertical, 12)
+                            }
+                        }
+                    }
+                    .padding(.top, isDesktop ? 12 : 16)
+                    .padding(.bottom, isDesktop ? 110 : 100)
+                }
+            }
+            #if os(iOS)
+            .navigationTitle("Explore")
+            #else
+            .navigationTitle("")
+            #endif
+            .withBrowseDestinations()
+            #if os(macOS)
+            .toolbar {
+                ToolbarItem(placement: .platformTrailing) {
+                    Button("Refresh", systemImage: "arrow.clockwise") {
+                        Task { await loadFeed(force: true) }
+                    }
+                    .disabled(isLoading)
+                }
+            }
+            #endif
+            .refreshable {
+                await loadFeed(force: true)
+            }
+            .task {
+                await loadFeed(force: false)
+            }
+            .task(id: playbackStore.playbackState.currentTrack?.artworkURL) {
+                guard let url = playbackStore.playbackState.currentTrack?.artworkURL else { return }
+                if let extracted = await ArtworkColorExtractor.shared.prominentColor(for: url) {
+                    withAnimation(reduceMotion ? .easeInOut(duration: 0.25) : KanagawaSprings.state) {
+                        ambientColor = extracted.color
+                    }
+                }
+            }
+        }
+    }
+
+    private func loadFeed(force: Bool) async {
+        guard force || shelves.isEmpty else { return }
+        isLoading = true
+        errorMessage = nil
+        do {
+            let page = try await playbackStore.backend.fetchExploreFeedPage(continuation: nil)
+            shelves = page.shelves
+            if !page.categoryTiles.isEmpty {
+                categoryTiles = page.categoryTiles
+            }
+            continuationToken = page.continuation
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+
+    private var categoryTilesStrip: some View {
+        let pad: CGFloat = isDesktop ? 28 : 20
+
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 12) {
+                ForEach(categoryTiles) { tile in
+                    NavigationLink(
+                        value: DiscographyRoute(
+                            title: tile.title,
+                            browseID: tile.browseID,
+                            params: tile.params,
+                            initialItems: []
+                        )
+                    ) {
+                        HStack(spacing: 0) {
+                            Rectangle()
+                                .fill(tileAccentColor(for: tile))
+                                .frame(width: 5)
+
+                            Text(tile.title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .padding(.horizontal, 14)
+                        }
+                        .frame(height: 44)
+                        .clipShape(.rect(cornerRadius: 10))
+                        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 10))
+                    }
+                    .buttonStyle(.tactile)
+                }
+            }
+            .padding(.horizontal, pad)
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func tileAccentColor(for tile: BrowseCategoryTile) -> Color {
+        guard let argb = tile.accentColorARGB else {
+            return .accentColor
+        }
+        let r = Double((argb >> 16) & 0xFF) / 255.0
+        let g = Double((argb >> 8) & 0xFF) / 255.0
+        let b = Double(argb & 0xFF) / 255.0
+        return Color(red: r, green: g, blue: b)
+    }
+
+    private func loadMore(token: String) async {
+        guard !isLoadingMore, continuationToken == token else { return }
+        isLoadingMore = true
+        defer { isLoadingMore = false }
+
+        do {
+            let page = try await playbackStore.backend.fetchExploreFeedPage(continuation: token)
+            let existingTitles = Set(shelves.map(\.title))
+            let existingIDs = Set(shelves.map(\.id))
+            let additions = page.shelves.filter {
+                !existingTitles.contains($0.title) && !existingIDs.contains($0.id)
+            }
+            shelves.append(contentsOf: additions)
+            if let next = page.continuation, next != token, !additions.isEmpty {
+                continuationToken = next
+            } else {
+                continuationToken = nil
+            }
+        } catch {
+            continuationToken = nil
+        }
+    }
+
+    private var isDesktop: Bool {
+        #if os(macOS)
+        true
+        #else
+        false
+        #endif
+    }
+
+    private var shelfSpacing: CGFloat {
+        isDesktop ? 34 : 28
+    }
+}

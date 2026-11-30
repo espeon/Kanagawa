@@ -1,0 +1,15 @@
+{
+  "originHash" : "0b01ea7614f69abcb7518697ac761d127da46bac4c167106fb59ddb3d3f79713",
+  "pins" : [
+    {
+      "identity" : "swiftytube",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/SwiftyMedia/SwiftyTube.git",
+      "state" : {
+        "revision" : "ce5dabc27810703e10b591fdad2f54f83487acc8",
+        "version" : "0.1.0"
+      }
+    }
+  ],
+  "version" : 3
+}

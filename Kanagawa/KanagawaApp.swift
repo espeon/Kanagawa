@@ -1,32 +1,125 @@
-//
-//  KanagawaApp.swift
-//  Kanagawa
-//
-//  Created by Natalie on 11/28/26.
-//
-
-import SwiftUI
+import KanagawaAudio
+import KanagawaCore
 import SwiftData
+import SwiftUI
 
 @main
 struct KanagawaApp: App {
-    var sharedModelContainer: ModelContainer = {
+    private let sharedModelContainer: ModelContainer
+    @State private var playbackStore: PlaybackStore
+    @State private var libraryStore: LibraryStore
+    @State private var downloadStore: DownloadStore
+
+    init() {
+        URLCache.shared = URLCache(
+            memoryCapacity: 64 * 1024 * 1024,
+            diskCapacity: 256 * 1024 * 1024
+        )
+
         let schema = Schema([
-            Item.self,
+            SavedTrackEntity.self,
+            SavedAlbumEntity.self,
+            SavedPlaylistEntity.self,
+            PlayHistoryEntity.self,
+            DownloadedTrackEntity.self,
+            RecentlyViewedEntity.self
         ])
         let modelConfiguration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
 
+        let container: ModelContainer
         do {
-            return try ModelContainer(for: schema, configurations: [modelConfiguration])
+            container = try ModelContainer(for: schema, configurations: [modelConfiguration])
         } catch {
             fatalError("Could not create ModelContainer: \(error)")
         }
-    }()
+        self.sharedModelContainer = container
+
+        let sharedCache = ProgressiveRangeCache()
+        let pipeline = AudioPipeline(cache: sharedCache)
+        let playback = PlaybackStore(pipeline: pipeline)
+        let library = LibraryStore(modelContext: container.mainContext, backend: playback.backend)
+        let downloads = DownloadStore(
+            modelContext: container.mainContext,
+            backend: playback.backend,
+            cache: sharedCache
+        )
+        playback.onTrackStarted = { track in
+            library.recordPlay(track)
+        }
+        playback.localDownloadLookup = { trackID in
+            downloads.localPlaybackDescriptor(for: trackID)
+        }
+
+        _playbackStore = State(initialValue: playback)
+        _libraryStore = State(initialValue: library)
+        _downloadStore = State(initialValue: downloads)
+    }
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            ContentView(
+                playbackStore: playbackStore,
+                libraryStore: libraryStore,
+                downloadStore: downloadStore
+            )
         }
+        #if os(macOS)
+        .defaultSize(width: 1120, height: 760)
+        .commands {
+            CommandMenu("Playback") {
+                Button(playbackStore.playbackState.isPlaying ? "Pause" : "Play") {
+                    playbackStore.togglePlayPause()
+                }
+                .disabled(playbackStore.playbackState.currentTrack == nil)
+
+                Button("Next Track") {
+                    playbackStore.nextTrack()
+                }
+                .keyboardShortcut(.rightArrow, modifiers: .command)
+                .disabled(playbackStore.playbackState.currentTrack == nil)
+
+                Button("Previous Track") {
+                    playbackStore.previousTrack()
+                }
+                .keyboardShortcut(.leftArrow, modifiers: .command)
+                .disabled(playbackStore.playbackState.currentTrack == nil)
+
+                Divider()
+
+                Button(playbackStore.isNowPlayingPresented ? "Exit Full Screen Player" : "Full Screen Player") {
+                    withAnimation(.snappy(duration: 0.26)) {
+                        playbackStore.isNowPlayingPresented.toggle()
+                    }
+                }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+                .disabled(playbackStore.playbackState.currentTrack == nil)
+
+                Divider()
+
+                Button("Volume Up") {
+                    playbackStore.volume = min(playbackStore.volume + 0.08, 1.0)
+                }
+                .keyboardShortcut(.upArrow, modifiers: .command)
+
+                Button("Volume Down") {
+                    playbackStore.volume = max(playbackStore.volume - 0.08, 0.0)
+                }
+                .keyboardShortcut(.downArrow, modifiers: .command)
+
+                Button("Jump to Search") {
+                    NotificationCenter.default.post(name: Notification.Name("kanagawa.focusSearch"), object: nil)
+                }
+                .keyboardShortcut("l", modifiers: .command)
+            }
+        }
+        #endif
         .modelContainer(sharedModelContainer)
+
+        #if os(macOS)
+        MenuBarExtra("Kanagawa", systemImage: playbackStore.playbackState.isPlaying ? "waveform" : "music.note") {
+            MacMenuBarPlayerView(playbackStore: playbackStore, libraryStore: libraryStore)
+        }
+        .menuBarExtraStyle(.window)
+        #endif
     }
 }

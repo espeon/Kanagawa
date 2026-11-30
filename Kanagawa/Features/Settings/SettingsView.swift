@@ -1,0 +1,187 @@
+import KanagawaCore
+import KanagawaDesign
+import SwiftUI
+
+struct SettingsView: View {
+    @Environment(PlaybackStore.self) private var playbackStore
+    @Environment(DownloadStore.self) private var downloadStore
+    @Environment(\.dismiss) private var dismiss
+
+    @AppStorage("scrubberStyle") private var scrubberStyleRaw: String = ScrubberStyle.apple.rawValue
+    @AppStorage("scrubberEasterEggUnlocked") private var scrubberEasterEggUnlocked = false
+
+    @State private var isSignInPresented = false
+    @State private var versionTapCount = 0
+    @State private var unlockHapticTrigger = 0
+    @State private var cacheBytes: Int64 = 0
+
+    private var appVersionText: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "1.0"
+        let build = info?["CFBundleVersion"] as? String ?? "1"
+        return "\(version) (\(build))"
+    }
+
+    var body: some View {
+        @Bindable var store = playbackStore
+        @Bindable var downloads = downloadStore
+
+        NavigationStack {
+            Form {
+                Section("Account") {
+                    if playbackStore.isRestoringSession {
+                        HStack(spacing: 12) {
+                            ProgressView()
+                            Text("Restoring Google session…")
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if let account = playbackStore.account {
+                        HStack(spacing: 12) {
+                            AsyncImage(url: account.avatarURL) { phase in
+                                if let image = phase.image {
+                                    image.resizable().scaledToFill()
+                                } else {
+                                    Image(systemName: "person.crop.circle.fill")
+                                        .resizable()
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .frame(width: 44, height: 44)
+                            .clipShape(.circle)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(account.name)
+                                    .font(.body.weight(.semibold))
+                                if let detail = account.email ?? account.channelHandle {
+                                    Text(detail)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+
+                        Button("Sign Out", role: .destructive) {
+                            Task { await playbackStore.signOut() }
+                        }
+                    } else {
+                        Button("Sign in with Google", systemImage: "person.crop.circle.badge.plus") {
+                            isSignInPresented = true
+                        }
+                    }
+                }
+
+                Section("Audio") {
+                    Toggle("Loudness Normalization", isOn: $store.loudnessNormalizationEnabled)
+
+                    NavigationLink {
+                        EQSheetView()
+                    } label: {
+                        LabeledContent("Equalizer") {
+                            Text(
+                                playbackStore.eqConfiguration.isEnabled
+                                    ? playbackStore.eqConfiguration.preset.displayName
+                                    : "Off"
+                            )
+                        }
+                    }
+
+                    if let stream = playbackStore.activeStream {
+                        LabeledContent("Active Stream") {
+                            Text("\(stream.container.displayName) • itag \(stream.itag)")
+                        }
+                        LabeledContent("Bitrate & Client") {
+                            Text("\(stream.bitrate / 1000) kbps • \(stream.clientName)")
+                        }
+                        if let lufs = stream.loudnessDb {
+                            LabeledContent("Track Loudness") {
+                                Text("\(String(format: "%.1f", lufs)) LUFS")
+                            }
+                        }
+                    }
+                }
+
+                Section("Storage & Downloads") {
+                    LabeledContent("Offline Downloads") {
+                        Text(ByteCountFormatter.string(fromByteCount: downloadStore.totalDownloadedBytes, countStyle: .file))
+                    }
+
+                    Picker("Storage Cap", selection: $downloads.storageCapMB) {
+                        Text("512 MB").tag(512)
+                        Text("1 GB").tag(1024)
+                        Text("2 GB").tag(2048)
+                        Text("5 GB").tag(5120)
+                        Text("Unlimited").tag(0)
+                    }
+
+                    LabeledContent("Stream Cache") {
+                        Text(ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file))
+                    }
+
+                    Button("Clear Stream Cache") {
+                        Task {
+                            await downloadStore.clearStreamCache()
+                            cacheBytes = await downloadStore.streamCacheBytes()
+                        }
+                    }
+
+                    Button("Remove All Downloads", role: .destructive) {
+                        downloadStore.removeAllDownloads()
+                    }
+                    .disabled(downloadStore.downloadedTrackIDs.isEmpty)
+                }
+
+                if scrubberEasterEggUnlocked {
+                    Section("Scrubber") {
+                        Picker("Style", selection: $scrubberStyleRaw) {
+                            Text("Apple").tag(ScrubberStyle.apple.rawValue)
+                            Text("Squiggly (M3)").tag(ScrubberStyle.squiggly.rawValue)
+                        }
+                    }
+                }
+
+                Section("About") {
+                    LabeledContent("Version", value: appVersionText)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            handleVersionTap()
+                        }
+                }
+            }
+            #if os(macOS)
+            .formStyle(.grouped)
+            #endif
+            .navigationTitle("Settings")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .task {
+                cacheBytes = await downloadStore.streamCacheBytes()
+            }
+            #if canImport(WebKit)
+            .sheet(isPresented: $isSignInPresented) {
+                GoogleSignInSheet()
+            }
+            #endif
+            .sensoryFeedback(.success, trigger: unlockHapticTrigger)
+        }
+        #if os(macOS)
+        .frame(minWidth: 460, minHeight: 520)
+        #endif
+    }
+
+    private func handleVersionTap() {
+        guard !scrubberEasterEggUnlocked else { return }
+        versionTapCount += 1
+        if versionTapCount >= 7 {
+            scrubberEasterEggUnlocked = true
+            scrubberStyleRaw = ScrubberStyle.squiggly.rawValue
+            versionTapCount = 0
+            unlockHapticTrigger += 1
+        }
+    }
+}

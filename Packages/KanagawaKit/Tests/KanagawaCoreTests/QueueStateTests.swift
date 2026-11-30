@@ -1,0 +1,75 @@
+import Foundation
+import Testing
+@testable import KanagawaCore
+
+private func makeTrack(_ id: String) -> Track {
+    Track(id: id, title: "Title \(id)", artist: "Artist \(id)", duration: 180)
+}
+
+@Test func replaceQueueAndAdvanceThroughItems() {
+    var queue = QueueState()
+    queue.replaceQueue(with: [makeTrack("a"), makeTrack("b"), makeTrack("c")], startingAt: 1)
+
+    #expect(queue.currentTrack?.id == "b")
+    #expect(queue.upNext.map(\.track.id) == ["c"])
+
+    let next = queue.advanceToNext()
+    #expect(next?.track.id == "c")
+    #expect(queue.currentTrack?.id == "c")
+
+    let end = queue.advanceToNext()
+    #expect(end == nil)
+    #expect(queue.currentIndex == nil)
+}
+
+@Test func repeatModesControlAdvanceAndWrap() {
+    var queue = QueueState()
+    queue.replaceQueue(with: [makeTrack("a"), makeTrack("b")], startingAt: 1)
+    queue.repeatMode = .one
+
+    #expect(queue.advanceToNext(manual: false)?.track.id == "b")
+    #expect(queue.advanceToNext(manual: true) == nil)
+
+    queue.replaceQueue(with: [makeTrack("a"), makeTrack("b")], startingAt: 1)
+    queue.repeatMode = .all
+    #expect(queue.advanceToNext(manual: false)?.track.id == "a")
+    #expect(queue.retreatToPrevious()?.track.id == "b")
+}
+
+@Test func enqueueNextAndMovePreserveCurrentTrack() {
+    var queue = QueueState()
+    queue.replaceQueue(with: [makeTrack("a"), makeTrack("b"), makeTrack("c")], startingAt: 0)
+    queue.enqueueNext(makeTrack("x"))
+
+    #expect(queue.items.map(\.track.id) == ["a", "x", "b", "c"])
+    #expect(queue.currentTrack?.id == "a")
+
+    queue.move(fromOffsets: IndexSet(integer: 0), toOffset: 3)
+    #expect(queue.items.map(\.track.id) == ["x", "b", "a", "c"])
+    #expect(queue.currentIndex == 2)
+    #expect(queue.currentTrack?.id == "a")
+
+    queue.remove(at: 0)
+    #expect(queue.currentIndex == 1)
+    #expect(queue.currentTrack?.id == "a")
+}
+
+@Test func shuffleAndClearUpNextPreserveCurrentTrackAndRepeatCycle() {
+    var queue = QueueState()
+    queue.replaceQueue(with: [makeTrack("0"), makeTrack("1"), makeTrack("2"), makeTrack("3"), makeTrack("4")], startingAt: 1)
+
+    queue.shuffleUpNext()
+    #expect(queue.currentIndex == 1)
+    #expect(queue.currentTrack?.id == "1")
+    #expect(queue.items[0].track.id == "0")
+    #expect(Set(queue.upNext.map(\.track.id)) == ["2", "3", "4"])
+
+    queue.clearUpNext()
+    #expect(queue.currentTrack?.id == "1")
+    #expect(queue.upNext.isEmpty)
+    #expect(queue.items.map(\.track.id) == ["0", "1"])
+
+    #expect(RepeatMode.off.next == .all)
+    #expect(RepeatMode.all.next == .one)
+    #expect(RepeatMode.one.next == .off)
+}

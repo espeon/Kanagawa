@@ -1,0 +1,874 @@
+import Foundation
+import Testing
+@testable import KanagawaCore
+
+private func makeRenderer(
+    videoID: String,
+    title: String,
+    artist: String,
+    musicVideoType: String?,
+    putTypeInTitleRun: Bool = false
+) -> [String: Any] {
+    var watchEndpoint: [String: Any] = ["videoId": videoID]
+    if let musicVideoType {
+        watchEndpoint["watchEndpointMusicSupportedConfigs"] = [
+            "watchEndpointMusicConfig": [
+                "musicVideoType": musicVideoType
+            ]
+        ]
+    }
+
+    var titleRun: [String: Any] = ["text": title]
+    if putTypeInTitleRun {
+        titleRun["navigationEndpoint"] = ["watchEndpoint": watchEndpoint]
+    }
+
+    var overlayWatch: [String: Any] = ["videoId": videoID]
+    if !putTypeInTitleRun, let musicVideoType {
+        overlayWatch["watchEndpointMusicSupportedConfigs"] = [
+            "watchEndpointMusicConfig": [
+                "musicVideoType": musicVideoType
+            ]
+        ]
+    }
+
+    return [
+        "musicResponsiveListItemRenderer": [
+            "playlistItemData": ["videoId": videoID],
+            "overlay": [
+                "musicItemThumbnailOverlayRenderer": [
+                    "content": [
+                        "musicPlayButtonRenderer": [
+                            "playNavigationEndpoint": [
+                                "watchEndpoint": overlayWatch
+                            ]
+                        ]
+                    ]
+                ]
+            ],
+            "flexColumns": [
+                [
+                    "musicResponsiveListItemFlexColumnRenderer": [
+                        "text": ["runs": [titleRun]]
+                    ]
+                ],
+                [
+                    "musicResponsiveListItemFlexColumnRenderer": [
+                        "text": [
+                            "runs": [
+                                ["text": artist],
+                                ["text": " • "],
+                                ["text": "3:20"]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+}
+
+@Test func filtersSearchResultsToATVByDefaultAndAlwaysDropsPodcasts() {
+    let payload: [String: Any] = [
+        "contents": [
+            "items": [
+                makeRenderer(videoID: "atv1", title: "Real Track", artist: "Artist A", musicVideoType: "MUSIC_VIDEO_TYPE_ATV"),
+                makeRenderer(videoID: "atv2", title: "Title Run Track", artist: "Artist B", musicVideoType: "MUSIC_VIDEO_TYPE_ATV", putTypeInTitleRun: true),
+                makeRenderer(videoID: "omv1", title: "Official MV", artist: "Artist C", musicVideoType: "MUSIC_VIDEO_TYPE_OMV"),
+                makeRenderer(videoID: "ugc1", title: "Fan Upload", artist: "Artist D", musicVideoType: "MUSIC_VIDEO_TYPE_UGC"),
+                makeRenderer(videoID: "pod1", title: "Podcast Ep", artist: "Host E", musicVideoType: "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"),
+                makeRenderer(videoID: "unk1", title: "Unknown Type", artist: "Artist F", musicVideoType: nil)
+            ]
+        ]
+    ]
+
+    let strictATV = SwiftyTubeAdapter.parseSongSearchResults(from: payload, audioTracksOnly: true)
+    #expect(strictATV.map(\.id) == ["atv1", "atv2"])
+
+    let allMusic = SwiftyTubeAdapter.parseSongSearchResults(from: payload, audioTracksOnly: false)
+    #expect(allMusic.map(\.id) == ["atv1", "atv2", "omv1", "ugc1", "unk1"])
+}
+
+@Test func albumDetailPrefersHeaderOLAKPlaylistATVTracksAndHeaderArtwork() {
+    let headerArtwork = "https://lh3.googleusercontent.com/art=w544-h544-l90-rj"
+    let albumJSON: [String: Any] = [
+        "contents": [
+            "twoColumnBrowseResultsRenderer": [
+                "tabs": [
+                    [
+                        "tabRenderer": [
+                            "content": [
+                                "sectionListRenderer": [
+                                    "contents": [
+                                        [
+                                            "musicResponsiveHeaderRenderer": [
+                                                "title": ["runs": [["text": "Test Album"]]],
+                                                "straplineTextOne": ["runs": [["text": "Test Artist"]]],
+                                                "subtitle": ["runs": [["text": "Album"], ["text": " • "], ["text": "2024"]]],
+                                                "thumbnail": [
+                                                    "musicThumbnailRenderer": [
+                                                        "thumbnail": ["thumbnails": [["url": headerArtwork]]]
+                                                    ]
+                                                ],
+                                                "buttons": [
+                                                    [
+                                                        "musicPlayButtonRenderer": [
+                                                            "playNavigationEndpoint": [
+                                                                "watchPlaylistEndpoint": ["playlistId": "OLAK5uy_headerAudio"]
+                                                            ]
+                                                        ]
+                                                    ]
+                                                ]
+                                            ]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ],
+                "secondaryContents": [
+                    "sectionListRenderer": [
+                        "contents": [
+                            [
+                                "musicShelfRenderer": [
+                                    "contents": [
+                                        makeRenderer(videoID: "omv_track_1", title: "Track One", artist: "Test Artist", musicVideoType: "MUSIC_VIDEO_TYPE_OMV")
+                                    ]
+                                ]
+                            ],
+                            [
+                                "musicCarouselShelfRenderer": [
+                                    "contents": [
+                                        ["musicTwoRowItemRenderer": ["playlistId": "OLAK5uy_relatedOtherAlbum"]]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+    let trackListJSON: [String: Any] = [
+        "contents": [
+            "twoColumnBrowseResultsRenderer": [
+                "secondaryContents": [
+                    "sectionListRenderer": [
+                        "contents": [
+                            [
+                                "musicPlaylistShelfRenderer": [
+                                    "contents": [
+                                        makeRenderer(videoID: "atv_track_1", title: "Track One", artist: "Test Artist", musicVideoType: "MUSIC_VIDEO_TYPE_ATV")
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+    #expect(SwiftyTubeAdapter.extractAlbumAudioPlaylistID(from: albumJSON) == "OLAK5uy_headerAudio")
+
+    let parsed = SwiftyTubeAdapter.parseAlbumDetail(
+        from: albumJSON,
+        trackListJSON: trackListJSON,
+        browseID: "MPREb_test123"
+    )
+    #expect(parsed?.tracks.map(\.id) == ["atv_track_1"])
+    #expect(parsed?.tracks.first?.album == "Test Album")
+    #expect(parsed?.tracks.first?.artworkURL == parsed?.artworkURL)
+}
+
+@Test func extractsFeedContinuationTokenFromInitialAndContinuationResponses() {
+    let initialResponse: [String: Any] = [
+        "contents": [
+            "singleColumnBrowseResultsRenderer": [
+                "tabs": [
+                    [
+                        "tabRenderer": [
+                            "content": [
+                                "sectionListRenderer": [
+                                    "continuations": [
+                                        [
+                                            "nextContinuationData": [
+                                                "continuation": "token_page_2"
+                                            ]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+    let continuationResponse: [String: Any] = [
+        "continuationContents": [
+            "sectionListContinuation": [
+                "continuations": [
+                    [
+                        "nextContinuationData": [
+                            "continuation": "token_page_3"
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+    let emptyResponse: [String: Any] = ["contents": [:]]
+
+    #expect(SwiftyTubeAdapter.extractFeedContinuationToken(from: initialResponse) == "token_page_2")
+    #expect(SwiftyTubeAdapter.extractFeedContinuationToken(from: continuationResponse) == "token_page_3")
+    #expect(SwiftyTubeAdapter.extractFeedContinuationToken(from: emptyResponse) == nil)
+}
+
+private func makeTwoRowCard(
+    title: String,
+    subtitle: [String],
+    browseID: String,
+    pageType: String
+) -> [String: Any] {
+    [
+        "musicTwoRowItemRenderer": [
+            "title": ["runs": [["text": title]]],
+            "subtitle": ["runs": subtitle.enumerated().flatMap { idx, text -> [[String: Any]] in
+                idx == 0 ? [["text": text]] : [["text": " • "], ["text": text]]
+            }],
+            "navigationEndpoint": [
+                "browseEndpoint": [
+                    "browseId": browseID,
+                    "browseEndpointContextSupportedConfigs": [
+                        "browseEndpointContextMusicConfig": [
+                            "pageType": pageType
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+}
+
+@Test func parsesArtistDetailSeparatingAlbumsSinglesFeaturedAndRelated() {
+    let artistJSON: [String: Any] = [
+        "header": [
+            "musicImmersiveHeaderRenderer": [
+                "title": ["runs": [["text": "Fujii Kaze"]]],
+                "description": ["runs": [["text": "Singer-songwriter"]]]
+            ]
+        ],
+        "contents": [
+            "singleColumnBrowseResultsRenderer": [
+                "tabs": [[
+                    "tabRenderer": [
+                        "content": [
+                            "sectionListRenderer": [
+                                "contents": [
+                                    [
+                                        "musicShelfRenderer": [
+                                            "contents": [
+                                                makeRenderer(videoID: "song_1", title: "Shinunoga E-Wa", artist: "Fujii Kaze", musicVideoType: "MUSIC_VIDEO_TYPE_ATV")
+                                            ]
+                                        ]
+                                    ],
+                                    [
+                                        "musicCarouselShelfRenderer": [
+                                            "header": [
+                                                "musicCarouselShelfBasicHeaderRenderer": [
+                                                    "title": ["runs": [["text": "Albums"]]],
+                                                    "moreContentButton": [
+                                                        "buttonRenderer": [
+                                                            "navigationEndpoint": [
+                                                                "browseEndpoint": [
+                                                                    "browseId": "MPADUC123",
+                                                                    "params": "albums_params"
+                                                                ]
+                                                            ]
+                                                        ]
+                                                    ]
+                                                ]
+                                            ],
+                                            "contents": [
+                                                makeTwoRowCard(title: "LOVE ALL SERVE ALL", subtitle: ["2022"], browseID: "MPREb_album1", pageType: "MUSIC_PAGE_TYPE_ALBUM")
+                                            ]
+                                        ]
+                                    ],
+                                    [
+                                        "musicCarouselShelfRenderer": [
+                                            "header": [
+                                                "musicCarouselShelfBasicHeaderRenderer": [
+                                                    "title": ["runs": [["text": "Singles & EPs"]]],
+                                                    "moreContentButton": [
+                                                        "buttonRenderer": [
+                                                            "navigationEndpoint": [
+                                                                "browseEndpoint": [
+                                                                    "browseId": "MPADUC123",
+                                                                    "params": "singles_params"
+                                                                ]
+                                                            ]
+                                                        ]
+                                                    ]
+                                                ]
+                                            ],
+                                            "contents": [
+                                                makeTwoRowCard(title: "Michi Teyu Ku", subtitle: ["Single", "2024"], browseID: "MPREb_single1", pageType: "MUSIC_PAGE_TYPE_ALBUM")
+                                            ]
+                                        ]
+                                    ],
+                                    [
+                                        "musicCarouselShelfRenderer": [
+                                            "header": [
+                                                "musicCarouselShelfBasicHeaderRenderer": [
+                                                    "title": ["runs": [["text": "Featured on"]]]
+                                                ]
+                                            ],
+                                            "contents": [
+                                                makeTwoRowCard(title: "Tokyo Rising", subtitle: ["YouTube Music"], browseID: "VLPL_123", pageType: "MUSIC_PAGE_TYPE_PLAYLIST")
+                                            ]
+                                        ]
+                                    ],
+                                    [
+                                        "musicCarouselShelfRenderer": [
+                                            "header": [
+                                                "musicCarouselShelfBasicHeaderRenderer": [
+                                                    "title": ["runs": [["text": "Fans might also like"]]]
+                                                ]
+                                            ],
+                                            "contents": [
+                                                makeTwoRowCard(title: "Vaundy", subtitle: ["2M subscribers"], browseID: "UC_vaundy", pageType: "MUSIC_PAGE_TYPE_ARTIST")
+                                            ]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]]
+            ]
+        ]
+    ]
+
+    let parsed = SwiftyTubeAdapter.parseArtistDetail(from: artistJSON, browseID: "UC_kaze")
+    #expect(parsed?.name == "Fujii Kaze")
+    #expect(parsed?.topSongs.map(\.id) == ["song_1"])
+    #expect(parsed?.albums.map(\.id) == ["MPREb_album1"])
+    #expect(parsed?.albumsLink == BrowseDestinationLink(browseID: "MPADUC123", params: "albums_params"))
+    #expect(parsed?.singles.map(\.id) == ["MPREb_single1"])
+    #expect(parsed?.singlesLink == BrowseDestinationLink(browseID: "MPADUC123", params: "singles_params"))
+    #expect(parsed?.featuredPlaylists.map(\.id) == ["VLPL_123"])
+    #expect(parsed?.relatedArtists.map(\.id) == ["UC_vaundy"])
+}
+
+@Test func parsesAlbumDetailWithArtistLinkOtherVersionsAndRelatedShelves() {
+    let albumJSON: [String: Any] = [
+        "contents": [
+            "twoColumnBrowseResultsRenderer": [
+                "tabs": [[
+                    "tabRenderer": [
+                        "content": [
+                            "sectionListRenderer": [
+                                "contents": [[
+                                    "musicResponsiveHeaderRenderer": [
+                                        "title": ["runs": [["text": "HELP EVER HURT NEVER"]]],
+                                        "straplineTextOne": [
+                                            "runs": [[
+                                                "text": "Fujii Kaze",
+                                                "navigationEndpoint": [
+                                                    "browseEndpoint": [
+                                                        "browseId": "UC_kaze",
+                                                        "browseEndpointContextSupportedConfigs": [
+                                                            "browseEndpointContextMusicConfig": [
+                                                                "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                                                            ]
+                                                        ]
+                                                    ]
+                                                ]
+                                            ]]
+                                        ],
+                                        "subtitle": ["runs": [["text": "Album"], ["text": " • "], ["text": "2020"]]],
+                                        "description": [
+                                            "musicDescriptionShelfRenderer": [
+                                                "description": ["runs": [["text": "Debut studio album."]]]
+                                            ]
+                                        ]
+                                    ]
+                                ]]
+                            ]
+                        ]
+                    ]
+                ]],
+                "secondaryContents": [
+                    "sectionListRenderer": [
+                        "contents": [
+                            [
+                                "musicShelfRenderer": [
+                                    "contents": [
+                                        makeRenderer(videoID: "track_1", title: "Nan-Nan", artist: "Fujii Kaze", musicVideoType: "MUSIC_VIDEO_TYPE_ATV")
+                                    ]
+                                ]
+                            ],
+                            [
+                                "musicCarouselShelfRenderer": [
+                                    "header": [
+                                        "musicCarouselShelfBasicHeaderRenderer": [
+                                            "title": ["runs": [["text": "Other versions"]]]
+                                        ]
+                                    ],
+                                    "contents": [
+                                        makeTwoRowCard(title: "HELP EVER HURT COVER", subtitle: ["Album", "2021"], browseID: "MPREb_cover", pageType: "MUSIC_PAGE_TYPE_ALBUM")
+                                    ]
+                                ]
+                            ],
+                            [
+                                "musicCarouselShelfRenderer": [
+                                    "header": [
+                                        "musicCarouselShelfBasicHeaderRenderer": [
+                                            "title": ["runs": [["text": "Releases for you"]]]
+                                        ]
+                                    ],
+                                    "contents": [
+                                        makeTwoRowCard(title: "strobo", subtitle: ["Vaundy", "2020"], browseID: "MPREb_strobo", pageType: "MUSIC_PAGE_TYPE_ALBUM")
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+    let parsed = SwiftyTubeAdapter.parseAlbumDetail(from: albumJSON, trackListJSON: nil, browseID: "MPREb_hehn")
+    #expect(parsed?.artist == "Fujii Kaze")
+    #expect(parsed?.artistID == "UC_kaze")
+    #expect(parsed?.year == "2020")
+    #expect(parsed?.description == "Debut studio album.")
+    #expect(parsed?.otherVersions.map(\.id) == ["MPREb_cover"])
+    #expect(parsed?.relatedShelves.map(\.title) == ["Releases for you"])
+    #expect(parsed?.relatedShelves.first?.items.first?.id == "album:MPREb_strobo")
+}
+
+@Test func parsesHistorySectionsGroupedByDateHeader() {
+    let historyJSON: [String: Any] = [
+        "contents": [
+            "singleColumnBrowseResultsRenderer": [
+                "tabs": [[
+                    "tabRenderer": [
+                        "content": [
+                            "sectionListRenderer": [
+                                "contents": [
+                                    [
+                                        "musicShelfRenderer": [
+                                            "title": ["runs": [["text": "Today"]]],
+                                            "contents": [
+                                                makeRenderer(videoID: "vid_today_1", title: "Matsuri", artist: "Fujii Kaze", musicVideoType: "MUSIC_VIDEO_TYPE_ATV")
+                                            ]
+                                        ]
+                                    ],
+                                    [
+                                        "musicShelfRenderer": [
+                                            "title": ["runs": [["text": "Yesterday"]]],
+                                            "contents": [
+                                                makeRenderer(videoID: "vid_yest_1", title: "Grace", artist: "Fujii Kaze", musicVideoType: "MUSIC_VIDEO_TYPE_ATV")
+                                            ]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]]
+            ]
+        ]
+    ]
+
+    let sections = SwiftyTubeAdapter.parseHistorySections(from: historyJSON)
+    #expect(sections.map(\.title) == ["Today", "Yesterday"])
+    #expect(sections.first?.tracks.map(\.id) == ["vid_today_1"])
+    #expect(sections.last?.tracks.map(\.id) == ["vid_yest_1"])
+}
+
+@Test func parsesMoodChipsFromHomeFeedResponse() {
+    let homeJSON: [String: Any] = [
+        "contents": [
+            "singleColumnBrowseResultsRenderer": [
+                "tabs": [[
+                    "tabRenderer": [
+                        "content": [
+                            "sectionListRenderer": [
+                                "header": [
+                                    "chipCloudRenderer": [
+                                        "chips": [
+                                            [
+                                                "chipCloudChipRenderer": [
+                                                    "text": ["runs": [["text": "Energize"]]],
+                                                    "isSelected": false,
+                                                    "navigationEndpoint": [
+                                                        "browseEndpoint": [
+                                                            "browseId": "FEmusic_home",
+                                                            "params": "chip_energize"
+                                                        ]
+                                                    ]
+                                                ]
+                                            ],
+                                            [
+                                                "chipCloudChipRenderer": [
+                                                    "text": ["runs": [["text": "Focus"]]],
+                                                    "isSelected": true,
+                                                    "navigationEndpoint": [
+                                                        "browseEndpoint": [
+                                                            "browseId": "FEmusic_home",
+                                                            "params": "chip_focus"
+                                                        ]
+                                                    ]
+                                                ]
+                                            ]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]]
+            ]
+        ]
+    ]
+
+    let chips = SwiftyTubeAdapter.parseFeedChips(from: homeJSON)
+    #expect(chips.map(\.title) == ["Energize", "Focus"])
+    #expect(chips.first?.params == "chip_energize")
+    #expect(chips.first?.isSelected == false)
+    #expect(chips.last?.isSelected == true)
+}
+
+@Test func parsesExploreCategoryTilesWithStripeColors() {
+    let exploreJSON: [String: Any] = [
+        "contents": [
+            "singleColumnBrowseResultsRenderer": [
+                "tabs": [[
+                    "tabRenderer": [
+                        "content": [
+                            "sectionListRenderer": [
+                                "contents": [[
+                                    "gridRenderer": [
+                                        "items": [
+                                            [
+                                                "musicNavigationButtonRenderer": [
+                                                    "buttonText": ["runs": [["text": "New releases"]]],
+                                                    "solid": ["leftStripeColor": Int64(4_294_205_031)],
+                                                    "clickCommand": [
+                                                        "browseEndpoint": [
+                                                            "browseId": "FEmusic_new_releases",
+                                                            "params": "new_rel_params"
+                                                        ]
+                                                    ]
+                                                ]
+                                            ],
+                                            [
+                                                "musicNavigationButtonRenderer": [
+                                                    "buttonText": ["runs": [["text": "Moods & genres"]]],
+                                                    "solid": ["leftStripeColor": Int64(4_281_558_783)],
+                                                    "clickCommand": [
+                                                        "browseEndpoint": [
+                                                            "browseId": "FEmusic_moods_and_genres"
+                                                        ]
+                                                    ]
+                                                ]
+                                            ]
+                                        ]
+                                    ]
+                                ]]
+                            ]
+                        ]
+                    ]
+                ]]
+            ]
+        ]
+    ]
+
+    let tiles = SwiftyTubeAdapter.parseCategoryTiles(from: exploreJSON)
+    #expect(tiles.map(\.title) == ["New releases", "Moods & genres"])
+    #expect(tiles.first?.browseID == "FEmusic_new_releases")
+    #expect(tiles.first?.params == "new_rel_params")
+    #expect(tiles.first?.accentColorARGB == 4_294_205_031)
+    #expect(tiles.last?.browseID == "FEmusic_moods_and_genres")
+}
+
+@Test func parsesArtistAndAlbumBrowseIDsOnSearchTracks() {
+    let renderer: [String: Any] = [
+        "musicResponsiveListItemRenderer": [
+            "flexColumns": [
+                [
+                    "musicResponsiveListItemFlexColumnRenderer": [
+                        "text": ["runs": [["text": "Shinunoga E-Wa"]]]
+                    ]
+                ],
+                [
+                    "musicResponsiveListItemFlexColumnRenderer": [
+                        "text": [
+                            "runs": [
+                                [
+                                    "text": "Fujii Kaze",
+                                    "navigationEndpoint": [
+                                        "browseEndpoint": [
+                                            "browseId": "UC_artist_fujii",
+                                            "browseEndpointContextSupportedConfigs": [
+                                                "browseEndpointContextMusicConfig": [
+                                                    "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                                                ]
+                                            ]
+                                        ]
+                                    ]
+                                ],
+                                ["text": " • "],
+                                [
+                                    "text": "HELP EVER HURT NEVER",
+                                    "navigationEndpoint": [
+                                        "browseEndpoint": [
+                                            "browseId": "MPREb_album_hehn",
+                                            "browseEndpointContextSupportedConfigs": [
+                                                "browseEndpointContextMusicConfig": [
+                                                    "pageType": "MUSIC_PAGE_TYPE_ALBUM"
+                                                ]
+                                            ]
+                                        ]
+                                    ]
+                                ],
+                                ["text": " • "],
+                                ["text": "3:05"]
+                            ]
+                        ]
+                    ]
+                ]
+            ],
+            "overlay": [
+                "musicItemThumbnailOverlayRenderer": [
+                    "content": [
+                        "musicPlayButtonRenderer": [
+                            "playNavigationEndpoint": [
+                                "watchEndpoint": [
+                                    "videoId": "song_hehn_1",
+                                    "watchEndpointMusicSupportedConfigs": [
+                                        "watchEndpointMusicConfig": [
+                                            "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+    let json: [String: Any] = ["contents": ["items": [renderer]]]
+    let tracks = SwiftyTubeAdapter.parseSongSearchResults(from: json, audioTracksOnly: true)
+    guard let track = tracks.first else {
+        Issue.record("Expected parsed song track")
+        return
+    }
+    #expect(track.artist == "Fujii Kaze")
+    #expect(track.album == "HELP EVER HURT NEVER")
+    #expect(track.artistID == "UC_artist_fujii")
+    #expect(track.albumID == "MPREb_album_hehn")
+}
+
+@Test func resolvedRadioPlaylistIDDefaultsToRDAMVMAndPreservesExplicitRDPlaylist() {
+    #expect(SwiftyTubeAdapter.resolvedRadioPlaylistID(videoID: "abc123", playlistID: nil) == "RDAMVMabc123")
+    #expect(SwiftyTubeAdapter.resolvedRadioPlaylistID(videoID: "abc123", playlistID: "  ") == "RDAMVMabc123")
+    #expect(
+        SwiftyTubeAdapter.resolvedRadioPlaylistID(videoID: "abc123", playlistID: "RDAMPLxyz") == "RDAMPLxyz"
+    )
+}
+
+@Test func parsesRadioPlaylistIDAndAudioVsVideoClassificationOnTwoRowItems() {
+    let atvCard: [String: Any] = [
+        "musicTwoRowItemRenderer": [
+            "title": ["runs": [["text": "Masterpiece"]]],
+            "subtitle": ["runs": [["text": "milet"]]],
+            "navigationEndpoint": [
+                "watchEndpoint": [
+                    "videoId": "vid_atv",
+                    "playlistId": "RDAMVMvid_atv",
+                    "watchEndpointMusicSupportedConfigs": [
+                        "watchEndpointMusicConfig": [
+                            "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+    let ugcCard: [String: Any] = [
+        "musicTwoRowItemRenderer": [
+            "title": ["runs": [["text": "Live Cover"]]],
+            "subtitle": ["runs": [["text": "Channel"]]],
+            "navigationEndpoint": [
+                "watchEndpoint": [
+                    "videoId": "vid_ugc",
+                    "watchEndpointMusicSupportedConfigs": [
+                        "watchEndpointMusicConfig": [
+                            "musicVideoType": "MUSIC_VIDEO_TYPE_UGC"
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+    let homeJSON: [String: Any] = [
+        "contents": [
+            "singleColumnBrowseResultsRenderer": [
+                "tabs": [[
+                    "tabRenderer": [
+                        "content": [
+                            "sectionListRenderer": [
+                                "contents": [
+                                    [
+                                        "musicCarouselShelfRenderer": [
+                                            "header": [
+                                                "musicCarouselShelfBasicHeaderRenderer": [
+                                                    "title": ["runs": [["text": "Song mixes"]]]
+                                                ]
+                                            ],
+                                            "contents": [atvCard, ugcCard]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]]
+            ]
+        ]
+    ]
+
+    let shelves = SwiftyTubeAdapter.parseFeedShelves(from: homeJSON)
+    #expect(shelves.count == 1)
+    let items = shelves[0].items
+    guard items.count == 2,
+          case let .song(atvTrack) = items[0],
+          case let .song(ugcTrack) = items[1] else {
+        Issue.record("Expected 2 parsed song items")
+        return
+    }
+
+    #expect(atvTrack.radioPlaylistID == "RDAMVMvid_atv")
+    #expect(atvTrack.isAudioTrack == true)
+    #expect(atvTrack.isVideoOrUGC == false)
+
+    #expect(ugcTrack.isAudioTrack == false)
+    #expect(ugcTrack.isVideoOrUGC == true)
+}
+
+@Test func parseUpNextTracksUnwrapsWrapperPreferringATVAndExcludingCounterpartOfSeed() {
+    func panelItem(videoID: String, title: String, videoType: String) -> [String: Any] {
+        [
+            "videoId": videoID,
+            "title": ["runs": [["text": title]]],
+            "shortBylineText": ["runs": [["text": "Artist"]]],
+            "navigationEndpoint": [
+                "watchEndpoint": [
+                    "videoId": videoID,
+                    "watchEndpointMusicSupportedConfigs": [
+                        "watchEndpointMusicConfig": [
+                            "musicVideoType": videoType
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    }
+
+    let nextJSON: [String: Any] = [
+        "playlistPanelRenderer": [
+            "contents": [
+                [
+                    "playlistPanelVideoWrapperRenderer": [
+                        "primaryRenderer": [
+                            "playlistPanelVideoRenderer": panelItem(
+                                videoID: "seed_atv",
+                                title: "Seed",
+                                videoType: "MUSIC_VIDEO_TYPE_ATV"
+                            )
+                        ],
+                        "counterpart": [
+                            [
+                                "counterpartRenderer": [
+                                    "playlistPanelVideoRenderer": panelItem(
+                                        videoID: "seed_omv",
+                                        title: "Seed MV",
+                                        videoType: "MUSIC_VIDEO_TYPE_OMV"
+                                    )
+                                ]
+                            ]
+                        ]
+                    ]
+                ],
+                [
+                    "playlistPanelVideoWrapperRenderer": [
+                        "primaryRenderer": [
+                            "playlistPanelVideoRenderer": panelItem(
+                                videoID: "track1_omv",
+                                title: "Track 1 MV",
+                                videoType: "MUSIC_VIDEO_TYPE_OMV"
+                            )
+                        ],
+                        "counterpart": [
+                            [
+                                "counterpartRenderer": [
+                                    "playlistPanelVideoRenderer": panelItem(
+                                        videoID: "track1_atv",
+                                        title: "Track 1",
+                                        videoType: "MUSIC_VIDEO_TYPE_ATV"
+                                    )
+                                ]
+                            ]
+                        ]
+                    ]
+                ],
+                [
+                    "playlistPanelVideoWrapperRenderer": [
+                        "primaryRenderer": [
+                            "playlistPanelVideoRenderer": panelItem(
+                                videoID: "track2_atv",
+                                title: "Track 2",
+                                videoType: "MUSIC_VIDEO_TYPE_ATV"
+                            )
+                        ],
+                        "counterpart": [
+                            [
+                                "counterpartRenderer": [
+                                    "playlistPanelVideoRenderer": panelItem(
+                                        videoID: "track2_omv",
+                                        title: "Track 2 MV",
+                                        videoType: "MUSIC_VIDEO_TYPE_OMV"
+                                    )
+                                ]
+                            ]
+                        ]
+                    ]
+                ],
+                [
+                    "playlistPanelVideoRenderer": panelItem(
+                        videoID: "track3_atv",
+                        title: "Track 3",
+                        videoType: "MUSIC_VIDEO_TYPE_ATV"
+                    )
+                ]
+            ]
+        ]
+    ]
+
+    let tracks = SwiftyTubeAdapter.parseUpNextTracks(from: nextJSON, excluding: "seed_atv")
+    #expect(tracks.map(\.id) == ["track1_atv", "track2_atv", "track3_atv"])
+    #expect(tracks.first?.isAudioTrack == true)
+}

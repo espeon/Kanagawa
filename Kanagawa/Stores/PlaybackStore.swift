@@ -1,0 +1,562 @@
+import Foundation
+import KanagawaAudio
+import KanagawaCore
+import Observation
+
+enum NowPlayingMode: Hashable {
+    case artwork
+    case lyrics
+    case queue
+}
+
+@MainActor
+@Observable
+final class PlaybackStore {
+    private(set) var playbackState: PlaybackState = .idle
+    private(set) var queueState = QueueState()
+    private(set) var activeStream: ResolvedStream?
+    private(set) var lyricsResult: LyricsResult?
+    private(set) var isLoadingLyrics = false
+    private(set) var account: AccountProfile?
+    private(set) var isRestoringSession = false
+    private(set) var eqConfiguration: EQConfiguration
+
+    var isNowPlayingPresented = false
+    var activeNowPlayingMode: NowPlayingMode = .artwork
+    var onTrackStarted: ((Track) -> Void)?
+    var localDownloadLookup: ((String) -> LocalDownloadDescriptor?)?
+
+    var loudnessNormalizationEnabled = true {
+        didSet {
+            Task {
+                await pipeline.setLoudnessNormalization(enabled: loudnessNormalizationEnabled)
+            }
+        }
+    }
+
+    var volume: Double = 1.0 {
+        didSet {
+            let clamped = min(max(volume, 0), 1)
+            if clamped != volume {
+                volume = clamped
+                return
+            }
+            Task {
+                await pipeline.setVolume(Float(clamped))
+            }
+        }
+    }
+
+    let backend: any MusicBackend
+    private let lyricsService: LyricsService
+    private let pipeline: AudioPipeline
+    private let nowPlaying: NowPlayingBridge
+    private static let eqDefaultsKey = "kanagawa.eqConfiguration"
+    private static let persistedPlaybackKey = "kanagawa.persistedPlayback"
+
+    private struct PersistedPlaybackSnapshot: Codable {
+        let tracks: [Track]
+        let currentIndex: Int
+        let position: TimeInterval
+        let repeatMode: RepeatMode
+    }
+
+    private var playTask: Task<Void, Never>?
+    private var lyricsTask: Task<Void, Never>?
+    private var radioTask: Task<Void, Never>?
+    private var eventsTask: Task<Void, Never>?
+    private var recordedPlayTrackID: String?
+    private var lastPersistedPosition: TimeInterval = -10
+
+    init(
+        backend: any MusicBackend = SwiftyTubeAdapter(),
+        pipeline: AudioPipeline = AudioPipeline(),
+        nowPlaying: NowPlayingBridge? = nil
+    ) {
+        self.backend = backend
+        self.lyricsService = LyricsService(backend: backend)
+        self.pipeline = pipeline
+        self.nowPlaying = nowPlaying ?? NowPlayingBridge()
+        if let data = UserDefaults.standard.data(forKey: Self.eqDefaultsKey),
+           let decoded = try? JSONDecoder().decode(EQConfiguration.self, from: data) {
+            self.eqConfiguration = decoded
+        } else {
+            self.eqConfiguration = .default
+        }
+        configureNowPlaying()
+        startEventConsumer()
+        restorePersistedPlayback()
+        let savedEQ = eqConfiguration
+        Task {
+            await pipeline.applyEQ(savedEQ)
+            await restoreSession()
+        }
+    }
+
+    func restoreSession() async {
+        guard !isRestoringSession else { return }
+        isRestoringSession = true
+        account = await backend.restoreSession()
+        isRestoringSession = false
+    }
+
+    func completeSignIn(cookies: [String: String], sapisid: String) async throws {
+        account = try await backend.applySession(cookies: cookies, sapisid: sapisid)
+    }
+
+    func signOut() async {
+        await backend.signOut()
+        account = nil
+    }
+
+    func setEQEnabled(_ enabled: Bool) {
+        eqConfiguration.isEnabled = enabled
+        persistAndApplyEQ()
+    }
+
+    func selectEQPreset(_ preset: EQPreset) {
+        eqConfiguration.preset = preset
+        if preset != .custom {
+            eqConfiguration.bands = preset.defaultBands
+        }
+        persistAndApplyEQ()
+    }
+
+    func setEQBand(index: Int, gainDb: Float) {
+        guard eqConfiguration.bands.indices.contains(index) else { return }
+        let clamped = min(max(gainDb, -12), 12)
+        eqConfiguration.bands[index] = clamped
+        eqConfiguration.preset = .custom
+        if !eqConfiguration.isEnabled {
+            eqConfiguration.isEnabled = true
+        }
+        persistAndApplyEQ()
+    }
+
+    func resetEQ() {
+        eqConfiguration = .default
+        persistAndApplyEQ()
+    }
+
+    private func persistAndApplyEQ() {
+        if let data = try? JSONEncoder().encode(eqConfiguration) {
+            UserDefaults.standard.set(data, forKey: Self.eqDefaultsKey)
+        }
+        let snapshot = eqConfiguration
+        Task {
+            await pipeline.applyEQ(snapshot)
+        }
+    }
+
+    func play(track: Track, fromQueue tracks: [Track]? = nil, startingAt index: Int = 0, startRadio: Bool = true) {
+        if let tracks, !tracks.isEmpty {
+            queueState.replaceQueue(with: tracks, startingAt: index)
+        } else {
+            queueState.replaceQueue(with: [track], startingAt: 0)
+        }
+        startCurrentQueueTrack(startTime: 0, forceRefresh: false, allowRadio: startRadio)
+    }
+
+    func playRadio(for track: Track) {
+        queueState.replaceQueue(with: [track], startingAt: 0)
+        startCurrentQueueTrack(startTime: 0, forceRefresh: false, allowRadio: !track.isVideoOrUGC)
+    }
+
+    func enqueueNext(_ track: Track) {
+        if queueState.currentTrack == nil {
+            play(track: track)
+        } else {
+            queueState.enqueueNext(track)
+            preloadNextIfNeeded()
+        }
+    }
+
+    func togglePlayPause() {
+        switch playbackState {
+        case .playing:
+            pause()
+        case .paused, .interrupted:
+            resume()
+        case .failed:
+            if queueState.currentTrack != nil {
+                startCurrentQueueTrack(startTime: 0, forceRefresh: true)
+            }
+        case .idle:
+            if queueState.currentTrack != nil {
+                startCurrentQueueTrack(startTime: 0, forceRefresh: false)
+            }
+        case .resolving, .buffering:
+            break
+        }
+    }
+
+    func pause() {
+        guard let track = playbackState.currentTrack else { return }
+        playbackState = .paused(
+            track: track,
+            position: playbackState.position,
+            duration: playbackState.duration
+        )
+        persistPlaybackSnapshot(force: true)
+        syncNowPlaying()
+        Task { await pipeline.pause() }
+    }
+
+    func resume() {
+        guard let track = playbackState.currentTrack else { return }
+        if activeStream == nil {
+            startCurrentQueueTrack(startTime: playbackState.position, forceRefresh: false)
+            return
+        }
+        if let activeStream, activeStream.isExpired() {
+            startCurrentQueueTrack(startTime: playbackState.position, forceRefresh: true)
+            return
+        }
+        playbackState = .playing(
+            track: track,
+            position: playbackState.position,
+            duration: playbackState.duration
+        )
+        syncNowPlaying()
+        Task { await pipeline.resume() }
+    }
+
+    func seek(to seconds: TimeInterval) {
+        guard let track = playbackState.currentTrack else { return }
+        let clamped = max(0, seconds)
+        if activeStream == nil {
+            startCurrentQueueTrack(startTime: clamped, forceRefresh: false)
+            return
+        }
+        if let activeStream, activeStream.isExpired() {
+            startCurrentQueueTrack(startTime: clamped, forceRefresh: true)
+            return
+        }
+        playbackState = .buffering(track: track, position: clamped)
+        persistPlaybackSnapshot(force: true)
+        syncNowPlaying()
+        Task { await pipeline.seek(to: clamped) }
+    }
+
+    func nextTrack() {
+        guard queueState.advanceToNext(manual: true) != nil else {
+            stop()
+            return
+        }
+        startCurrentQueueTrack(startTime: 0, forceRefresh: false)
+    }
+
+    func previousTrack() {
+        if playbackState.position > 3 {
+            seek(to: 0)
+            return
+        }
+        guard queueState.retreatToPrevious() != nil else { return }
+        startCurrentQueueTrack(startTime: 0, forceRefresh: false)
+    }
+
+    func jumpToQueueItem(at index: Int) {
+        guard queueState.jump(to: index) != nil else { return }
+        startCurrentQueueTrack(startTime: 0, forceRefresh: false)
+    }
+
+    func removeQueueItem(at index: Int) {
+        let wasCurrent = (queueState.currentIndex == index)
+        queueState.remove(at: index)
+        if queueState.currentTrack == nil {
+            stop()
+        } else if wasCurrent {
+            startCurrentQueueTrack(startTime: 0, forceRefresh: false)
+        } else {
+            preloadNextIfNeeded()
+        }
+    }
+
+    func moveQueueItems(fromOffsets source: IndexSet, toOffset destination: Int) {
+        queueState.move(fromOffsets: source, toOffset: destination)
+        persistPlaybackSnapshot(force: true)
+        preloadNextIfNeeded()
+    }
+
+    func shuffleUpNext() {
+        queueState.shuffleUpNext()
+        persistPlaybackSnapshot(force: true)
+        preloadNextIfNeeded()
+    }
+
+    func clearUpNext() {
+        queueState.clearUpNext()
+        persistPlaybackSnapshot(force: true)
+    }
+
+    func cycleRepeatMode() {
+        queueState.repeatMode = queueState.repeatMode.next
+        persistPlaybackSnapshot(force: true)
+        preloadNextIfNeeded()
+    }
+
+    func stop() {
+        playTask?.cancel()
+        playTask = nil
+        lyricsTask?.cancel()
+        lyricsTask = nil
+        radioTask?.cancel()
+        radioTask = nil
+        activeStream = nil
+        lyricsResult = nil
+        isLoadingLyrics = false
+        playbackState = .idle
+        isNowPlayingPresented = false
+        UserDefaults.standard.removeObject(forKey: Self.persistedPlaybackKey)
+        nowPlaying.updateNowPlaying(track: nil, position: 0, duration: 0, isPlaying: false)
+        Task { await pipeline.stop() }
+    }
+
+    // MARK: - Private
+
+    private func startCurrentQueueTrack(startTime: TimeInterval, forceRefresh: Bool, allowRadio: Bool = true) {
+        guard let track = queueState.currentTrack else {
+            stop()
+            return
+        }
+
+        playTask?.cancel()
+        activeStream = nil
+        playbackState = .resolving(track: track)
+        persistPlaybackSnapshot(force: true)
+        syncNowPlaying()
+        loadLyrics(for: track)
+        if allowRadio && !track.isVideoOrUGC {
+            loadRadioIfNeeded(for: track)
+        } else {
+            radioTask?.cancel()
+            radioTask = nil
+        }
+
+        playTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                if !forceRefresh, let local = localDownloadLookup?(track.id) {
+                    self.activeStream = ResolvedStream(
+                        trackID: track.id,
+                        url: local.fileURL,
+                        itag: local.itag,
+                        container: local.container,
+                        mimeType: local.container == .webmOpus ? "audio/webm" : "audio/mp4",
+                        bitrate: local.bitrate,
+                        duration: local.duration,
+                        loudnessDb: local.loudnessDb,
+                        clientName: "Offline",
+                        expiresAt: .distantFuture
+                    )
+                    self.playbackState = .buffering(track: track, position: startTime)
+                    await pipeline.playLocalFile(
+                        url: local.fileURL,
+                        trackID: track.id,
+                        container: local.container,
+                        duration: local.duration,
+                        loudnessDb: local.loudnessDb,
+                        startTime: startTime
+                    )
+                    self.preloadNextIfNeeded()
+                    return
+                }
+
+                let stream = try await backend.resolveStream(for: track.id, forceRefresh: forceRefresh)
+                guard !Task.isCancelled else { return }
+                self.activeStream = stream
+                self.playbackState = .buffering(track: track, position: startTime)
+                await pipeline.play(stream: stream, startTime: startTime)
+                self.preloadNextIfNeeded()
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.playbackState = .failed(track: track, message: error.localizedDescription)
+                self.syncNowPlaying()
+            }
+        }
+    }
+
+    private func loadLyrics(for track: Track) {
+        lyricsTask?.cancel()
+        lyricsResult = nil
+        isLoadingLyrics = true
+
+        lyricsTask = Task { [weak self] in
+            guard let self else { return }
+            let fetched = await lyricsService.lyrics(for: track)
+            guard !Task.isCancelled, self.queueState.currentTrack?.id == track.id else { return }
+            self.lyricsResult = fetched
+            self.isLoadingLyrics = false
+        }
+    }
+
+    private func loadRadioIfNeeded(for track: Track) {
+        guard queueState.upNext.isEmpty, !track.isVideoOrUGC else { return }
+        radioTask?.cancel()
+        radioTask = Task { [weak self] in
+            guard let self else { return }
+            guard let tracks = try? await backend.fetchUpNext(videoID: track.id, playlistID: track.radioPlaylistID),
+                  !Task.isCancelled,
+                  self.queueState.currentTrack?.id == track.id,
+                  self.queueState.upNext.isEmpty else {
+                return
+            }
+            for item in tracks {
+                self.queueState.append(item)
+            }
+            self.persistPlaybackSnapshot(force: true)
+            self.preloadNextIfNeeded()
+        }
+    }
+
+    private func preloadNextIfNeeded() {
+        guard let nextTrack = queueState.nextItem?.track else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            if let nextStream = try? await backend.resolveStream(for: nextTrack.id, forceRefresh: false) {
+                await pipeline.preloadNext(stream: nextStream)
+            }
+        }
+    }
+
+    private func startEventConsumer() {
+        eventsTask = Task { [weak self] in
+            guard let self else { return }
+            for await event in pipeline.events {
+                guard !Task.isCancelled else { break }
+                self.handlePipelineEvent(event)
+            }
+        }
+    }
+
+    private func handlePipelineEvent(_ event: AudioPipelineEvent) {
+        guard let track = queueState.currentTrack else { return }
+
+        switch event {
+        case let .buffering(trackID, position):
+            guard trackID == track.id else { return }
+            playbackState = .buffering(track: track, position: position)
+        case let .started(trackID, duration):
+            guard trackID == track.id else { return }
+            let resolvedDuration = duration > 0 ? duration : (track.duration ?? 0)
+            playbackState = .playing(track: track, position: playbackState.position, duration: resolvedDuration)
+            if recordedPlayTrackID != track.id {
+                recordedPlayTrackID = track.id
+                onTrackStarted?(track)
+            }
+            preloadNextIfNeeded()
+        case let .progress(trackID, position, duration):
+            guard trackID == track.id else { return }
+            let resolvedDuration = duration > 0 ? duration : (track.duration ?? 0)
+            if case .paused = playbackState {
+                playbackState = .paused(track: track, position: position, duration: resolvedDuration)
+            } else {
+                playbackState = .playing(track: track, position: position, duration: resolvedDuration)
+            }
+            if abs(position - lastPersistedPosition) >= 5 {
+                persistPlaybackSnapshot(force: false)
+            }
+        case let .paused(trackID, position):
+            guard trackID == track.id else { return }
+            playbackState = .paused(track: track, position: position, duration: playbackState.duration)
+        case let .trackFinished(trackID):
+            guard trackID == track.id else { return }
+            if queueState.advanceToNext(manual: false) != nil {
+                startCurrentQueueTrack(startTime: 0, forceRefresh: false)
+            } else {
+                stop()
+            }
+        case let .failed(trackID, message):
+            guard trackID == track.id else { return }
+            playbackState = .failed(track: track, message: message)
+        }
+        syncNowPlaying()
+    }
+
+    private func configureNowPlaying() {
+        nowPlaying.updateCallbacks(
+            NowPlayingBridge.Callbacks(
+                onPlay: { [weak self] in self?.resume() },
+                onPause: { [weak self] in self?.pause() },
+                onTogglePlayPause: { [weak self] in self?.togglePlayPause() },
+                onNext: { [weak self] in self?.nextTrack() },
+                onPrevious: { [weak self] in self?.previousTrack() },
+                onSeek: { [weak self] seconds in self?.seek(to: seconds) },
+                onInterruptionBegan: { [weak self] in
+                    guard let self, let track = self.playbackState.currentTrack else { return }
+                    self.playbackState = .interrupted(
+                        track: track,
+                        position: self.playbackState.position,
+                        duration: self.playbackState.duration
+                    )
+                    self.syncNowPlaying()
+                    Task { await self.pipeline.pause() }
+                },
+                onInterruptionEnded: { [weak self] shouldResume in
+                    guard let self else { return }
+                    if shouldResume {
+                        self.resume()
+                    } else if let track = self.playbackState.currentTrack {
+                        self.playbackState = .paused(
+                            track: track,
+                            position: self.playbackState.position,
+                            duration: self.playbackState.duration
+                        )
+                        self.syncNowPlaying()
+                    }
+                },
+                onRouteUnavailable: { [weak self] in
+                    self?.pause()
+                }
+            )
+        )
+        nowPlaying.activate()
+    }
+
+    private func syncNowPlaying() {
+        nowPlaying.updateNowPlaying(
+            track: playbackState.currentTrack,
+            position: playbackState.position,
+            duration: playbackState.duration,
+            isPlaying: playbackState.isPlaying
+        )
+    }
+
+    private func persistPlaybackSnapshot(force: Bool) {
+        guard let currentIndex = queueState.currentIndex, !queueState.items.isEmpty else {
+            return
+        }
+        let pos = playbackState.position
+        if !force && abs(pos - lastPersistedPosition) < 5 {
+            return
+        }
+        lastPersistedPosition = pos
+
+        let snapshot = PersistedPlaybackSnapshot(
+            tracks: queueState.items.map(\.track),
+            currentIndex: currentIndex,
+            position: pos,
+            repeatMode: queueState.repeatMode
+        )
+        if let encoded = try? JSONEncoder().encode(snapshot) {
+            UserDefaults.standard.set(encoded, forKey: Self.persistedPlaybackKey)
+        }
+    }
+
+    private func restorePersistedPlayback() {
+        guard let data = UserDefaults.standard.data(forKey: Self.persistedPlaybackKey),
+              let snapshot = try? JSONDecoder().decode(PersistedPlaybackSnapshot.self, from: data),
+              !snapshot.tracks.isEmpty else {
+            return
+        }
+        queueState.replaceQueue(with: snapshot.tracks, startingAt: snapshot.currentIndex)
+        queueState.repeatMode = snapshot.repeatMode
+        guard let track = queueState.currentTrack else { return }
+        let duration = track.duration ?? 0
+        let pos = duration > 0 ? min(max(snapshot.position, 0), duration) : max(snapshot.position, 0)
+        lastPersistedPosition = pos
+        playbackState = .paused(track: track, position: pos, duration: duration)
+        syncNowPlaying()
+        loadLyrics(for: track)
+    }
+}

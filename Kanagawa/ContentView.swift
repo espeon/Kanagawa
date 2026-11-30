@@ -1,80 +1,39 @@
-//
-//  ContentView.swift
-//  Kanagawa
-//
-//  Created by Natalie on 11/28/26.
-//
-
-import SwiftUI
+import KanagawaAudio
 import SwiftData
+import SwiftUI
 
 struct ContentView: View {
-    @Environment(\.modelContext) private var modelContext
-    @Query private var items: [Item]
+    let playbackStore: PlaybackStore
+    let libraryStore: LibraryStore
+    let downloadStore: DownloadStore
 
     var body: some View {
-        NavigationViewWrapper {
-            List {
-                ForEach(items) { item in
-                    NavigationLink {
-                        Text("Item at \(item.timestamp, format: Date.FormatStyle(date: .numeric, time: .standard))")
-                    } label: {
-                        Text(item.timestamp, format: Date.FormatStyle(date: .numeric, time: .standard))
-                    }
-                }
-                .onDelete(perform: deleteItems)
-            }
-#if os(macOS)
-            .navigationSplitViewColumnWidth(min: 180, ideal: 200)
-#endif
-            .toolbar {
-#if os(iOS)
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    EditButton()
-                }
-#endif
-                ToolbarItem {
-                    Button(action: addItem) {
-                        Label("Add Item", systemImage: "plus")
-                    }
+        RootTabView()
+            .environment(playbackStore)
+            .environment(libraryStore)
+            .environment(downloadStore)
+            .onChange(of: playbackStore.account) { _, newAccount in
+                guard newAccount != nil else { return }
+                Task {
+                    await libraryStore.syncWithYouTubeMusic()
                 }
             }
-        }
-    }
-
-    private func addItem() {
-        withAnimation {
-            let newItem = Item(timestamp: Date())
-            modelContext.insert(newItem)
-        }
-    }
-
-    private func deleteItems(offsets: IndexSet) {
-        withAnimation {
-            for index in offsets {
-                modelContext.delete(items[index])
-            }
-        }
-    }
-}
-
-fileprivate struct NavigationViewWrapper<Content: View>: View {
-    let content: () -> Content
-
-    var body: some View {
-#if os(macOS)
-        NavigationSplitView {
-            content()
-        } detail: {
-            Text("Select an item")
-        }
-#else
-        content()
-#endif
     }
 }
 
 #Preview {
-    ContentView()
-        .modelContainer(for: Item.self, inMemory: true)
+    let schema = Schema([
+        SavedTrackEntity.self,
+        SavedAlbumEntity.self,
+        SavedPlaylistEntity.self,
+        PlayHistoryEntity.self,
+        DownloadedTrackEntity.self
+    ])
+    let container = try! ModelContainer(for: schema, configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+    let cache = ProgressiveRangeCache()
+    let playback = PlaybackStore(pipeline: AudioPipeline(cache: cache))
+    let library = LibraryStore(modelContext: container.mainContext, backend: playback.backend)
+    let downloads = DownloadStore(modelContext: container.mainContext, backend: playback.backend, cache: cache)
+    return ContentView(playbackStore: playback, libraryStore: library, downloadStore: downloads)
+        .modelContainer(container)
 }

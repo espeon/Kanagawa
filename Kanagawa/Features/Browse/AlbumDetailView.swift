@@ -1,0 +1,835 @@
+import KanagawaCore
+import KanagawaDesign
+import SwiftUI
+
+struct AlbumDetailView: View {
+    @Environment(PlaybackStore.self) private var playbackStore
+    @Environment(LibraryStore.self) private var libraryStore
+    @Environment(DownloadStore.self) private var downloadStore
+
+    private let browseID: String
+    private let initialTitle: String
+    private let initialSubtitle: String
+    private let initialArtworkURL: URL?
+    private let isPlaylist: Bool
+
+    @State private var detail: AlbumDetail?
+    @State private var isLoading = true
+    @State private var errorMessage: String?
+    @State private var showsNavTitle = false
+    @State private var isDescriptionExpanded = false
+
+    init(summary: AlbumSummary) {
+        self.browseID = summary.id
+        self.initialTitle = summary.title
+        self.initialSubtitle = summary.artist
+        self.initialArtworkURL = summary.artworkURL
+        self.isPlaylist = false
+    }
+
+    init(playlist: PlaylistSummary) {
+        self.browseID = playlist.id
+        self.initialTitle = playlist.title
+        self.initialSubtitle = playlist.author ?? "Playlist"
+        self.initialArtworkURL = playlist.artworkURL
+        self.isPlaylist = true
+    }
+
+    var body: some View {
+        let title = detail?.title ?? initialTitle
+        let subtitle = detail?.artist ?? initialSubtitle
+        let artworkURL = detail?.artworkURL ?? initialArtworkURL
+        let tracks = detail?.tracks ?? []
+        let otherVersions = detail?.otherVersions ?? []
+        let relatedShelves = detail?.relatedShelves ?? []
+        let saved = isPlaylist
+            ? libraryStore.isPlaylistSaved(browseID)
+            : libraryStore.isAlbumSaved(browseID)
+        let allDownloaded = !tracks.isEmpty && tracks.allSatisfy { downloadStore.isDownloaded($0.id) }
+        let anyDownloading = tracks.contains { downloadStore.isDownloadingOrQueued($0.id) }
+
+        ZStack {
+            ArtworkAmbientBackdrop(artworkURL: artworkURL)
+
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 0) {
+                    heroHeader(
+                        title: title,
+                        subtitle: subtitle,
+                        artistID: detail?.artistID,
+                        year: detail?.year,
+                        artworkURL: artworkURL,
+                        tracks: tracks,
+                        saved: saved
+                    )
+
+                    if let description = detail?.description, !description.isEmpty {
+                        #if os(iOS)
+                        Button {
+                            withAnimation(.snappy) {
+                                isDescriptionExpanded.toggle()
+                            }
+                        } label: {
+                            Text(description)
+                                .font(.footnote)
+                                .foregroundStyle(.white.opacity(0.75))
+                                .lineLimit(isDescriptionExpanded ? nil : 3)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 20)
+                                .padding(.bottom, 12)
+                        }
+                        .buttonStyle(.plain)
+                        #endif
+                    }
+
+                    if isLoading {
+                        ProgressView()
+                            .tint(.white)
+                            .padding(.vertical, 40)
+                    } else if let errorMessage {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 24)
+                    } else {
+                        trackList(tracks: tracks)
+                            .padding(.top, 12)
+
+                        if !otherVersions.isEmpty || !relatedShelves.isEmpty {
+                            VStack(alignment: .leading, spacing: 26) {
+                                if !otherVersions.isEmpty {
+                                    BrowseShelfView(
+                                        shelf: BrowseShelf(
+                                            id: "album_versions_\(browseID)",
+                                            title: "Other Versions",
+                                            items: otherVersions.map { .album($0) }
+                                        )
+                                    )
+                                }
+
+                                ForEach(relatedShelves) { shelf in
+                                    BrowseShelfView(shelf: shelf)
+                                }
+                            }
+                            .padding(.top, 28)
+                        }
+                    }
+                }
+                .padding(.bottom, 108)
+            }
+            .ignoresSafeArea(edges: isPlaylist ? .top : [])
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentOffset.y > (isPlaylist ? 280 : 240)
+            } action: { _, passed in
+                showsNavTitle = passed
+            }
+        }
+        .preferredColorScheme(.dark)
+        .navigationTitle(showsNavTitle ? title : "")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        #endif
+        .toolbar {
+            ToolbarItemGroup(placement: .platformTrailing) {
+                Button(
+                    allDownloaded ? "Downloaded" : "Download",
+                    systemImage: allDownloaded ? "checkmark.circle.fill" : "arrow.down.circle"
+                ) {
+                    downloadStore.download(tracks: tracks)
+                }
+                .disabled(tracks.isEmpty || allDownloaded || anyDownloading)
+
+                Menu {
+                    Button(
+                        saved ? "Remove from Library" : "Save to Library",
+                        systemImage: saved ? "checkmark.circle.fill" : "plus.circle"
+                    ) {
+                        toggleSave(title: title, subtitle: subtitle, year: detail?.year, artworkURL: artworkURL)
+                    }
+
+                    if !tracks.isEmpty {
+                        Button(
+                            allDownloaded ? "Downloaded Offline" : "Download All",
+                            systemImage: allDownloaded ? "checkmark.circle.fill" : "arrow.down.circle"
+                        ) {
+                            downloadStore.download(tracks: tracks)
+                        }
+                        .disabled(allDownloaded || anyDownloading)
+
+                        Button("Shuffle", systemImage: "shuffle") {
+                            let shuffled = tracks.shuffled()
+                            playbackStore.play(track: shuffled[0], fromQueue: shuffled, startingAt: 0)
+                        }
+
+                        if let firstTrack = tracks.first {
+                            Button("Start Radio", systemImage: "dot.radiowaves.left.and.right") {
+                                playbackStore.playRadio(for: firstTrack)
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                }
+            }
+        }
+        .task(id: browseID) {
+            await load()
+        }
+    }
+
+    @ViewBuilder
+    private func heroHeader(
+        title: String,
+        subtitle: String,
+        artistID: String?,
+        year: String?,
+        artworkURL: URL?,
+        tracks: [Track],
+        saved: Bool
+    ) -> some View {
+        let metadataLine = formattedMetadataLine(year: year, tracks: tracks)
+
+        #if os(macOS)
+        HStack(alignment: .bottom, spacing: 26) {
+            AsyncImage(url: artworkURL) { phase in
+                if let image = phase.image {
+                    image.resizable().scaledToFill()
+                } else {
+                    Color.white.opacity(0.12)
+                }
+            }
+            .frame(width: 240, height: 240)
+            .clipShape(.rect(cornerRadius: 12))
+            .glassEffect(.clear, in: .rect(cornerRadius: 12))
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text(title)
+                    .font(.largeTitle.weight(.bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+
+                desktopArtistSubtitleView(subtitle: subtitle, artistID: artistID)
+
+                if let metadataLine {
+                    Text(metadataLine)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.62))
+                }
+
+                if let description = detail?.description, !description.isEmpty {
+                    Button {
+                        withAnimation(.snappy) {
+                            isDescriptionExpanded.toggle()
+                        }
+                    } label: {
+                        Text(description)
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.74))
+                            .lineLimit(isDescriptionExpanded ? nil : 3)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 2)
+                }
+
+                HStack(spacing: 12) {
+                    Button {
+                        guard !tracks.isEmpty else { return }
+                        playbackStore.play(track: tracks[0], fromQueue: tracks, startingAt: 0)
+                    } label: {
+                        Label("Play", systemImage: "play.fill")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 26)
+                            .frame(height: 36)
+                            .background(.white.opacity(0.14), in: .capsule)
+                    }
+                    .tint(Color.accentColor)
+                    .buttonStyle(.plain)
+                    .disabled(tracks.isEmpty)
+
+                    Button {
+                        guard !tracks.isEmpty else { return }
+                        let shuffled = tracks.shuffled()
+                        playbackStore.play(track: shuffled[0], fromQueue: shuffled, startingAt: 0)
+                    } label: {
+                        Label("Shuffle", systemImage: "shuffle")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 22)
+                            .frame(height: 36)
+                            .background(.white.opacity(0.14), in: .capsule)
+                    }
+                    .tint(Color.accentColor)
+                    .buttonStyle(.plain)
+                    .disabled(tracks.isEmpty)
+
+                    Button(
+                        saved ? "In Library" : "Add",
+                        systemImage: saved ? "checkmark" : "plus"
+                    ) {
+                        toggleSave(title: title, subtitle: subtitle, year: year, artworkURL: artworkURL)
+                    }
+                    .labelStyle(.iconOnly)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(.white.opacity(0.14), in: .circle)
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 8)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 28)
+        .padding(.top, 20)
+        .padding(.bottom, 22)
+        #else
+        if isPlaylist {
+            VStack(spacing: 16) {
+                ZStack(alignment: .bottom) {
+                    AsyncImage(url: artworkURL) { phase in
+                        if let image = phase.image {
+                            image
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            Color.white.opacity(0.1)
+                        }
+                    }
+                    .frame(height: 360)
+                    .frame(maxWidth: .infinity)
+                    .clipped()
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .black, location: 0),
+                                .init(color: .black, location: 0.58),
+                                .init(color: .clear, location: 1.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+
+                    VStack(spacing: 4) {
+                        Text(title)
+                            .font(.title2.weight(.bold))
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.center)
+                        artistSubtitleView(subtitle: subtitle, artistID: artistID)
+                        if let metadataLine {
+                            Text(metadataLine)
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(.white.opacity(0.56))
+                        }
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 6)
+                }
+
+                actionTrio(
+                    title: title,
+                    subtitle: subtitle,
+                    year: year,
+                    artworkURL: artworkURL,
+                    tracks: tracks,
+                    saved: saved
+                )
+            }
+            .padding(.bottom, 12)
+        } else {
+            VStack(spacing: 16) {
+                AsyncImage(url: artworkURL) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                    } else {
+                        Color.white.opacity(0.12)
+                    }
+                }
+                .frame(width: 256, height: 256)
+                .clipShape(.rect(cornerRadius: 12))
+                .glassEffect(.clear, in: .rect(cornerRadius: 12))
+                .padding(.top, 10)
+
+                VStack(spacing: 4) {
+                    Text(title)
+                        .font(.title2.weight(.bold))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                    artistSubtitleView(subtitle: subtitle, artistID: artistID)
+                    if let metadataLine {
+                        Text(metadataLine)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.56))
+                    }
+                }
+                .padding(.horizontal, 24)
+
+                actionTrio(
+                    title: title,
+                    subtitle: subtitle,
+                    year: year,
+                    artworkURL: artworkURL,
+                    tracks: tracks,
+                    saved: saved
+                )
+            }
+            .padding(.bottom, 12)
+        }
+        #endif
+    }
+
+    #if os(macOS)
+    @ViewBuilder
+    private func desktopArtistSubtitleView(subtitle: String, artistID: String?) -> some View {
+        if let artistID, !artistID.isEmpty, !isPlaylist {
+            NavigationLink(value: ArtistSummary(id: artistID, name: subtitle)) {
+                HStack(spacing: 4) {
+                    Text(subtitle)
+                        .font(.title2.weight(.medium))
+                        .foregroundStyle(Color.accentColor)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Color.accentColor.opacity(0.8))
+                }
+            }
+            .buttonStyle(.plain)
+        } else {
+            Text(subtitle)
+                .font(.title2.weight(.medium))
+                .foregroundStyle(Color.accentColor)
+        }
+    }
+    #endif
+
+    @ViewBuilder
+    private func artistSubtitleView(subtitle: String, artistID: String?) -> some View {
+        if let artistID, !artistID.isEmpty, !isPlaylist {
+            NavigationLink(value: ArtistSummary(id: artistID, name: subtitle)) {
+                HStack(spacing: 4) {
+                    Text(subtitle)
+                        .font(.title3)
+                        .foregroundStyle(.white.opacity(0.84))
+                        .multilineTextAlignment(.center)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.58))
+                }
+            }
+            .buttonStyle(.plain)
+        } else {
+            Text(subtitle)
+                .font(.title3)
+                .foregroundStyle(.white.opacity(0.76))
+                .multilineTextAlignment(.center)
+        }
+    }
+
+    private func formattedMetadataLine(year: String?, tracks: [Track]) -> String? {
+        var parts: [String] = []
+        if let year, !year.isEmpty {
+            parts.append(year)
+        }
+        if !tracks.isEmpty {
+            parts.append("\(tracks.count) \(tracks.count == 1 ? "song" : "songs")")
+            let totalSeconds = Int(tracks.compactMap(\.duration).reduce(0, +))
+            if totalSeconds >= 60 {
+                let hours = totalSeconds / 3600
+                let minutes = (totalSeconds % 3600) / 60
+                if hours > 0 {
+                    parts.append("\(hours) hr \(minutes) min")
+                } else {
+                    parts.append("\(minutes) min")
+                }
+            }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " • ")
+    }
+
+    private func actionTrio(
+        title: String,
+        subtitle: String,
+        year: String?,
+        artworkURL: URL?,
+        tracks: [Track],
+        saved: Bool
+    ) -> some View {
+        GlassEffectContainer(spacing: 16) {
+            HStack(spacing: 16) {
+                Button("Shuffle", systemImage: "shuffle") {
+                    guard !tracks.isEmpty else { return }
+                    let shuffled = tracks.shuffled()
+                    playbackStore.play(track: shuffled[0], fromQueue: shuffled, startingAt: 0)
+                }
+                .labelStyle(.iconOnly)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 48, height: 48)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .buttonStyle(.tactile)
+                .disabled(tracks.isEmpty)
+
+                Button {
+                    guard !tracks.isEmpty else { return }
+                    playbackStore.play(track: tracks[0], fromQueue: tracks, startingAt: 0)
+                } label: {
+                    Label("Play", systemImage: "play.fill")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.black)
+                        .frame(minWidth: 156, minHeight: 48)
+                        .background(.white, in: .capsule)
+                }
+                .buttonStyle(.tactile)
+                .disabled(tracks.isEmpty)
+
+                Button(
+                    saved ? "Saved to Library" : "Save to Library",
+                    systemImage: saved ? "checkmark" : "plus"
+                ) {
+                    toggleSave(title: title, subtitle: subtitle, year: year, artworkURL: artworkURL)
+                }
+                .labelStyle(.iconOnly)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 48, height: 48)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .buttonStyle(.tactile)
+            }
+        }
+    }
+
+    private func trackList(tracks: [Track]) -> some View {
+        LazyVStack(spacing: 0) {
+            #if os(macOS)
+            if isPlaylist, !tracks.isEmpty {
+                HStack(spacing: 12) {
+                    Text("Song")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Artist")
+                        .frame(width: 170, alignment: .leading)
+                    Text("Album")
+                        .frame(width: 190, alignment: .leading)
+                    Text("Time")
+                        .frame(width: 48, alignment: .trailing)
+                    Spacer()
+                        .frame(width: 48)
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.55))
+                .padding(.horizontal, 28)
+                .padding(.bottom, 8)
+
+                Divider()
+                    .overlay(.white.opacity(0.14))
+                    .padding(.horizontal, 28)
+            }
+            #endif
+
+            ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                trackRow(track: track, index: index, tracks: tracks)
+
+                if index < tracks.count - 1 {
+                    Divider()
+                        .overlay(.white.opacity(0.12))
+                        #if os(macOS)
+                        .padding(.horizontal, 28)
+                        #else
+                        .padding(.leading, isPlaylist ? 76 : 52)
+                        .padding(.trailing, 20)
+                        #endif
+                }
+            }
+
+            #if os(macOS)
+            if let summaryLine = formattedMetadataLine(year: nil, tracks: tracks) {
+                Text(summaryLine)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.52))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 28)
+                    .padding(.top, 18)
+            }
+            #endif
+        }
+    }
+
+    private func trackRow(track: Track, index: Int, tracks: [Track]) -> some View {
+        let isSaved = libraryStore.isTrackSaved(track.id)
+        let isDownloaded = downloadStore.isDownloaded(track.id)
+        let isDownloading = downloadStore.isDownloadingOrQueued(track.id)
+        let isActiveTrack = playbackStore.playbackState.currentTrack?.id == track.id
+
+        return HStack(spacing: 12) {
+            #if os(macOS)
+            if isPlaylist {
+                ZStack {
+                    AsyncImage(url: track.artworkURL) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFill()
+                        } else {
+                            Color.white.opacity(0.12)
+                        }
+                    }
+                    .frame(width: 38, height: 38)
+                    .clipShape(.rect(cornerRadius: 6))
+
+                    if isActiveTrack {
+                        Color.black.opacity(0.48)
+                            .frame(width: 38, height: 38)
+                            .clipShape(.rect(cornerRadius: 6))
+                        NowPlayingBarsIndicator(
+                            isPlaying: playbackStore.playbackState.isPlaying,
+                            barColor: .white
+                        )
+                    }
+                }
+
+                Text(track.title)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(isActiveTrack ? Color.accentColor : Color.white)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Text(track.artist)
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.68))
+                    .lineLimit(1)
+                    .frame(width: 170, alignment: .leading)
+
+                Text(track.album ?? "")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.56))
+                    .lineLimit(1)
+                    .frame(width: 190, alignment: .leading)
+            } else {
+                if isActiveTrack {
+                    NowPlayingBarsIndicator(
+                        isPlaying: playbackStore.playbackState.isPlaying,
+                        barColor: .accentColor
+                    )
+                    .frame(width: 24, alignment: .center)
+                } else {
+                    Text("\(index + 1)")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.55))
+                        .frame(width: 24, alignment: .center)
+                }
+
+                Text(track.title)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(isActiveTrack ? Color.accentColor : Color.white)
+                    .lineLimit(1)
+
+                Spacer(minLength: 8)
+            }
+
+            if let trackDuration = track.duration, trackDuration > 0 {
+                Text(formatDuration(trackDuration))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.56))
+                    .frame(width: 48, alignment: .trailing)
+            }
+            #else
+            if isPlaylist {
+                ZStack {
+                    AsyncImage(url: track.artworkURL) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFill()
+                        } else {
+                            Color.white.opacity(0.12)
+                        }
+                    }
+                    .frame(width: 48, height: 48)
+                    .clipShape(.rect(cornerRadius: 6))
+
+                    if isActiveTrack {
+                        Color.black.opacity(0.45)
+                            .frame(width: 48, height: 48)
+                            .clipShape(.rect(cornerRadius: 6))
+                        NowPlayingBarsIndicator(
+                            isPlaying: playbackStore.playbackState.isPlaying,
+                            barColor: .white
+                        )
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(track.title)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(isActiveTrack ? Color.accentColor : Color.white)
+                        .lineLimit(1)
+                    Text(track.artist)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.66))
+                        .lineLimit(1)
+                }
+            } else {
+                if isActiveTrack {
+                    NowPlayingBarsIndicator(
+                        isPlaying: playbackStore.playbackState.isPlaying,
+                        barColor: .accentColor
+                    )
+                    .frame(width: 24, alignment: .center)
+                } else {
+                    Text("\(index + 1)")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.55))
+                        .frame(width: 24, alignment: .center)
+                }
+
+                Text(track.title)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(isActiveTrack ? Color.accentColor : Color.white)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+            #endif
+
+            if isDownloaded {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.65))
+            }
+
+            Menu {
+                Button(
+                    isSaved ? "Remove from Library" : "Add to Library",
+                    systemImage: isSaved ? "heart.fill" : "heart"
+                ) {
+                    libraryStore.toggleSaveTrack(track)
+                }
+                AddToPlaylistMenu(track: track)
+                Button(
+                    isDownloaded ? "Remove Download" : (isDownloading ? "Downloading…" : "Download for Offline"),
+                    systemImage: isDownloaded ? "trash" : "arrow.down.circle"
+                ) {
+                    if isDownloaded {
+                        downloadStore.removeDownload(trackID: track.id)
+                    } else {
+                        downloadStore.download(track: track)
+                    }
+                }
+                .disabled(isDownloading)
+                Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
+                    playbackStore.enqueueNext(track)
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.74))
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
+            }
+            #if os(macOS)
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            #endif
+        }
+        .padding(.horizontal, isDesktopLayout ? 28 : 20)
+        .padding(.vertical, 10)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            playbackStore.play(track: track, fromQueue: tracks, startingAt: index)
+        }
+        .contextMenu {
+            Button(
+                isSaved ? "Remove from Library" : "Add to Library",
+                systemImage: isSaved ? "heart.fill" : "heart"
+            ) {
+                libraryStore.toggleSaveTrack(track)
+            }
+            AddToPlaylistMenu(track: track)
+            Button(
+                isDownloaded ? "Remove Download" : "Download for Offline",
+                systemImage: isDownloaded ? "trash" : "arrow.down.circle"
+            ) {
+                if isDownloaded {
+                    downloadStore.removeDownload(trackID: track.id)
+                } else {
+                    downloadStore.download(track: track)
+                }
+            }
+            Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
+                playbackStore.enqueueNext(track)
+            }
+        }
+    }
+
+    private var isDesktopLayout: Bool {
+        #if os(macOS)
+        true
+        #else
+        false
+        #endif
+    }
+
+    private func formatDuration(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds.rounded(.down)))
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    private func toggleSave(title: String, subtitle: String, year: String?, artworkURL: URL?) {
+        if isPlaylist {
+            libraryStore.toggleSavePlaylist(
+                PlaylistSummary(id: browseID, title: title, author: subtitle, artworkURL: artworkURL)
+            )
+        } else {
+            libraryStore.toggleSaveAlbum(
+                AlbumSummary(id: browseID, title: title, artist: subtitle, year: year, artworkURL: artworkURL)
+            )
+        }
+    }
+
+    private func load() async {
+        recordVisit(
+            title: initialTitle,
+            subtitle: initialSubtitle,
+            year: nil,
+            artworkURL: initialArtworkURL
+        )
+
+        isLoading = true
+        errorMessage = nil
+        do {
+            let loaded = try await playbackStore.backend.fetchAlbum(browseID: browseID)
+            detail = loaded
+            recordVisit(
+                title: loaded.title,
+                subtitle: loaded.artist,
+                year: loaded.year,
+                artworkURL: loaded.artworkURL ?? initialArtworkURL
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+
+    private func recordVisit(title: String, subtitle: String, year: String?, artworkURL: URL?) {
+        if isPlaylist {
+            libraryStore.recordView(
+                playlist: PlaylistSummary(
+                    id: browseID,
+                    title: title,
+                    author: subtitle,
+                    artworkURL: artworkURL
+                )
+            )
+        } else {
+            libraryStore.recordView(
+                album: AlbumSummary(
+                    id: browseID,
+                    title: title,
+                    artist: subtitle,
+                    year: year,
+                    artworkURL: artworkURL
+                )
+            )
+        }
+    }
+}

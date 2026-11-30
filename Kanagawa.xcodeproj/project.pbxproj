@@ -6,6 +6,12 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		E0D5BB0130BB67E40044F12A /* KanagawaCore in Frameworks */ = {isa = PBXBuildFile; productRef = E0D5BB0430BB67E40044F12A /* KanagawaCore */; };
+		E0D5BB0230BB67E40044F12A /* KanagawaAudio in Frameworks */ = {isa = PBXBuildFile; productRef = E0D5BB0530BB67E40044F12A /* KanagawaAudio */; };
+		E0D5BB0330BB67E40044F12A /* KanagawaDesign in Frameworks */ = {isa = PBXBuildFile; productRef = E0D5BB0630BB67E40044F12A /* KanagawaDesign */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		E0D5BADF30BB67E40044F12A /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -29,9 +35,22 @@
 		E0D5BAE830BB67E40044F12A /* KanagawaUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = KanagawaUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		E0D5BB0830BB67E40044F12A /* Exceptions for "Kanagawa" folder in "Kanagawa" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = E0D5BACE30BB67E30044F12A /* Kanagawa */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		E0D5BAD130BB67E30044F12A /* Kanagawa */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				E0D5BB0830BB67E40044F12A /* Exceptions for "Kanagawa" folder in "Kanagawa" target */,
+			);
 			path = Kanagawa;
 			sourceTree = "<group>";
 		};
@@ -52,6 +71,9 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E0D5BB0130BB67E40044F12A /* KanagawaCore in Frameworks */,
+				E0D5BB0230BB67E40044F12A /* KanagawaAudio in Frameworks */,
+				E0D5BB0330BB67E40044F12A /* KanagawaDesign in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -112,6 +134,9 @@
 			);
 			name = Kanagawa;
 			packageProductDependencies = (
+				E0D5BB0430BB67E40044F12A /* KanagawaCore */,
+				E0D5BB0530BB67E40044F12A /* KanagawaAudio */,
+				E0D5BB0630BB67E40044F12A /* KanagawaDesign */,
 			);
 			productName = Kanagawa;
 			productReference = E0D5BACF30BB67E30044F12A /* Kanagawa.app */;
@@ -195,6 +220,9 @@
 			);
 			mainGroup = E0D5BAC630BB67E30044F12A;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				E0D5BB0730BB67E40044F12A /* XCLocalSwiftPackageReference "Packages/KanagawaKit" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = E0D5BAD030BB67E30044F12A /* Products */;
 			projectDirPath = "";
@@ -395,9 +423,11 @@
 				DEVELOPMENT_TEAM = P2B3GABB6H;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SELECTED_FILES = readonly;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Kanagawa/Info.plist;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
@@ -418,13 +448,13 @@
 				REGISTER_APP_GROUPS = YES;
 				SDKROOT = auto;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2,7";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
 				XROS_DEPLOYMENT_TARGET = 26.4;
 			};
 			name = Debug;
@@ -439,9 +469,11 @@
 				DEVELOPMENT_TEAM = P2B3GABB6H;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SELECTED_FILES = readonly;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Kanagawa/Info.plist;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
@@ -462,13 +494,13 @@
 				REGISTER_APP_GROUPS = YES;
 				SDKROOT = auto;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2,7";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
 				XROS_DEPLOYMENT_TARGET = 26.4;
 			};
 			name = Release;
@@ -488,12 +520,12 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = auto;
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2,7";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Kanagawa.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Kanagawa";
 				XROS_DEPLOYMENT_TARGET = 26.4;
 			};
@@ -514,12 +546,12 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = auto;
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2,7";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Kanagawa.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Kanagawa";
 				XROS_DEPLOYMENT_TARGET = 26.4;
 			};
@@ -539,12 +571,12 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = auto;
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2,7";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_TARGET_NAME = Kanagawa;
 				XROS_DEPLOYMENT_TARGET = 26.4;
 			};
@@ -564,12 +596,12 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = auto;
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2,7";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_TARGET_NAME = Kanagawa;
 				XROS_DEPLOYMENT_TARGET = 26.4;
 			};
@@ -615,6 +647,31 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		E0D5BB0730BB67E40044F12A /* XCLocalSwiftPackageReference "Packages/KanagawaKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/KanagawaKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		E0D5BB0430BB67E40044F12A /* KanagawaCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = E0D5BB0730BB67E40044F12A /* XCLocalSwiftPackageReference "Packages/KanagawaKit" */;
+			productName = KanagawaCore;
+		};
+		E0D5BB0530BB67E40044F12A /* KanagawaAudio */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = E0D5BB0730BB67E40044F12A /* XCLocalSwiftPackageReference "Packages/KanagawaKit" */;
+			productName = KanagawaAudio;
+		};
+		E0D5BB0630BB67E40044F12A /* KanagawaDesign */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = E0D5BB0730BB67E40044F12A /* XCLocalSwiftPackageReference "Packages/KanagawaKit" */;
+			productName = KanagawaDesign;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = E0D5BAC730BB67E30044F12A /* Project object */;
 }

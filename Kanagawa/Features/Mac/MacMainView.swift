@@ -1,0 +1,362 @@
+#if os(macOS)
+import AppKit
+import KanagawaCore
+import KanagawaDesign
+import SwiftData
+import SwiftUI
+
+enum MacSidebarDestination: Hashable {
+    case search
+    case listenNow
+    case explore
+    case recentlyAdded
+    case category(CollectionCategory)
+    case playlist(PlaylistSummary)
+    case artist(ArtistSummary)
+    case album(AlbumSummary)
+}
+
+struct MacMainView: View {
+    @Environment(PlaybackStore.self) private var playbackStore
+
+    @Query(sort: \SavedPlaylistEntity.savedAt, order: .reverse)
+    private var savedPlaylists: [SavedPlaylistEntity]
+
+    @State private var selection: MacSidebarDestination? = .listenNow
+    @State private var inspectorMode: MacInspectorMode? = .lyrics
+    @State private var isSettingsPresented = false
+    @State private var enteredNativeFullScreenForPlayer = false
+    @State private var pillNavigationTask: Task<Void, Never>?
+    @State private var isResolvingPillLink = false
+
+    private var activeDestination: MacSidebarDestination {
+        selection ?? .listenNow
+    }
+
+    private var inspectorPresentedBinding: Binding<Bool> {
+        Binding(
+            get: { inspectorMode != nil },
+            set: { isPresented in
+                if !isPresented {
+                    inspectorMode = nil
+                } else if inspectorMode == nil {
+                    inspectorMode = .lyrics
+                }
+            }
+        )
+    }
+
+    var body: some View {
+        ZStack {
+            NavigationSplitView {
+                sidebarContent
+            } detail: {
+                detailContent
+                    .overlay(alignment: .bottom) {
+                        if !playbackStore.isNowPlayingPresented {
+                            MacPlayerBarView(
+                                inspectorMode: $inspectorMode,
+                                isResolvingLink: isResolvingPillLink,
+                                onOpenArtist: { openArtist(for: $0) },
+                                onOpenAlbum: { openAlbum(for: $0) }
+                            )
+                            .padding(.horizontal, 24)
+                            .padding(.bottom, 14)
+                        }
+                    }
+            }
+            .inspector(isPresented: inspectorPresentedBinding) {
+                inspectorContent
+                    .inspectorColumnWidth(min: 280, ideal: 320, max: 400)
+            }
+
+            if playbackStore.isNowPlayingPresented {
+                NowPlayingSheet(onDismiss: {
+                    withAnimation(.snappy(duration: 0.26)) {
+                        playbackStore.isNowPlayingPresented = false
+                    }
+                })
+                .ignoresSafeArea()
+                .transition(.opacity.combined(with: .scale(scale: 0.985)))
+                .zIndex(10)
+            }
+        }
+        .animation(.snappy(duration: 0.26), value: playbackStore.isNowPlayingPresented)
+        .onChange(of: playbackStore.isNowPlayingPresented) { _, presented in
+            let window = NSApp.keyWindow ?? NSApp.mainWindow
+            if presented {
+                if playbackStore.activeNowPlayingMode == .artwork {
+                    playbackStore.activeNowPlayingMode = .lyrics
+                }
+                window?.toolbar?.isVisible = false
+                if let window, !window.styleMask.contains(.fullScreen) {
+                    enteredNativeFullScreenForPlayer = true
+                    window.toggleFullScreen(nil)
+                }
+            } else {
+                window?.toolbar?.isVisible = true
+                if enteredNativeFullScreenForPlayer {
+                    enteredNativeFullScreenForPlayer = false
+                    if let window, window.styleMask.contains(.fullScreen) {
+                        window.toggleFullScreen(nil)
+                    }
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { _ in
+            guard enteredNativeFullScreenForPlayer, playbackStore.isNowPlayingPresented else {
+                return
+            }
+            enteredNativeFullScreenForPlayer = false
+            (NSApp.keyWindow ?? NSApp.mainWindow)?.toolbar?.isVisible = true
+            playbackStore.isNowPlayingPresented = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("kanagawa.focusSearch"))) { _ in
+            if playbackStore.isNowPlayingPresented {
+                playbackStore.isNowPlayingPresented = false
+            }
+            selection = .search
+        }
+        .sheet(isPresented: $isSettingsPresented) {
+            SettingsView()
+        }
+    }
+
+    private var sidebarContent: some View {
+        List(selection: $selection) {
+            Section {
+                Label("Search", systemImage: "magnifyingglass")
+                    .tag(MacSidebarDestination.search)
+                Label("Listen Now", systemImage: "play.circle")
+                    .tag(MacSidebarDestination.listenNow)
+                Label("Explore", systemImage: "square.grid.2x2")
+                    .tag(MacSidebarDestination.explore)
+            }
+
+            Section("Library") {
+                Label("Recently Added", systemImage: "clock")
+                    .tag(MacSidebarDestination.recentlyAdded)
+                Label("Albums", systemImage: "opticaldisc")
+                    .tag(MacSidebarDestination.category(.albums))
+                Label("Tracks", systemImage: "music.note")
+                    .tag(MacSidebarDestination.category(.tracks))
+                Label("Downloads", systemImage: "arrow.down.circle")
+                    .tag(MacSidebarDestination.category(.downloads))
+                Label("History", systemImage: "clock.arrow.circlepath")
+                    .tag(MacSidebarDestination.category(.history))
+            }
+
+            Section("Playlists") {
+                Label("All Playlists", systemImage: "music.note.list")
+                    .tag(MacSidebarDestination.category(.playlists))
+
+                ForEach(savedPlaylists, id: \.browseID) { entity in
+                    Label(entity.title, systemImage: "music.note.list")
+                        .lineLimit(1)
+                        .tag(MacSidebarDestination.playlist(entity.asSummary))
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 280)
+        .safeAreaInset(edge: .bottom) {
+            Button {
+                isSettingsPresented = true
+            } label: {
+                HStack(spacing: 10) {
+                    if let avatarURL = playbackStore.account?.avatarURL {
+                        AsyncImage(url: avatarURL) { phase in
+                            if let image = phase.image {
+                                image.resizable().scaledToFill()
+                            } else {
+                                Image(systemName: "person.crop.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(width: 26, height: 26)
+                        .clipShape(.circle)
+                    } else {
+                        Image(systemName: "person.crop.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 26, height: 26)
+                    }
+
+                    Text(playbackStore.account?.name ?? "Settings")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .background(.bar)
+        }
+    }
+
+    @ViewBuilder
+    private var detailContent: some View {
+        switch activeDestination {
+        case .search:
+            SearchView()
+        case .listenNow:
+            ListenNowView()
+        case .explore:
+            ExploreView()
+        case .recentlyAdded:
+            LibraryView()
+        case let .category(category):
+            NavigationStack {
+                CollectionDetailListView(category: category)
+                    .withBrowseDestinations()
+            }
+            .id(category)
+        case let .playlist(summary):
+            NavigationStack {
+                AlbumDetailView(playlist: summary)
+                    .withBrowseDestinations()
+            }
+            .id(summary.id)
+        case let .artist(summary):
+            NavigationStack {
+                ArtistDetailView(summary: summary)
+                    .withBrowseDestinations()
+            }
+            .id(summary.id)
+        case let .album(summary):
+            NavigationStack {
+                AlbumDetailView(summary: summary)
+                    .withBrowseDestinations()
+            }
+            .id(summary.id)
+        }
+    }
+
+    @ViewBuilder
+    private var inspectorContent: some View {
+        switch inspectorMode ?? .lyrics {
+        case .lyrics:
+            lyricsInspector
+        case .queue:
+            QueueView()
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                .padding(.bottom, 76)
+        }
+    }
+
+    @ViewBuilder
+    private var lyricsInspector: some View {
+        if playbackStore.playbackState.currentTrack == nil {
+            Text("Play a song to see lyrics here.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if playbackStore.isLoadingLyrics {
+            ProgressView("Loading Lyrics…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let result = playbackStore.lyricsResult {
+            VStack(spacing: 8) {
+                if result.isSynced {
+                    KaraokeLyricsView(
+                        lines: result.lines,
+                        currentTime: playbackStore.playbackState.position,
+                        isPlaying: playbackStore.playbackState.isPlaying,
+                        onTapLine: { line in
+                            playbackStore.seek(to: line.startTime)
+                        }
+                    )
+                } else {
+                    ScrollView(showsIndicators: false) {
+                        Text(result.plainText)
+                            .font(.title2.weight(.bold))
+                            .lineSpacing(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 20)
+                    }
+                }
+
+                Text("Lyrics via \(result.source.rawValue)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 76)
+        } else {
+            Text("No lyrics available for this track.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func openArtist(for track: Track) {
+        pillNavigationTask?.cancel()
+        if let id = track.artistID, !id.isEmpty {
+            selection = .artist(ArtistSummary(id: id, name: track.artist))
+            return
+        }
+        guard !track.artist.isEmpty, track.artist != "Unknown Artist" else { return }
+
+        let artistName = track.artist
+        pillNavigationTask = Task {
+            isResolvingPillLink = true
+            defer { isResolvingPillLink = false }
+            let results = try? await playbackStore.backend.search(
+                query: artistName,
+                scope: .artists,
+                audioTracksOnly: false
+            )
+            guard !Task.isCancelled else { return }
+            let artists = (results ?? []).compactMap { item -> ArtistSummary? in
+                if case let .artist(summary) = item { return summary }
+                return nil
+            }
+            if let match = artists.first(where: { $0.name.caseInsensitiveCompare(artistName) == .orderedSame })
+                ?? artists.first {
+                selection = .artist(match)
+            }
+        }
+    }
+
+    private func openAlbum(for track: Track) {
+        pillNavigationTask?.cancel()
+        if let id = track.albumID, !id.isEmpty {
+            selection = .album(
+                AlbumSummary(
+                    id: id,
+                    title: track.album ?? track.title,
+                    artist: track.artist,
+                    artworkURL: track.artworkURL
+                )
+            )
+            return
+        }
+        guard let album = track.album, !album.isEmpty else { return }
+
+        let artistName = track.artist
+        pillNavigationTask = Task {
+            isResolvingPillLink = true
+            defer { isResolvingPillLink = false }
+            let results = try? await playbackStore.backend.search(
+                query: "\(album) \(artistName)",
+                scope: .albums,
+                audioTracksOnly: false
+            )
+            guard !Task.isCancelled else { return }
+            let albums = (results ?? []).compactMap { item -> AlbumSummary? in
+                if case let .album(summary) = item { return summary }
+                return nil
+            }
+            if let match = albums.first(where: { $0.title.caseInsensitiveCompare(album) == .orderedSame })
+                ?? albums.first {
+                selection = .album(match)
+            }
+        }
+    }
+}
+#endif
