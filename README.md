@@ -15,7 +15,7 @@ A native SwiftUI YouTube Music client for macOS 26.4+ and iOS 26.4+.
 brew install --cask --no-quarantine espeon/tap/kanagawa
 ```
 
-Note that if you install without `--no-quarantine`, you need to clear the quarantine attribute after installation (tagged GitHub Releases are ad-hoc signed without Apple notarization):
+Note that if you install without `--no-quarantine`, you need to clear the quarantine attribute after installation (GitHub releases are *not* signed at the moment):
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/Kanagawa.app
