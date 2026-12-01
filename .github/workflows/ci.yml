@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: macos-26
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          XCODE_APP="$(ls -d /Applications/Xcode_26.4*.app /Applications/Xcode*.app 2>/dev/null | head -n 1 || true)"
+          if [ -n "$XCODE_APP" ] && [ -d "$XCODE_APP" ]; then
+            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Run KanagawaKit tests
+        run: swift test --package-path Packages/KanagawaKit
+
+      - name: Build macOS app
+        run: |
+          xcodebuild \
+            -project Kanagawa.xcodeproj \
+            -scheme Kanagawa \
+            -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Build iOS Simulator app
+        run: |
+          xcodebuild \
+            -project Kanagawa.xcodeproj \
+            -scheme Kanagawa \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
