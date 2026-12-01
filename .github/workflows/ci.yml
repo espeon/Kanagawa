@@ -20,7 +20,8 @@ jobs:
 
       - name: Select Xcode
         run: |
-          XCODE_APP="$(ls -d /Applications/Xcode_26.4*.app /Applications/Xcode*.app 2>/dev/null | head -n 1 || true)"
+          ls -ld /Applications/Xcode*.app || true
+          XCODE_APP="$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -n 1 || true)"
           if [ -n "$XCODE_APP" ] && [ -d "$XCODE_APP" ]; then
             sudo xcode-select -s "$XCODE_APP/Contents/Developer"
           fi
