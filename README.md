@@ -41,14 +41,3 @@ Build the app via `xcodebuild`:
 xcodebuild -project Kanagawa.xcodeproj -scheme Kanagawa -destination 'platform=macOS' build
 xcodebuild -project Kanagawa.xcodeproj -scheme Kanagawa -destination 'generic/platform=iOS Simulator' build
 ```
-
-## Releases and Homebrew automation
-
-Tagging a commit (`v*`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to run tests, build a Release `Kanagawa.app`, package `.dmg` + `.zip` + `SHA256SUMS.txt`, and publish a GitHub Release:
-
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-To automatically update `Casks/kanagawa.rb` in [`espeon/homebrew-tap`](https://github.com/espeon/homebrew-tap) on each release, add a `HOMEBREW_TAP_TOKEN` repository secret with push access to `espeon/homebrew-tap`.
