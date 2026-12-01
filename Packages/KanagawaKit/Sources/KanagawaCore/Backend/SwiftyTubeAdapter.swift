@@ -1023,14 +1023,7 @@ public actor SwiftyTubeAdapter: MusicBackend {
             let longParts = cleanSubtitleParts(longRuns.compactMap { $0["text"] as? String })
             let artist = (shortArtist?.isEmpty == false ? shortArtist : nil) ?? longParts.first ?? "Unknown Artist"
             let browseIDs = extractBrowseIDs(from: longRuns)
-            let album = longRuns.first { run in
-                guard let browse = (run["navigationEndpoint"] as? [String: Any])?["browseEndpoint"] as? [String: Any],
-                      let browseID = browse["browseId"] as? String else {
-                    return false
-                }
-                let pageType = ((browse["browseEndpointContextSupportedConfigs"] as? [String: Any])?["browseEndpointContextMusicConfig"] as? [String: Any])?["pageType"] as? String
-                return pageType == "MUSIC_PAGE_TYPE_ALBUM" || browseID.hasPrefix("MPREb_")
-            }.flatMap { $0["text"] as? String }?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let album = extractAlbumName(from: longRuns)
             let duration = runsText(item["lengthText"] as? [String: Any]).flatMap(parseDuration)
 
             let rawThumb = ((item["thumbnail"] as? [String: Any])?["thumbnails"] as? [[String: Any]])?
@@ -1043,7 +1036,7 @@ public actor SwiftyTubeAdapter: MusicBackend {
                     id: id,
                     title: title,
                     artist: artist,
-                    album: album?.isEmpty == false ? album : nil,
+                    album: album,
                     duration: duration,
                     artworkURL: URL(string: upgradedThumb),
                     artistID: browseIDs.artistID,
@@ -1235,11 +1228,12 @@ public actor SwiftyTubeAdapter: MusicBackend {
             let browseIDs = extractBrowseIDs(from: subtitleRuns)
             let radioPlaylistID = extractRadioPlaylistID(from: watch)
             let isAudioTrack = classifyAudioTrack(musicVideoType: musicVideoType)
+            let meaningfulParts = subtitleParts.filter { !isNonAlbumMetadata($0) }
             let track = Track(
                 id: videoID,
                 title: title,
-                artist: subtitleParts.first ?? "Unknown Artist",
-                album: subtitleParts.dropFirst().first,
+                artist: meaningfulParts.first ?? subtitleParts.first ?? "Unknown Artist",
+                album: extractAlbumName(from: subtitleRuns) ?? meaningfulParts.dropFirst().first,
                 duration: nil,
                 artworkURL: artworkURL ?? URL(string: ArtworkURLs.fallback(for: videoID)),
                 artistID: browseIDs.artistID,
@@ -1288,14 +1282,16 @@ public actor SwiftyTubeAdapter: MusicBackend {
         let title = extractColumnText(at: 0, in: columns) ?? "Unknown Title"
         let subtitleRuns = extractColumnRuns(at: 1, in: columns)
         let column1Runs = extractColumnRunDictionaries(at: 1, in: columns)
+        let column2Runs = extractColumnRunDictionaries(at: 2, in: columns)
         var browseIDs = extractBrowseIDs(from: column1Runs)
         if browseIDs.albumID == nil || browseIDs.artistID == nil {
-            let column2BrowseIDs = extractBrowseIDs(from: extractColumnRunDictionaries(at: 2, in: columns))
+            let column2BrowseIDs = extractBrowseIDs(from: column2Runs)
             browseIDs = (
                 artistID: browseIDs.artistID ?? column2BrowseIDs.artistID,
                 albumID: browseIDs.albumID ?? column2BrowseIDs.albumID
             )
         }
+        let explicitAlbum = extractAlbumName(from: column1Runs) ?? extractAlbumName(from: column2Runs)
 
         var artistParts: [String] = []
         var album: String?
@@ -1304,7 +1300,10 @@ public actor SwiftyTubeAdapter: MusicBackend {
         for part in cleanSubtitleParts(subtitleRuns) {
             if let parsedDuration = parseDuration(part) {
                 duration = parsedDuration
-            } else if artistParts.isEmpty {
+                continue
+            }
+            guard !isNonAlbumMetadata(part) else { continue }
+            if artistParts.isEmpty {
                 artistParts.append(part)
             } else if album == nil {
                 album = part
@@ -1327,7 +1326,7 @@ public actor SwiftyTubeAdapter: MusicBackend {
             id: videoID,
             title: title,
             artist: artist,
-            album: album,
+            album: explicitAlbum ?? album,
             duration: duration,
             artworkURL: artworkURL,
             artistID: browseIDs.artistID,
@@ -1335,6 +1334,52 @@ public actor SwiftyTubeAdapter: MusicBackend {
             radioPlaylistID: extractWatchRadioPlaylistID(from: renderer),
             isAudioTrack: classifyAudioTrack(musicVideoType: musicVideoType)
         )
+    }
+
+    private static func isNonAlbumMetadata(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if lower.isEmpty {
+            return true
+        }
+        let labels: Set<String> = [
+            "song", "video", "album", "single", "ep", "playlist", "podcast", "episode"
+        ]
+        if labels.contains(lower) {
+            return true
+        }
+        let countSuffixes = [
+            " plays", " play", " views", " view", " listens", " listen",
+            " subscribers", " subscriber", " monthly audience"
+        ]
+        if countSuffixes.contains(where: { lower.hasSuffix($0) }) {
+            return true
+        }
+        if trimmed.count == 4, Int(trimmed) != nil {
+            return true
+        }
+        if parseDuration(trimmed) != nil {
+            return true
+        }
+        return false
+    }
+
+    private static func extractAlbumName(from runs: [[String: Any]]) -> String? {
+        for run in runs {
+            guard let nav = run["navigationEndpoint"] as? [String: Any],
+                  let browse = nav["browseEndpoint"] as? [String: Any],
+                  let browseID = browse["browseId"] as? String else {
+                continue
+            }
+            let pageType = ((browse["browseEndpointContextSupportedConfigs"] as? [String: Any])?["browseEndpointContextMusicConfig"] as? [String: Any])?["pageType"] as? String
+            if pageType == "MUSIC_PAGE_TYPE_ALBUM" || browseID.hasPrefix("MPREb_") {
+                if let text = (run["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !text.isEmpty {
+                    return text
+                }
+            }
+        }
+        return nil
     }
 
     private static func classifyAudioTrack(musicVideoType: String?) -> Bool? {

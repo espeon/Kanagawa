@@ -8,9 +8,11 @@ public struct MarqueeText: View {
     private let speed: CGFloat
     private let spacing: CGFloat
 
-    @State private var textWidth: CGFloat = 0
+    @State private var textSize: CGSize = .zero
     @State private var containerWidth: CGFloat = 0
     @State private var startDate = Date()
+
+    private var textWidth: CGFloat { textSize.width }
 
     public init(
         _ text: String,
@@ -29,7 +31,7 @@ public struct MarqueeText: View {
     }
 
     public var body: some View {
-        // Measure natural text width inside .background so it never inflates container width.
+        // Measure natural text size inside .background so it never inflates container width.
         Color.clear
             .frame(maxWidth: .infinity)
             .frame(height: 1)
@@ -38,10 +40,10 @@ public struct MarqueeText: View {
                     .font(font)
                     .fixedSize()
                     .hidden()
-                    .onGeometryChange(for: CGFloat.self) { proxy in
-                        proxy.size.width
-                    } action: { newWidth in
-                        textWidth = newWidth
+                    .onGeometryChange(for: CGSize.self) { proxy in
+                        proxy.size
+                    } action: { newSize in
+                        textSize = newSize
                     }
             }
             .overlay(alignment: .leading) {
@@ -60,7 +62,7 @@ public struct MarqueeText: View {
                                     speed: speed,
                                     spacing: spacing
                                 ),
-                                maxSampleOffset: CGSize(width: textWidth + spacing, height: 4)
+                                maxSampleOffset: CGSize(width: textWidth + spacing, height: 8)
                             )
                     }
                     .frame(width: containerWidth, alignment: .leading)
@@ -74,7 +76,7 @@ public struct MarqueeText: View {
                         .frame(width: containerWidth > 0 ? containerWidth : nil, alignment: .leading)
                 }
             }
-            .frame(height: 28)
+            .frame(height: max(28, ceil(textSize.height) + 6))
             .clipped()
             .onGeometryChange(for: CGFloat.self) { proxy in
                 proxy.size.width

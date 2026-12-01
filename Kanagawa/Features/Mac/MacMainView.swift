@@ -52,22 +52,23 @@ struct MacMainView: View {
                 sidebarContent
             } detail: {
                 detailContent
-                    .overlay(alignment: .bottom) {
-                        if !playbackStore.isNowPlayingPresented {
-                            MacPlayerBarView(
-                                inspectorMode: $inspectorMode,
-                                isResolvingLink: isResolvingPillLink,
-                                onOpenArtist: { openArtist(for: $0) },
-                                onOpenAlbum: { openAlbum(for: $0) }
-                            )
-                            .padding(.horizontal, 24)
-                            .padding(.bottom, 14)
-                        }
-                    }
             }
             .inspector(isPresented: inspectorPresentedBinding) {
                 inspectorContent
                     .inspectorColumnWidth(min: 280, ideal: 320, max: 400)
+            }
+
+            if !playbackStore.isNowPlayingPresented {
+                MacPlayerBarView(
+                    inspectorMode: $inspectorMode,
+                    isResolvingLink: isResolvingPillLink,
+                    onOpenArtist: { openArtist(for: $0) },
+                    onOpenAlbum: { openAlbum(for: $0) }
+                )
+                .padding(.horizontal, 24)
+                .padding(.bottom, 14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .zIndex(5)
             }
 
             if playbackStore.isNowPlayingPresented {

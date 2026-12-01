@@ -24,6 +24,7 @@ struct NowPlayingSheet: View {
     @State private var isMacDraggingScrubber = false
     @State private var macDragProgress: Double = 0
     @State private var isMacVolumePresented = false
+    @State private var hoveredMacControl: String?
 
     private func closeSheet() {
         if let onDismiss {
@@ -63,7 +64,7 @@ struct NowPlayingSheet: View {
             GeometryReader { proxy in
                 #if os(macOS)
                 macFullscreenStage(track: track, mode: mode, size: proxy.size)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(width: proxy.size.width, height: proxy.size.height)
                     .animation(modeAnimation, value: mode)
                 #else
                 let isLandscape = proxy.size.width > proxy.size.height
@@ -172,49 +173,56 @@ struct NowPlayingSheet: View {
 
     #if os(macOS)
     private func macFullscreenStage(track: Track?, mode: NowPlayingMode, size: CGSize) -> some View {
-        let artworkSide = min(max(340, min(size.height * 0.56, size.width * 0.34)), 600)
-        let columnSpacing = max(64, size.width * 0.065)
-        let horizontalPad = max(56, size.width * 0.07)
+        let scale = min(max(min(size.width / 1440, size.height / 820), 0.85), 1.85)
+        let horizontalPad = max(44, size.width * 0.06)
+        let columnSpacing = max(52, size.width * 0.06)
+        let usableWidth = max(320, size.width - horizontalPad * 2)
+        let usableHeight = max(360, size.height - 96)
         let showsSidePanel = (mode == .lyrics || mode == .queue)
+        let controlsReserve = 185 * scale
+        let maxArtWidth = usableWidth * (showsSidePanel ? 0.38 : 0.56)
+        let artworkSide = max(240, min(usableHeight - controlsReserve, maxArtWidth, 800))
+        let availableSideWidth = max(280, usableWidth - artworkSide - columnSpacing)
+        let sidePanelWidth = min(availableSideWidth, 620 * scale)
 
         return HStack(alignment: .center, spacing: columnSpacing) {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 18 * scale) {
                 artworkImage(track: track)
                     .frame(width: artworkSide, height: artworkSide)
 
-                VStack(alignment: .leading, spacing: 3) {
-                    MarqueeText(track?.title ?? "Not Playing", font: .title3.weight(.bold))
+                VStack(alignment: .leading, spacing: 3 * scale) {
+                    MarqueeText(track?.title ?? "Not Playing", font: .system(size: 24 * scale, weight: .bold))
                         .foregroundStyle(ink)
                     Text(track?.artist ?? "")
-                        .font(.body)
+                        .font(.system(size: 18 * scale, weight: .regular))
                         .foregroundStyle(ink.opacity(0.72))
                         .lineLimit(1)
                 }
 
-                macInlineScrubber
+                macInlineScrubber(scale: scale)
 
-                macFullscreenControlsRow
+                macFullscreenControlsRow(scale: scale)
             }
             .frame(width: artworkSide)
 
             if showsSidePanel {
                 Group {
                     if mode == .lyrics {
-                        lyricsStage
+                        lyricsStage(scale: scale)
                     } else {
                         QueueView()
                     }
                 }
-                .frame(maxWidth: min(760, size.width * 0.44), maxHeight: max(420, size.height - 96))
+                .frame(width: sidePanelWidth, height: usableHeight)
+                .clipped()
                 .transition(.opacity)
             }
         }
         .padding(.horizontal, horizontalPad)
-        .padding(.vertical, 36)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(width: size.width, height: size.height, alignment: .center)
     }
 
-    private var macInlineScrubber: some View {
+    private func macInlineScrubber(scale: CGFloat) -> some View {
         @Bindable var store = playbackStore
         let duration = max(store.playbackState.duration, 0)
         let position = max(store.playbackState.position, 0)
@@ -223,31 +231,35 @@ struct NowPlayingSheet: View {
             : (duration > 0 ? min(max(position / duration, 0), 1) : 0)
         let elapsed = isMacDraggingScrubber ? macDragProgress * duration : position
         let remaining = max(0, duration - elapsed)
+        let trackHeight = 4.5 * scale
+        let thumbWidth = 5 * scale
+        let thumbHeight = 13 * scale
+        let scrubberHeight = max(18, 18 * scale)
 
-        return HStack(spacing: 10) {
+        return HStack(spacing: 10 * scale) {
             Text(macFormatTime(elapsed))
-                .frame(width: 44, alignment: .leading)
+                .frame(width: 44 * scale, alignment: .leading)
 
             GeometryReader { proxy in
                 let width = max(proxy.size.width, 1)
-                let fillWidth = max(5, width * progress)
-                let thumbOffset = min(max(fillWidth - 2.5, 0), max(0, width - 5))
+                let fillWidth = max(thumbWidth, width * progress)
+                let thumbOffset = min(max(fillWidth - (2.5 * scale), 0), max(0, width - thumbWidth))
 
                 ZStack(alignment: .leading) {
                     Capsule()
                         .fill(ink.opacity(0.24))
-                        .frame(height: 4.5)
+                        .frame(height: trackHeight)
 
                     Capsule()
                         .fill(ink.opacity(isMacDraggingScrubber ? 0.96 : 0.82))
-                        .frame(width: fillWidth, height: 4.5)
+                        .frame(width: fillWidth, height: trackHeight)
 
                     Capsule()
                         .fill(ink)
-                        .frame(width: 5, height: 13)
+                        .frame(width: thumbWidth, height: thumbHeight)
                         .offset(x: thumbOffset)
                 }
-                .frame(height: 18)
+                .frame(height: scrubberHeight)
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
@@ -264,40 +276,50 @@ struct NowPlayingSheet: View {
                         }
                 )
             }
-            .frame(height: 18)
+            .frame(height: scrubberHeight)
 
             Text("-\(macFormatTime(remaining))")
-                .frame(width: 48, alignment: .trailing)
+                .frame(width: 48 * scale, alignment: .trailing)
         }
-        .font(.caption.weight(.medium).monospacedDigit())
+        .font(.system(size: 13 * scale, weight: .medium).monospacedDigit())
         .foregroundStyle(ink.opacity(0.72))
     }
 
-    private var macFullscreenControlsRow: some View {
+    private func macFullscreenControlsRow(scale: CGFloat) -> some View {
         @Bindable var store = playbackStore
+        let secondaryIconSide = 17 * scale
+        let secondaryFont = Font.system(size: secondaryIconSide, weight: .semibold)
+        let secondarySide = 36 * scale
 
         return HStack(spacing: 0) {
             Menu {
                 macMoreMenuItems
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(ink.opacity(0.78))
-                    .frame(width: 34, height: 34)
-                    .contentShape(Rectangle())
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: secondaryIconSide, height: secondaryIconSide)
+                    .foregroundStyle(ink.opacity(0.84))
+                    .frame(width: secondarySide, height: secondarySide)
+                    .background(hoveredMacControl == "more" ? ink.opacity(0.12) : .clear, in: .circle)
+                    .contentShape(.circle)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
+            .frame(width: secondarySide, height: secondarySide)
+            .onHover { hovering in
+                hoveredMacControl = hovering ? "more" : (hoveredMacControl == "more" ? nil : hoveredMacControl)
+            }
             .accessibilityLabel("More Track Options")
 
             Spacer()
 
-            HStack(spacing: 28) {
+            HStack(spacing: 24 * scale) {
                 Button("Previous Track", systemImage: "backward.fill") {
                     playbackStore.previousTrack()
                 }
                 .labelStyle(.iconOnly)
-                .font(.system(size: 26, weight: .semibold))
+                .font(.system(size: 24 * scale, weight: .semibold))
                 .buttonStyle(.tactile)
 
                 Button(
@@ -307,8 +329,8 @@ struct NowPlayingSheet: View {
                     playbackStore.togglePlayPause()
                 }
                 .labelStyle(.iconOnly)
-                .font(.system(size: 34, weight: .bold))
-                .frame(width: 40, height: 40)
+                .font(.system(size: 32 * scale, weight: .bold))
+                .frame(width: 40 * scale, height: 40 * scale)
                 .contentTransition(.symbolEffect(.replace))
                 .buttonStyle(.tactile)
 
@@ -316,49 +338,66 @@ struct NowPlayingSheet: View {
                     playbackStore.nextTrack()
                 }
                 .labelStyle(.iconOnly)
-                .font(.system(size: 26, weight: .semibold))
+                .font(.system(size: 24 * scale, weight: .semibold))
                 .buttonStyle(.tactile)
             }
             .foregroundStyle(ink)
 
             Spacer()
 
-            HStack(spacing: 8) {
+            HStack(spacing: 10 * scale) {
                 if let currentTrack = playbackStore.playbackState.currentTrack {
                     let isLiked = libraryStore.isTrackSaved(currentTrack.id)
                     Button {
                         libraryStore.toggleSaveTrack(currentTrack)
                     } label: {
                         Image(systemName: isLiked ? "heart.fill" : "heart")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(isLiked ? Color.accentColor : ink.opacity(0.74))
-                            .frame(width: 34, height: 34)
+                            .font(secondaryFont)
+                            .foregroundStyle(isLiked ? Color.accentColor : ink.opacity(0.78))
+                            .frame(width: secondarySide, height: secondarySide)
+                            .background(hoveredMacControl == "like" ? ink.opacity(0.12) : .clear, in: .circle)
+                            .contentShape(.circle)
                     }
                     .buttonStyle(.plain)
+                    .onHover { hovering in
+                        hoveredMacControl = hovering ? "like" : (hoveredMacControl == "like" ? nil : hoveredMacControl)
+                    }
                     .accessibilityLabel(isLiked ? "Remove from Library" : "Like")
                 }
 
                 modeToggleButton(
                     .lyrics,
                     label: "Lyrics",
-                    systemImage: playbackStore.activeNowPlayingMode == .lyrics ? "quote.bubble.fill" : "quote.bubble"
+                    systemImage: playbackStore.activeNowPlayingMode == .lyrics ? "quote.bubble.fill" : "quote.bubble",
+                    scale: scale
                 )
 
                 modeToggleButton(
                     .queue,
                     label: "Up Next",
-                    systemImage: "list.bullet"
+                    systemImage: "list.bullet",
+                    scale: scale
                 )
 
                 Button {
                     isMacVolumePresented.toggle()
                 } label: {
                     Image(systemName: macVolumeSymbol)
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(ink.opacity(0.74))
-                        .frame(width: 34, height: 34)
+                        .font(secondaryFont)
+                        .foregroundStyle(isMacVolumePresented ? ink : ink.opacity(0.78))
+                        .frame(width: secondarySide, height: secondarySide)
+                        .background(
+                            (isMacVolumePresented || hoveredMacControl == "volume")
+                                ? ink.opacity(isMacVolumePresented ? 0.22 : 0.12)
+                                : .clear,
+                            in: .circle
+                        )
+                        .contentShape(.circle)
                 }
                 .buttonStyle(.plain)
+                .onHover { hovering in
+                    hoveredMacControl = hovering ? "volume" : (hoveredMacControl == "volume" ? nil : hoveredMacControl)
+                }
                 .popover(isPresented: $isMacVolumePresented, arrowEdge: .top) {
                     HStack(spacing: 10) {
                         Image(systemName: "speaker.fill")
@@ -464,7 +503,7 @@ struct NowPlayingSheet: View {
                             }
                             .transition(artworkControlsTransition)
                         } else if mode == .lyrics {
-                            lyricsStage
+                            lyricsStage()
                                 .transition(stageTransition(for: .lyrics))
                         } else if mode == .queue {
                             QueueView()
@@ -519,7 +558,7 @@ struct NowPlayingSheet: View {
 
                 ZStack {
                     if mode == .lyrics {
-                        lyricsStage
+                        lyricsStage()
                             .transition(stageTransition(for: .lyrics))
                     } else if mode == .queue {
                         QueueView()
@@ -767,19 +806,20 @@ struct NowPlayingSheet: View {
     }
 
     @ViewBuilder
-    private var lyricsStage: some View {
+    private func lyricsStage(scale: CGFloat = 1.0) -> some View {
         if playbackStore.isLoadingLyrics {
             ProgressView("Loading Lyrics…")
                 .tint(ink)
                 .foregroundStyle(ink.opacity(0.8))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let result = playbackStore.lyricsResult {
-            VStack(spacing: 8) {
+            VStack(spacing: 8 * scale) {
                 if result.isSynced {
                     KaraokeLyricsView(
                         lines: result.lines,
                         currentTime: playbackStore.playbackState.position,
                         isPlaying: playbackStore.playbackState.isPlaying,
+                        fontScale: Double(scale),
                         onTapLine: { line in
                             playbackStore.seek(to: line.startTime)
                         }
@@ -787,16 +827,16 @@ struct NowPlayingSheet: View {
                 } else {
                     ScrollView(showsIndicators: false) {
                         Text(result.plainText)
-                            .font(.system(size: 30, weight: .bold))
-                            .lineSpacing(10)
+                            .font(.system(size: 30 * scale, weight: .bold))
+                            .lineSpacing(10 * scale)
                             .foregroundStyle(ink.opacity(0.88))
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 24)
+                            .padding(.vertical, 24 * scale)
                     }
                 }
 
                 Text("Lyrics via \(result.source.rawValue)")
-                    .font(.caption2)
+                    .font(.system(size: 11 * scale, weight: .regular))
                     .foregroundStyle(ink.opacity(0.55))
                     .padding(.bottom, 2)
             }
@@ -836,8 +876,16 @@ struct NowPlayingSheet: View {
         }
     }
 
-    private func modeToggleButton(_ mode: NowPlayingMode, label: String, systemImage: String) -> some View {
+    private func modeToggleButton(
+        _ mode: NowPlayingMode,
+        label: String,
+        systemImage: String,
+        scale: CGFloat = 1.0
+    ) -> some View {
         let isActive = playbackStore.activeNowPlayingMode == mode
+        let side = (scale == 1.0 ? 38 : 36 * scale)
+        let hoverKey = "mode-\(mode)"
+        let isHovered = scale != 1.0 && hoveredMacControl == hoverKey
 
         return Button(label, systemImage: systemImage) {
             let nextMode: NowPlayingMode = isActive ? .artwork : mode
@@ -847,10 +895,20 @@ struct NowPlayingSheet: View {
             }
         }
         .labelStyle(.iconOnly)
-        .font(.title3.weight(.medium))
-        .foregroundStyle(ink.opacity(isActive ? 1.0 : 0.62))
-        .frame(width: 38, height: 38)
-        .background(isActive ? AnyShapeStyle(ink.opacity(0.22)) : AnyShapeStyle(.clear), in: .circle)
+        .font(scale == 1.0 ? .title3.weight(.medium) : .system(size: 17 * scale, weight: .medium))
+        .foregroundStyle(ink.opacity(isActive ? 1.0 : (scale == 1.0 ? 0.62 : 0.72)))
+        .frame(width: side, height: side)
+        .background(
+            isActive
+                ? AnyShapeStyle(ink.opacity(0.22))
+                : (isHovered ? AnyShapeStyle(ink.opacity(0.12)) : AnyShapeStyle(.clear)),
+            in: .circle
+        )
+        .contentShape(.circle)
+        .onHover { hovering in
+            guard scale != 1.0 else { return }
+            hoveredMacControl = hovering ? hoverKey : (hoveredMacControl == hoverKey ? nil : hoveredMacControl)
+        }
         .buttonStyle(.tactile)
     }
 

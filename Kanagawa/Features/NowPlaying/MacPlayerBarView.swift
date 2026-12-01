@@ -69,6 +69,13 @@ struct MacPlayerBarView: View {
         .padding(.horizontal, 18)
         .frame(height: 56)
         .frame(maxWidth: 740)
+        .background {
+            Capsule()
+                .fill(.clear)
+                .contentShape(.capsule)
+                .onTapGesture {}
+        }
+        .contentShape(.capsule)
         .glassEffect(.regular, in: .capsule)
         .shadow(color: .black.opacity(0.28), radius: 18, y: 8)
     }
@@ -146,7 +153,7 @@ struct MacPlayerBarView: View {
     @ViewBuilder
     private var centerTrackArea: some View {
         if let track = currentTrack {
-            VStack(spacing: 3) {
+            ZStack(alignment: .bottom) {
                 HStack(alignment: .center, spacing: 10) {
                     Button {
                         playbackStore.isNowPlayingPresented = true
@@ -242,10 +249,12 @@ struct MacPlayerBarView: View {
                             .controlSize(.mini)
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
 
                 scrubberBar
+                    .padding(.bottom, 1)
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             HStack(spacing: 8) {
                 Image(systemName: "music.note")
@@ -284,7 +293,7 @@ struct MacPlayerBarView: View {
                         .offset(x: thumbOffset)
                 }
             }
-            .frame(height: 10)
+            .frame(height: 8)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -306,7 +315,7 @@ struct MacPlayerBarView: View {
                 }
             }
         }
-        .frame(height: 10)
+        .frame(height: 8)
     }
 
     private var utilityCluster: some View {

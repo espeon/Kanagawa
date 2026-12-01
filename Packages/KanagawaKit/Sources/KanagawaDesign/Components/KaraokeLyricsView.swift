@@ -9,6 +9,7 @@ public struct KaraokeLyricsView: View {
     private let lines: [LyricLine]
     private let currentTime: TimeInterval
     private let isPlaying: Bool
+    private let fontScale: Double
     private let onTapLine: (LyricLine) -> Void
 
     @State private var anchorTime: TimeInterval = 0
@@ -17,17 +18,19 @@ public struct KaraokeLyricsView: View {
     @State private var resumeScrollTask: Task<Void, Never>?
     @State private var selectionTrigger = 0
 
-    private static let scrollAnchor = UnitPoint(x: 0.5, y: 0.36)
+    private static let scrollAnchor = UnitPoint(x: 0.5, y: 0.46)
 
     public init(
         lines: [LyricLine],
         currentTime: TimeInterval,
         isPlaying: Bool,
+        fontScale: Double = 1.0,
         onTapLine: @escaping (LyricLine) -> Void
     ) {
         self.lines = lines
         self.currentTime = currentTime
         self.isPlaying = isPlaying
+        self.fontScale = fontScale
         self.onTapLine = onTapLine
     }
 
@@ -45,7 +48,12 @@ public struct KaraokeLyricsView: View {
             .foregroundStyle(colorScheme == .light ? .black : .white)
         } else {
             GeometryReader { geometry in
-                let widthMultiplier = min(max(Double(geometry.size.width / 350.0), 0.92), 1.35)
+                let baseWidthMultiplier = min(max(Double(geometry.size.width / 350.0), 0.92), 1.35)
+                let maxByWidth = max(0.95, Double(geometry.size.width) / 360.0)
+                let effectiveMultiplier = fontScale == 1.0
+                    ? baseWidthMultiplier
+                    : min(min(max(fontScale, 0.85), 1.85) * 1.18, maxByWidth)
+                let topPadding = fontScale == 1.0 ? 64.0 : max(100.0, geometry.size.height * 0.36)
                 let needsHighFreqTicks = isPlaying && !reduceMotion && hasWordTiming
 
                 TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !needsHighFreqTicks)) { context in
@@ -54,8 +62,8 @@ public struct KaraokeLyricsView: View {
 
                     ScrollViewReader { proxy in
                         ScrollView(.vertical, showsIndicators: false) {
-                            LazyVStack(alignment: .leading, spacing: 28) {
-                                Spacer().frame(height: 64)
+                            LazyVStack(alignment: .leading, spacing: 28 * fontScale) {
+                                Spacer().frame(height: topPadding)
 
                                 ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
                                     let isActive = (index == activeIndex)
@@ -68,7 +76,7 @@ public struct KaraokeLyricsView: View {
                                         activationProgress: activation,
                                         distanceFromActive: distance,
                                         displayTime: displayTime,
-                                        widthMultiplier: widthMultiplier,
+                                        widthMultiplier: effectiveMultiplier,
                                         isUserScrolling: isUserScrolling,
                                         reduceMotion: reduceMotion,
                                         reduceTransparency: reduceTransparency
@@ -221,7 +229,7 @@ private struct SyncedLyricRow: View {
     private var lineOpacity: Double {
         if isActive { return 1.0 }
         if isUserScrolling { return 0.72 }
-        let inactive = max(0.18, exp(-normalizedDistance * 0.5))
+        let inactive = max(0.20, exp(-normalizedDistance * 0.42))
         return lerp(inactive, 1.0, activationProgress)
     }
 
@@ -233,7 +241,14 @@ private struct SyncedLyricRow: View {
 
     private var lineBlur: Double {
         if isActive || reduceTransparency || isUserScrolling { return 0.0 }
-        let inactive = min(normalizedDistance * 0.8, 2.8)
+        let inactive: Double
+        if normalizedDistance <= 1.0 {
+            inactive = 0.25
+        } else if normalizedDistance <= 2.0 {
+            inactive = 1.1
+        } else {
+            inactive = min(1.1 + (normalizedDistance - 2.0) * 0.75, 2.8)
+        }
         return lerp(inactive, 0.0, activationProgress)
     }
 

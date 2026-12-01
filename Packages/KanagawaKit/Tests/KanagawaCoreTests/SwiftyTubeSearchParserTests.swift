@@ -872,3 +872,126 @@ private func makeTwoRowCard(
     #expect(tracks.map(\.id) == ["track1_atv", "track2_atv", "track3_atv"])
     #expect(tracks.first?.isAudioTrack == true)
 }
+
+@Test func filtersPlayAndViewCountsOutOfAlbumNameAndUsesExplicitAlbumColumn() {
+    let playsTwoRow: [String: Any] = [
+        "musicTwoRowItemRenderer": [
+            "title": ["runs": [["text": "在這裡等你"]]],
+            "subtitle": ["runs": [["text": "告五人"], ["text": " • "], ["text": "3M plays"]]],
+            "navigationEndpoint": [
+                "watchEndpoint": [
+                    "videoId": "accusefive_1",
+                    "watchEndpointMusicSupportedConfigs": [
+                        "watchEndpointMusicConfig": [
+                            "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+    let viewsTwoRow: [String: Any] = [
+        "musicTwoRowItemRenderer": [
+            "title": ["runs": [["text": "酸いも、甘いも"]]],
+            "subtitle": ["runs": [["text": "Mitsuki Takahata"], ["text": " • "], ["text": "2.2M views"]]],
+            "navigationEndpoint": [
+                "watchEndpoint": [
+                    "videoId": "mitsuki_1",
+                    "watchEndpointMusicSupportedConfigs": [
+                        "watchEndpointMusicConfig": [
+                            "musicVideoType": "MUSIC_VIDEO_TYPE_UGC"
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+    let rowWithAlbumCol2: [String: Any] = [
+        "musicResponsiveListItemRenderer": [
+            "flexColumns": [
+                [
+                    "musicResponsiveListItemFlexColumnRenderer": [
+                        "text": ["runs": [["text": "在這裡等你"]]]
+                    ]
+                ],
+                [
+                    "musicResponsiveListItemFlexColumnRenderer": [
+                        "text": ["runs": [["text": "告五人"], ["text": " • "], ["text": "3M plays"]]]
+                    ]
+                ],
+                [
+                    "musicResponsiveListItemFlexColumnRenderer": [
+                        "text": [
+                            "runs": [
+                                [
+                                    "text": "帶你飛",
+                                    "navigationEndpoint": [
+                                        "browseEndpoint": [
+                                            "browseId": "MPREb_album_1",
+                                            "browseEndpointContextSupportedConfigs": [
+                                                "browseEndpointContextMusicConfig": [
+                                                    "pageType": "MUSIC_PAGE_TYPE_ALBUM"
+                                                ]
+                                            ]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ],
+            "playlistItemData": ["videoId": "accusefive_2"]
+        ]
+    ]
+
+    let homeJSON: [String: Any] = [
+        "contents": [
+            "singleColumnBrowseResultsRenderer": [
+                "tabs": [[
+                    "tabRenderer": [
+                        "content": [
+                            "sectionListRenderer": [
+                                "contents": [
+                                    [
+                                        "musicCarouselShelfRenderer": [
+                                            "header": [
+                                                "musicCarouselShelfBasicHeaderRenderer": [
+                                                    "title": ["runs": [["text": "Quick picks"]]]
+                                                ]
+                                            ],
+                                            "contents": [playsTwoRow, viewsTwoRow]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]]
+            ]
+        ]
+    ]
+
+    let shelves = SwiftyTubeAdapter.parseFeedShelves(from: homeJSON)
+    #expect(shelves.count == 1)
+    let shelfItems = shelves[0].items
+    guard shelfItems.count == 2,
+          case let .song(playsTrack) = shelfItems[0],
+          case let .song(viewsTrack) = shelfItems[1] else {
+        Issue.record("Expected 2 parsed two-row tracks")
+        return
+    }
+    #expect(playsTrack.artist == "告五人")
+    #expect(playsTrack.album == nil)
+    #expect(viewsTrack.artist == "Mitsuki Takahata")
+    #expect(viewsTrack.album == nil)
+
+    let songSearchJSON: [String: Any] = ["contents": ["items": [rowWithAlbumCol2]]]
+    let listTracks = SwiftyTubeAdapter.parseSongSearchResults(from: songSearchJSON, audioTracksOnly: false)
+    #expect(listTracks.count == 1)
+    #expect(listTracks.first?.artist == "告五人")
+    #expect(listTracks.first?.album == "帶你飛")
+    #expect(listTracks.first?.albumID == "MPREb_album_1")
+}
