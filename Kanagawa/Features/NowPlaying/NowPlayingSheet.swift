@@ -179,24 +179,50 @@ struct NowPlayingSheet: View {
         let usableWidth = max(320, size.width - horizontalPad * 2)
         let usableHeight = max(360, size.height - 96)
         let showsSidePanel = (mode == .lyrics || mode == .queue)
-        let controlsReserve = 185 * scale
+        let controlsReserve = 155 * scale
         let maxArtWidth = usableWidth * (showsSidePanel ? 0.38 : 0.56)
         let artworkSide = max(240, min(usableHeight - controlsReserve, maxArtWidth, 800))
         let availableSideWidth = max(280, usableWidth - artworkSide - columnSpacing)
         let sidePanelWidth = min(availableSideWidth, 620 * scale)
 
         return HStack(alignment: .center, spacing: columnSpacing) {
-            VStack(alignment: .leading, spacing: 18 * scale) {
+            VStack(alignment: .leading, spacing: 14 * scale) {
                 artworkImage(track: track)
                     .frame(width: artworkSide, height: artworkSide)
+                    .contextMenu {
+                        macMoreMenuItems
+                    }
 
-                VStack(alignment: .leading, spacing: 3 * scale) {
-                    MarqueeText(track?.title ?? "Not Playing", font: .system(size: 24 * scale, weight: .bold))
-                        .foregroundStyle(ink)
-                    Text(track?.artist ?? "")
-                        .font(.system(size: 18 * scale, weight: .regular))
-                        .foregroundStyle(ink.opacity(0.72))
-                        .lineLimit(1)
+                HStack(alignment: .center, spacing: 10 * scale) {
+                    VStack(alignment: .leading, spacing: 2 * scale) {
+                        MarqueeText(track?.title ?? "Not Playing", font: .system(size: 19 * scale, weight: .bold))
+                            .foregroundStyle(ink)
+                        Text(track?.artist ?? "")
+                            .font(.system(size: 14.5 * scale, weight: .regular))
+                            .foregroundStyle(ink.opacity(0.72))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if let currentTrack = track {
+                        let isLiked = libraryStore.isTrackSaved(currentTrack.id)
+                        let likeSide = 30 * scale
+                        Button {
+                            libraryStore.toggleSaveTrack(currentTrack)
+                        } label: {
+                            Image(systemName: isLiked ? "heart.fill" : "heart")
+                                .font(.system(size: 15 * scale, weight: .semibold))
+                                .foregroundStyle(isLiked ? Color.accentColor : ink.opacity(0.78))
+                                .frame(width: likeSide, height: likeSide)
+                                .background(hoveredMacControl == "like" ? ink.opacity(0.12) : .clear, in: .circle)
+                                .contentShape(.circle)
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { hovering in
+                            hoveredMacControl = hovering ? "like" : (hoveredMacControl == "like" ? nil : hoveredMacControl)
+                        }
+                        .accessibilityLabel(isLiked ? "Remove from Library" : "Like")
+                    }
                 }
 
                 macInlineScrubber(scale: scale)
@@ -208,7 +234,7 @@ struct NowPlayingSheet: View {
             if showsSidePanel {
                 Group {
                     if mode == .lyrics {
-                        lyricsStage(scale: scale)
+                        lyricsStage(scale: scale, fadeOutPlayedLines: true)
                     } else {
                         QueueView()
                     }
@@ -231,19 +257,19 @@ struct NowPlayingSheet: View {
             : (duration > 0 ? min(max(position / duration, 0), 1) : 0)
         let elapsed = isMacDraggingScrubber ? macDragProgress * duration : position
         let remaining = max(0, duration - elapsed)
-        let trackHeight = 4.5 * scale
-        let thumbWidth = 5 * scale
-        let thumbHeight = 13 * scale
-        let scrubberHeight = max(18, 18 * scale)
+        let trackHeight = 4 * scale
+        let thumbWidth = 4.5 * scale
+        let thumbHeight = 11 * scale
+        let scrubberHeight = max(16, 16 * scale)
 
-        return HStack(spacing: 10 * scale) {
+        return HStack(spacing: 8 * scale) {
             Text(macFormatTime(elapsed))
-                .frame(width: 44 * scale, alignment: .leading)
+                .frame(width: 40 * scale, alignment: .leading)
 
             GeometryReader { proxy in
                 let width = max(proxy.size.width, 1)
                 let fillWidth = max(thumbWidth, width * progress)
-                let thumbOffset = min(max(fillWidth - (2.5 * scale), 0), max(0, width - thumbWidth))
+                let thumbOffset = min(max(fillWidth - (2.25 * scale), 0), max(0, width - thumbWidth))
 
                 ZStack(alignment: .leading) {
                     Capsule()
@@ -279,47 +305,24 @@ struct NowPlayingSheet: View {
             .frame(height: scrubberHeight)
 
             Text("-\(macFormatTime(remaining))")
-                .frame(width: 48 * scale, alignment: .trailing)
+                .frame(width: 44 * scale, alignment: .trailing)
         }
-        .font(.system(size: 13 * scale, weight: .medium).monospacedDigit())
+        .font(.system(size: 11.5 * scale, weight: .medium).monospacedDigit())
         .foregroundStyle(ink.opacity(0.72))
     }
 
     private func macFullscreenControlsRow(scale: CGFloat) -> some View {
         @Bindable var store = playbackStore
-        let secondaryIconSide = 17 * scale
-        let secondaryFont = Font.system(size: secondaryIconSide, weight: .semibold)
-        let secondarySide = 36 * scale
+        let secondaryFont = Font.system(size: 14.5 * scale, weight: .semibold)
+        let secondarySide = 30 * scale
 
-        return HStack(spacing: 0) {
-            Menu {
-                macMoreMenuItems
-            } label: {
-                Image(systemName: "ellipsis")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: secondaryIconSide, height: secondaryIconSide)
-                    .foregroundStyle(ink.opacity(0.84))
-                    .frame(width: secondarySide, height: secondarySide)
-                    .background(hoveredMacControl == "more" ? ink.opacity(0.12) : .clear, in: .circle)
-                    .contentShape(.circle)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .frame(width: secondarySide, height: secondarySide)
-            .onHover { hovering in
-                hoveredMacControl = hovering ? "more" : (hoveredMacControl == "more" ? nil : hoveredMacControl)
-            }
-            .accessibilityLabel("More Track Options")
-
-            Spacer()
-
-            HStack(spacing: 24 * scale) {
+        return ZStack {
+            HStack(spacing: 22 * scale) {
                 Button("Previous Track", systemImage: "backward.fill") {
                     playbackStore.previousTrack()
                 }
                 .labelStyle(.iconOnly)
-                .font(.system(size: 24 * scale, weight: .semibold))
+                .font(.system(size: 20 * scale, weight: .semibold))
                 .buttonStyle(.tactile)
 
                 Button(
@@ -329,8 +332,8 @@ struct NowPlayingSheet: View {
                     playbackStore.togglePlayPause()
                 }
                 .labelStyle(.iconOnly)
-                .font(.system(size: 32 * scale, weight: .bold))
-                .frame(width: 40 * scale, height: 40 * scale)
+                .font(.system(size: 26 * scale, weight: .bold))
+                .frame(width: 34 * scale, height: 34 * scale)
                 .contentTransition(.symbolEffect(.replace))
                 .buttonStyle(.tactile)
 
@@ -338,47 +341,12 @@ struct NowPlayingSheet: View {
                     playbackStore.nextTrack()
                 }
                 .labelStyle(.iconOnly)
-                .font(.system(size: 24 * scale, weight: .semibold))
+                .font(.system(size: 20 * scale, weight: .semibold))
                 .buttonStyle(.tactile)
             }
             .foregroundStyle(ink)
 
-            Spacer()
-
-            HStack(spacing: 10 * scale) {
-                if let currentTrack = playbackStore.playbackState.currentTrack {
-                    let isLiked = libraryStore.isTrackSaved(currentTrack.id)
-                    Button {
-                        libraryStore.toggleSaveTrack(currentTrack)
-                    } label: {
-                        Image(systemName: isLiked ? "heart.fill" : "heart")
-                            .font(secondaryFont)
-                            .foregroundStyle(isLiked ? Color.accentColor : ink.opacity(0.78))
-                            .frame(width: secondarySide, height: secondarySide)
-                            .background(hoveredMacControl == "like" ? ink.opacity(0.12) : .clear, in: .circle)
-                            .contentShape(.circle)
-                    }
-                    .buttonStyle(.plain)
-                    .onHover { hovering in
-                        hoveredMacControl = hovering ? "like" : (hoveredMacControl == "like" ? nil : hoveredMacControl)
-                    }
-                    .accessibilityLabel(isLiked ? "Remove from Library" : "Like")
-                }
-
-                modeToggleButton(
-                    .lyrics,
-                    label: "Lyrics",
-                    systemImage: playbackStore.activeNowPlayingMode == .lyrics ? "quote.bubble.fill" : "quote.bubble",
-                    scale: scale
-                )
-
-                modeToggleButton(
-                    .queue,
-                    label: "Up Next",
-                    systemImage: "list.bullet",
-                    scale: scale
-                )
-
+            HStack(spacing: 0) {
                 Button {
                     isMacVolumePresented.toggle()
                 } label: {
@@ -411,6 +379,24 @@ struct NowPlayingSheet: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
+                }
+
+                Spacer()
+
+                HStack(spacing: 6 * scale) {
+                    modeToggleButton(
+                        .lyrics,
+                        label: "Lyrics",
+                        systemImage: playbackStore.activeNowPlayingMode == .lyrics ? "quote.bubble.fill" : "quote.bubble",
+                        scale: scale
+                    )
+
+                    modeToggleButton(
+                        .queue,
+                        label: "Up Next",
+                        systemImage: "list.bullet",
+                        scale: scale
+                    )
                 }
             }
         }
@@ -806,7 +792,7 @@ struct NowPlayingSheet: View {
     }
 
     @ViewBuilder
-    private func lyricsStage(scale: CGFloat = 1.0) -> some View {
+    private func lyricsStage(scale: CGFloat = 1.0, fadeOutPlayedLines: Bool = false) -> some View {
         if playbackStore.isLoadingLyrics {
             ProgressView("Loading Lyrics…")
                 .tint(ink)
@@ -820,6 +806,7 @@ struct NowPlayingSheet: View {
                         currentTime: playbackStore.playbackState.position,
                         isPlaying: playbackStore.playbackState.isPlaying,
                         fontScale: Double(scale),
+                        fadeOutPlayedLines: fadeOutPlayedLines,
                         onTapLine: { line in
                             playbackStore.seek(to: line.startTime)
                         }
@@ -883,7 +870,7 @@ struct NowPlayingSheet: View {
         scale: CGFloat = 1.0
     ) -> some View {
         let isActive = playbackStore.activeNowPlayingMode == mode
-        let side = (scale == 1.0 ? 38 : 36 * scale)
+        let side = (scale == 1.0 ? 38 : 30 * scale)
         let hoverKey = "mode-\(mode)"
         let isHovered = scale != 1.0 && hoveredMacControl == hoverKey
 
@@ -895,7 +882,7 @@ struct NowPlayingSheet: View {
             }
         }
         .labelStyle(.iconOnly)
-        .font(scale == 1.0 ? .title3.weight(.medium) : .system(size: 17 * scale, weight: .medium))
+        .font(scale == 1.0 ? .title3.weight(.medium) : .system(size: 14.5 * scale, weight: .medium))
         .foregroundStyle(ink.opacity(isActive ? 1.0 : (scale == 1.0 ? 0.62 : 0.72)))
         .frame(width: side, height: side)
         .background(

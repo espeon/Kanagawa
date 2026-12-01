@@ -10,6 +10,7 @@ public struct KaraokeLyricsView: View {
     private let currentTime: TimeInterval
     private let isPlaying: Bool
     private let fontScale: Double
+    private let fadeOutPlayedLines: Bool
     private let onTapLine: (LyricLine) -> Void
 
     @State private var anchorTime: TimeInterval = 0
@@ -18,19 +19,21 @@ public struct KaraokeLyricsView: View {
     @State private var resumeScrollTask: Task<Void, Never>?
     @State private var selectionTrigger = 0
 
-    private static let scrollAnchor = UnitPoint(x: 0.5, y: 0.46)
+    private static let scrollAnchor = UnitPoint(x: 0.5, y: 0.30)
 
     public init(
         lines: [LyricLine],
         currentTime: TimeInterval,
         isPlaying: Bool,
         fontScale: Double = 1.0,
+        fadeOutPlayedLines: Bool = false,
         onTapLine: @escaping (LyricLine) -> Void
     ) {
         self.lines = lines
         self.currentTime = currentTime
         self.isPlaying = isPlaying
         self.fontScale = fontScale
+        self.fadeOutPlayedLines = fadeOutPlayedLines
         self.onTapLine = onTapLine
     }
 
@@ -53,7 +56,7 @@ public struct KaraokeLyricsView: View {
                 let effectiveMultiplier = fontScale == 1.0
                     ? baseWidthMultiplier
                     : min(min(max(fontScale, 0.85), 1.85) * 1.18, maxByWidth)
-                let topPadding = fontScale == 1.0 ? 64.0 : max(100.0, geometry.size.height * 0.36)
+                let topPadding = fontScale == 1.0 ? 64.0 : max(72.0, geometry.size.height * 0.22)
                 let needsHighFreqTicks = isPlaying && !reduceMotion && hasWordTiming
 
                 TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !needsHighFreqTicks)) { context in
@@ -78,6 +81,7 @@ public struct KaraokeLyricsView: View {
                                         displayTime: displayTime,
                                         widthMultiplier: effectiveMultiplier,
                                         isUserScrolling: isUserScrolling,
+                                        fadeOutPlayedLines: fadeOutPlayedLines,
                                         reduceMotion: reduceMotion,
                                         reduceTransparency: reduceTransparency
                                     )
@@ -211,6 +215,7 @@ private struct SyncedLyricRow: View {
     let displayTime: TimeInterval
     let widthMultiplier: Double
     let isUserScrolling: Bool
+    let fadeOutPlayedLines: Bool
     let reduceMotion: Bool
     let reduceTransparency: Bool
 
@@ -228,8 +233,11 @@ private struct SyncedLyricRow: View {
 
     private var lineOpacity: Double {
         if isActive { return 1.0 }
-        if isUserScrolling { return 0.72 }
-        let inactive = max(0.20, exp(-normalizedDistance * 0.42))
+        if isUserScrolling { return 0.78 }
+        if fadeOutPlayedLines, distanceFromActive < 0 {
+            return distanceFromActive == -1 ? 0.16 : 0.0
+        }
+        let inactive = max(0.24, exp(-normalizedDistance * 0.38))
         return lerp(inactive, 1.0, activationProgress)
     }
 
@@ -241,13 +249,16 @@ private struct SyncedLyricRow: View {
 
     private var lineBlur: Double {
         if isActive || reduceTransparency || isUserScrolling { return 0.0 }
+        if fadeOutPlayedLines, distanceFromActive < 0 {
+            return distanceFromActive == -1 ? 1.4 : 2.6
+        }
         let inactive: Double
         if normalizedDistance <= 1.0 {
             inactive = 0.25
         } else if normalizedDistance <= 2.0 {
-            inactive = 1.1
+            inactive = 1.0
         } else {
-            inactive = min(1.1 + (normalizedDistance - 2.0) * 0.75, 2.8)
+            inactive = min(1.0 + (normalizedDistance - 2.0) * 0.75, 2.6)
         }
         return lerp(inactive, 0.0, activationProgress)
     }

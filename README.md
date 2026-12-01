@@ -2,10 +2,10 @@
 
 A native SwiftUI YouTube Music client for macOS 26.4+ and iOS 26.4+.
 
-- Built on SwiftUI Liquid Glass (`NavigationSplitView` sidebar + floating capsule player bar on macOS, adaptive tab bar + expandable Now Playing sheet on iOS)
-- Direct audio playback pipeline in `KanagawaAudio` with progressive range caching, offline downloads, and 10-band EQ
-- Synced word/line lyrics via PetitLyrics, YouTube Music, and LRCLIB with Metal shader karaoke sweep
-- Google account sign-in via WebKit session cookies for synced likes, albums, playlists, listening history, song mixes, and playlist editing
+- Built on SwiftUI
+- Progressive audio playback, offline downloads, and 10-band EQs
+- Synced word/line lyrics
+- Sign in with your Youtube Premium account for higher quality!
 
 ## Install (macOS)
 
@@ -15,7 +15,7 @@ A native SwiftUI YouTube Music client for macOS 26.4+ and iOS 26.4+.
 brew install --cask --no-quarantine espeon/tap/kanagawa
 ```
 
-If you install without `--no-quarantine`, clear the quarantine attribute after installation (tagged GitHub Releases are ad-hoc signed without Apple notarization):
+Note that if you install without `--no-quarantine`, you need to clear the quarantine attribute after installation (tagged GitHub Releases are ad-hoc signed without Apple notarization):
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/Kanagawa.app
