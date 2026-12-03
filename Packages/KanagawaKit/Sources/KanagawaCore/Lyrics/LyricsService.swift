@@ -25,12 +25,20 @@ public struct LyricsResult: Equatable, Sendable {
     public let lines: [LyricLine]
     public let isSynced: Bool
     public let plainText: String
+    public let isrc: String?
 
-    public init(source: LyricsSource, lines: [LyricLine], isSynced: Bool, plainText: String) {
+    public init(
+        source: LyricsSource,
+        lines: [LyricLine],
+        isSynced: Bool,
+        plainText: String,
+        isrc: String? = nil
+    ) {
         self.source = source
         self.lines = lines
         self.isSynced = isSynced
         self.plainText = plainText
+        self.isrc = isrc
     }
 }
 
@@ -63,12 +71,14 @@ public actor LyricsService {
 
         // 1. lrc.red (Apple Music TTML, word/line-synced with multipart & background vocals)
         let apple = try? await lrcRed.fetchLyrics(for: track)
+        let resolvedISRC = apple?.isrc
         if let apple, apple.isSynced {
             let result = LyricsResult(
                 source: .appleMusic,
                 lines: apple.lines,
                 isSynced: true,
-                plainText: apple.plainText
+                plainText: apple.plainText,
+                isrc: resolvedISRC
             )
             cache[track.id] = result
             return result
@@ -81,7 +91,8 @@ public actor LyricsService {
                 source: lyricsPlusSource(for: plus.provider),
                 lines: plus.lines,
                 isSynced: true,
-                plainText: plus.plainText
+                plainText: plus.plainText,
+                isrc: resolvedISRC
             )
             cache[track.id] = result
             return result
@@ -94,7 +105,8 @@ public actor LyricsService {
                 source: .petitLyrics,
                 lines: petit.lines,
                 isSynced: true,
-                plainText: petit.plainText
+                plainText: petit.plainText,
+                isrc: resolvedISRC
             )
             cache[track.id] = result
             return result
@@ -107,7 +119,8 @@ public actor LyricsService {
                 source: .lrclib,
                 lines: lrc.lines,
                 isSynced: true,
-                plainText: lrc.plainText
+                plainText: lrc.plainText,
+                isrc: resolvedISRC
             )
             cache[track.id] = result
             return result
@@ -124,7 +137,8 @@ public actor LyricsService {
                 source: .innerTube,
                 lines: lines,
                 isSynced: false,
-                plainText: ytmText
+                plainText: ytmText,
+                isrc: resolvedISRC
             )
             cache[track.id] = result
             return result
@@ -136,7 +150,8 @@ public actor LyricsService {
                 source: .appleMusic,
                 lines: apple.lines,
                 isSynced: false,
-                plainText: apple.plainText
+                plainText: apple.plainText,
+                isrc: resolvedISRC
             )
             cache[track.id] = result
             return result
@@ -147,7 +162,8 @@ public actor LyricsService {
                 source: lyricsPlusSource(for: plus.provider),
                 lines: plus.lines,
                 isSynced: false,
-                plainText: plus.plainText
+                plainText: plus.plainText,
+                isrc: resolvedISRC
             )
             cache[track.id] = result
             return result
@@ -158,7 +174,8 @@ public actor LyricsService {
                 source: .petitLyrics,
                 lines: petit.lines,
                 isSynced: false,
-                plainText: petit.plainText
+                plainText: petit.plainText,
+                isrc: resolvedISRC
             )
             cache[track.id] = result
             return result
@@ -169,7 +186,8 @@ public actor LyricsService {
                 source: .lrclib,
                 lines: lrc.lines,
                 isSynced: false,
-                plainText: lrc.plainText
+                plainText: lrc.plainText,
+                isrc: resolvedISRC
             )
             cache[track.id] = result
             return result

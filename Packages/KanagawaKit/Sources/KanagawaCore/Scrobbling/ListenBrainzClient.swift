@@ -5,17 +5,47 @@ public struct ScrobbleConfig: Codable, Equatable, Sendable {
     public var listenBrainzEndpoint: String
     public var listenBrainzUsername: String?
     public var youtubeHistoryEnabled: Bool
+    public var scrobbleMusicVideos: Bool
+    public var scrobbleUGC: Bool
 
     public init(
         listenBrainzEnabled: Bool = false,
         listenBrainzEndpoint: String = ListenBrainzClient.defaultEndpoint,
         listenBrainzUsername: String? = nil,
-        youtubeHistoryEnabled: Bool = true
+        youtubeHistoryEnabled: Bool = true,
+        scrobbleMusicVideos: Bool = false,
+        scrobbleUGC: Bool = false
     ) {
         self.listenBrainzEnabled = listenBrainzEnabled
         self.listenBrainzEndpoint = listenBrainzEndpoint
         self.listenBrainzUsername = listenBrainzUsername
         self.youtubeHistoryEnabled = youtubeHistoryEnabled
+        self.scrobbleMusicVideos = scrobbleMusicVideos
+        self.scrobbleUGC = scrobbleUGC
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.listenBrainzEnabled = try container.decodeIfPresent(Bool.self, forKey: .listenBrainzEnabled) ?? false
+        self.listenBrainzEndpoint = try container.decodeIfPresent(String.self, forKey: .listenBrainzEndpoint)
+            ?? ListenBrainzClient.defaultEndpoint
+        self.listenBrainzUsername = try container.decodeIfPresent(String.self, forKey: .listenBrainzUsername)
+        self.youtubeHistoryEnabled = try container.decodeIfPresent(Bool.self, forKey: .youtubeHistoryEnabled) ?? true
+        self.scrobbleMusicVideos = try container.decodeIfPresent(Bool.self, forKey: .scrobbleMusicVideos) ?? false
+        self.scrobbleUGC = try container.decodeIfPresent(Bool.self, forKey: .scrobbleUGC) ?? false
+    }
+
+    public func allowsListenBrainzScrobble(contentKind: TrackContentKind?, isAudioTrack: Bool?) -> Bool {
+        switch contentKind {
+        case .audioTrack:
+            true
+        case .musicVideo:
+            scrobbleMusicVideos
+        case .ugc:
+            scrobbleUGC
+        case nil:
+            isAudioTrack == false ? scrobbleUGC : true
+        }
     }
 }
 
@@ -26,6 +56,7 @@ public struct PendingListen: Codable, Equatable, Sendable {
     public let album: String?
     public let durationSeconds: TimeInterval?
     public let listenedAt: Int
+    public let isrc: String?
 
     public init(
         trackID: String,
@@ -33,7 +64,8 @@ public struct PendingListen: Codable, Equatable, Sendable {
         artist: String,
         album: String? = nil,
         durationSeconds: TimeInterval? = nil,
-        listenedAt: Int
+        listenedAt: Int,
+        isrc: String? = nil
     ) {
         self.trackID = trackID
         self.title = title
@@ -41,6 +73,7 @@ public struct PendingListen: Codable, Equatable, Sendable {
         self.album = album
         self.durationSeconds = durationSeconds
         self.listenedAt = listenedAt
+        self.isrc = isrc
     }
 }
 
@@ -149,6 +182,7 @@ public struct ListenBrainzClient: Sendable {
     public func submitPlayingNow(
         track: Track,
         duration: TimeInterval?,
+        isrc: String? = nil,
         token: String,
         endpoint: String
     ) async throws {
@@ -157,7 +191,8 @@ public struct ListenBrainzClient: Sendable {
             title: track.title,
             artist: track.artist,
             album: track.album,
-            durationSeconds: duration ?? track.duration
+            durationSeconds: duration ?? track.duration,
+            isrc: isrc
         )
         let body: [String: Any] = [
             "listen_type": "playing_now",
@@ -182,7 +217,8 @@ public struct ListenBrainzClient: Sendable {
                 title: listen.title,
                 artist: listen.artist,
                 album: listen.album,
-                durationSeconds: listen.durationSeconds
+                durationSeconds: listen.durationSeconds,
+                isrc: listen.isrc
             )
         ]
         let body: [String: Any] = [
@@ -206,7 +242,8 @@ public struct ListenBrainzClient: Sendable {
                     title: listen.title,
                     artist: listen.artist,
                     album: listen.album,
-                    durationSeconds: listen.durationSeconds
+                    durationSeconds: listen.durationSeconds,
+                    isrc: listen.isrc
                 )
             ]
         }
@@ -257,7 +294,8 @@ public struct ListenBrainzClient: Sendable {
         title: String,
         artist: String,
         album: String?,
-        durationSeconds: TimeInterval?
+        durationSeconds: TimeInterval?,
+        isrc: String?
     ) -> [String: Any] {
         var additionalInfo: [String: Any] = [
             "media_player": "Kanagawa",
@@ -269,14 +307,23 @@ public struct ListenBrainzClient: Sendable {
         if !trackID.isEmpty {
             additionalInfo["origin_url"] = "https://music.youtube.com/watch?v=\(trackID)"
         }
+        if let isrc {
+            let cleanedISRC = isrc.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if !cleanedISRC.isEmpty {
+                additionalInfo["isrc"] = cleanedISRC
+            }
+        }
+
+        let normalizedTitle = MetadataNormalizer.stripRomanizedTranscription(title)
+        let normalizedArtist = MetadataNormalizer.stripRomanizedTranscription(artist)
 
         var metadata: [String: Any] = [
-            "artist_name": artist,
-            "track_name": title,
+            "artist_name": normalizedArtist,
+            "track_name": normalizedTitle,
             "additional_info": additionalInfo
         ]
         if let album, !album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            metadata["release_name"] = album
+            metadata["release_name"] = MetadataNormalizer.stripRomanizedTranscription(album)
         }
         return metadata
     }

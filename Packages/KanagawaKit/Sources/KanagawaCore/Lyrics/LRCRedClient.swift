@@ -4,11 +4,13 @@ public struct LRCRedPayload: Equatable, Sendable {
     public let lines: [LyricLine]
     public let isSynced: Bool
     public let plainText: String
+    public let isrc: String?
 
-    public init(lines: [LyricLine], isSynced: Bool, plainText: String) {
+    public init(lines: [LyricLine], isSynced: Bool, plainText: String, isrc: String? = nil) {
         self.lines = lines
         self.isSynced = isSynced
         self.plainText = plainText
+        self.isrc = isrc
     }
 }
 
@@ -420,24 +422,86 @@ public actor LRCRedClient {
     }
 
     public func fetchLyrics(for track: Track) async throws -> LRCRedPayload? {
-        let cleanTitle = Self.stripParentheticals(track.title)
-        let primaryQuery = (!track.artist.isEmpty && track.artist != "Unknown Artist")
-            ? "\(cleanTitle) \(track.artist)"
+        let normalizedTitle = MetadataNormalizer.stripRomanizedTranscription(track.title)
+        let normalizedArtist = MetadataNormalizer.stripRomanizedTranscription(track.artist)
+        let cleanTitle = Self.stripParentheticals(normalizedTitle)
+        let primaryQuery = (!normalizedArtist.isEmpty && normalizedArtist != "Unknown Artist")
+            ? "\(cleanTitle) \(normalizedArtist)"
             : cleanTitle
 
         let primaryHits = try await searchHits(query: primaryQuery)
-        if let best = Self.selectBestHit(primaryHits, for: track) {
-            return try await fetchLyrics(isrc: best.isrc)
+        if let best = Self.selectBestHit(primaryHits, for: track),
+           let payload = try await fetchVerifiedPayload(for: best, track: track) {
+            return payload
         }
 
         if cleanTitle != primaryQuery {
             let fallbackHits = try await searchHits(query: cleanTitle)
-            if let best = Self.selectBestHit(fallbackHits, for: track) {
-                return try await fetchLyrics(isrc: best.isrc)
+            if let best = Self.selectBestHit(fallbackHits, for: track),
+               let payload = try await fetchVerifiedPayload(for: best, track: track) {
+                return payload
             }
         }
 
         return nil
+    }
+
+    private func fetchVerifiedPayload(for hit: SearchHit, track: Track) async throws -> LRCRedPayload? {
+        guard let payload = try await fetchLyrics(isrc: hit.isrc) else {
+            return nil
+        }
+        let verifiedISRC = Self.isHighConfidenceISRC(hit, for: track)
+            ? hit.isrc.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            : nil
+        return LRCRedPayload(
+            lines: payload.lines,
+            isSynced: payload.isSynced,
+            plainText: payload.plainText,
+            isrc: verifiedISRC
+        )
+    }
+
+    public static func isHighConfidenceISRC(_ hit: SearchHit, for track: Track) -> Bool {
+        let cleanedISRC = hit.isrc.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard cleanedISRC.range(of: #"^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$"#, options: .regularExpression) != nil else {
+            return false
+        }
+
+        let canonicalTitle = MetadataNormalizer.stripRomanizedTranscription(track.title)
+        let canonicalHitTitle = MetadataNormalizer.stripRomanizedTranscription(hit.title)
+        let strippedTargetTitle = normalize(stripParentheticals(canonicalTitle))
+        let strippedHitTitle = normalize(stripParentheticals(canonicalHitTitle))
+        guard !strippedTargetTitle.isEmpty, strippedTargetTitle == strippedHitTitle else {
+            return false
+        }
+
+        let canonicalArtist = MetadataNormalizer.stripRomanizedTranscription(track.artist)
+        let targetArtist = (canonicalArtist.isEmpty || canonicalArtist == "Unknown Artist")
+            ? ""
+            : normalize(canonicalArtist)
+        guard !targetArtist.isEmpty else {
+            return false
+        }
+
+        let canonicalHitArtist = MetadataNormalizer.stripRomanizedTranscription(hit.artist)
+        let normHitArtist = normalize(canonicalHitArtist)
+        let targetArtistTokens = artistTokens(from: canonicalArtist)
+        let hitArtistTokens = artistTokens(from: canonicalHitArtist)
+        let artistMatches = normHitArtist == targetArtist
+            || normHitArtist.contains(targetArtist)
+            || targetArtist.contains(normHitArtist)
+            || !targetArtistTokens.isDisjoint(with: hitArtistTokens)
+        guard artistMatches else {
+            return false
+        }
+
+        guard let expectedDuration = track.duration, expectedDuration > 0,
+              let hitDuration = hit.duration, hitDuration > 0,
+              abs(expectedDuration - hitDuration) <= 5.0 else {
+            return false
+        }
+
+        return true
     }
 
     private func searchHits(query: String) async throws -> [SearchHit] {
@@ -461,20 +525,26 @@ public actor LRCRedClient {
     }
 
     public static func selectBestHit(_ hits: [SearchHit], for track: Track) -> SearchHit? {
-        let rawTargetTitle = normalize(track.title)
-        let strippedTargetTitle = normalize(stripParentheticals(track.title))
-        let targetArtist = (track.artist.isEmpty || track.artist == "Unknown Artist")
+        let canonicalTitle = MetadataNormalizer.stripRomanizedTranscription(track.title)
+        let canonicalArtist = MetadataNormalizer.stripRomanizedTranscription(track.artist)
+        let canonicalAlbum = track.album.map(MetadataNormalizer.stripRomanizedTranscription)
+
+        let rawTargetTitle = normalize(canonicalTitle)
+        let strippedTargetTitle = normalize(stripParentheticals(canonicalTitle))
+        let targetArtist = (canonicalArtist.isEmpty || canonicalArtist == "Unknown Artist")
             ? ""
-            : normalize(track.artist)
-        let targetArtistTokens = artistTokens(from: track.artist)
-        let targetAlbum = track.album.map(normalize) ?? ""
+            : normalize(canonicalArtist)
+        let targetArtistTokens = artistTokens(from: canonicalArtist)
+        let targetAlbum = canonicalAlbum.map(normalize) ?? ""
 
         var bestHit: SearchHit?
         var bestScore = -Double.infinity
 
         for hit in hits {
-            let rawHitTitle = normalize(hit.title)
-            let strippedHitTitle = normalize(stripParentheticals(hit.title))
+            let canonicalHitTitle = MetadataNormalizer.stripRomanizedTranscription(hit.title)
+            let canonicalHitArtist = MetadataNormalizer.stripRomanizedTranscription(hit.artist)
+            let rawHitTitle = normalize(canonicalHitTitle)
+            let strippedHitTitle = normalize(stripParentheticals(canonicalHitTitle))
             guard !strippedTargetTitle.isEmpty, !strippedHitTitle.isEmpty else { continue }
 
             var score = 0.0
@@ -489,8 +559,8 @@ public actor LRCRedClient {
             }
 
             if !targetArtist.isEmpty {
-                let normHitArtist = normalize(hit.artist)
-                let hitArtistTokens = artistTokens(from: hit.artist)
+                let normHitArtist = normalize(canonicalHitArtist)
+                let hitArtistTokens = artistTokens(from: canonicalHitArtist)
                 if normHitArtist == targetArtist {
                     score += 40
                 } else if normHitArtist.contains(targetArtist) || targetArtist.contains(normHitArtist) {

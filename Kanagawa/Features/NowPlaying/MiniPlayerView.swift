@@ -41,15 +41,30 @@ struct MiniPlayerView: View {
             .clipShape(.rect(cornerRadius: isInline ? 6 : 8))
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(track?.title ?? "Not Playing")
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-
-                if !isInline, let artist = track?.artist {
-                    Text(artist)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    Text(track?.title ?? "Not Playing")
+                        .font(.subheadline.weight(.medium))
                         .lineLimit(1)
+
+                    if isInline, playbackStore.failureMessage != nil {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                    }
+                }
+
+                if !isInline {
+                    if let error = playbackStore.failureMessage {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .lineLimit(1)
+                    } else if let artist = track?.artist {
+                        Text(artist)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
             }
 

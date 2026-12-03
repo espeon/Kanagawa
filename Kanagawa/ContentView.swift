@@ -1,12 +1,22 @@
 import KanagawaAudio
+import KanagawaCore
 import SwiftData
 import SwiftUI
+import Translation
 
 struct ContentView: View {
     let playbackStore: PlaybackStore
     let libraryStore: LibraryStore
     let downloadStore: DownloadStore
     let scrobbleStore: ScrobbleStore
+    let lyricsTranslationStore: LyricsTranslationStore
+
+    private var translationTriggerID: String {
+        let trackID = playbackStore.currentTrack?.id ?? ""
+        let source = playbackStore.lyricsResult?.source.rawValue ?? ""
+        let config = lyricsTranslationStore.config
+        return "\(trackID)|\(source)|\(config.isEnabled)|\(config.provider.rawValue)|\(config.targetLanguageCode)|\(config.apiEndpoint)|\(config.model)"
+    }
 
     var body: some View {
         RootTabView()
@@ -14,11 +24,24 @@ struct ContentView: View {
             .environment(libraryStore)
             .environment(downloadStore)
             .environment(scrobbleStore)
+            .environment(lyricsTranslationStore)
             .onChange(of: playbackStore.account) { _, newAccount in
                 guard newAccount != nil else { return }
                 Task {
                     await libraryStore.syncWithYouTubeMusic()
                 }
+            }
+            .task(id: translationTriggerID) {
+                lyricsTranslationStore.translateIfNeeded(
+                    track: playbackStore.currentTrack,
+                    lyrics: playbackStore.lyricsResult
+                )
+            }
+            .translationTask(lyricsTranslationStore.appleSessionConfig) { session in
+                await LyricsTranslationStore.executeAppleTranslation(
+                    session: session,
+                    store: lyricsTranslationStore
+                )
             }
     }
 }
@@ -37,6 +60,13 @@ struct ContentView: View {
     let library = LibraryStore(modelContext: container.mainContext, backend: playback.backend)
     let downloads = DownloadStore(modelContext: container.mainContext, backend: playback.backend, cache: cache)
     let scrobble = ScrobbleStore(backend: playback.backend)
-    return ContentView(playbackStore: playback, libraryStore: library, downloadStore: downloads, scrobbleStore: scrobble)
-        .modelContainer(container)
+    let translation = LyricsTranslationStore()
+    return ContentView(
+        playbackStore: playback,
+        libraryStore: library,
+        downloadStore: downloads,
+        scrobbleStore: scrobble,
+        lyricsTranslationStore: translation
+    )
+    .modelContainer(container)
 }

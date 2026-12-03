@@ -995,3 +995,97 @@ private func makeTwoRowCard(
     #expect(listTracks.first?.album == "帶你飛")
     #expect(listTracks.first?.albumID == "MPREb_album_1")
 }
+
+@Test func filtersNBSPPlayCountAndReadsAlbumFromFourthFlexColumnInTopTracks() {
+    let nbspInlinePlaysRow: [String: Any] = [
+        "musicResponsiveListItemRenderer": [
+            "flexColumns": [
+                [
+                    "musicResponsiveListItemFlexColumnRenderer": [
+                        "text": ["runs": [["text": "まつり"]]]
+                    ]
+                ],
+                [
+                    "musicResponsiveListItemFlexColumnRenderer": [
+                        "text": ["runs": [["text": "藤井風"], ["text": " • "], ["text": "3M\u{00A0}plays"]]]
+                    ]
+                ]
+            ],
+            "playlistItemData": ["videoId": "top_nbsp_1"]
+        ]
+    ]
+
+    let fourColTopSongsRow: [String: Any] = [
+        "musicResponsiveListItemRenderer": [
+            "flexColumns": [
+                [
+                    "musicResponsiveListItemFlexColumnRenderer": [
+                        "text": ["runs": [["text": "まつり"]]]
+                    ]
+                ],
+                [
+                    "musicResponsiveListItemFlexColumnRenderer": [
+                        "text": [
+                            "runs": [
+                                [
+                                    "text": "藤井風",
+                                    "navigationEndpoint": [
+                                        "browseEndpoint": [
+                                            "browseId": "UC_artist_1",
+                                            "browseEndpointContextSupportedConfigs": [
+                                                "browseEndpointContextMusicConfig": [
+                                                    "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                                                ]
+                                            ]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ],
+                [
+                    "musicResponsiveListItemFlexColumnRenderer": [
+                        "text": ["runs": [["text": "3M\u{00A0}plays"]]]
+                    ]
+                ],
+                [
+                    "musicResponsiveListItemFlexColumnRenderer": [
+                        "text": [
+                            "runs": [
+                                [
+                                    "text": "LOVE ALL SERVE ALL",
+                                    "navigationEndpoint": [
+                                        "browseEndpoint": [
+                                            "browseId": "MPREb_lasa",
+                                            "browseEndpointContextSupportedConfigs": [
+                                                "browseEndpointContextMusicConfig": [
+                                                    "pageType": "MUSIC_PAGE_TYPE_ALBUM"
+                                                ]
+                                            ]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ],
+            "playlistItemData": ["videoId": "top_4col_1"]
+        ]
+    ]
+
+    let artistTopJSON: [String: Any] = [
+        "contents": [
+            "items": [nbspInlinePlaysRow, fourColTopSongsRow]
+        ]
+    ]
+    let parsed = SwiftyTubeAdapter.parseSongSearchResults(from: artistTopJSON, audioTracksOnly: false)
+    #expect(parsed.count == 2)
+    #expect(parsed[0].artist == "藤井風")
+    #expect(parsed[0].album == nil)
+    #expect(parsed[1].artist == "藤井風")
+    #expect(parsed[1].artistID == "UC_artist_1")
+    #expect(parsed[1].album == "LOVE ALL SERVE ALL")
+    #expect(parsed[1].albumID == "MPREb_lasa")
+}

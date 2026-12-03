@@ -30,9 +30,9 @@ public actor PetitLyricsClient {
             URLQueryItem(name: "clientAppId", value: Self.clientAppID),
             URLQueryItem(name: "terminalType", value: Self.terminalType),
             URLQueryItem(name: "lyricsType", value: "3"),
-            URLQueryItem(name: "key_title", value: track.title),
-            URLQueryItem(name: "key_artist", value: track.artist),
-            URLQueryItem(name: "key_album", value: track.album ?? "")
+            URLQueryItem(name: "key_title", value: MetadataNormalizer.stripRomanizedTranscription(track.title)),
+            URLQueryItem(name: "key_artist", value: MetadataNormalizer.stripRomanizedTranscription(track.artist)),
+            URLQueryItem(name: "key_album", value: track.album.map(MetadataNormalizer.stripRomanizedTranscription) ?? "")
         ]
         let formBody = components.percentEncodedQuery ?? ""
 

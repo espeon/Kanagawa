@@ -6,6 +6,7 @@ struct NowPlayingSheet: View {
     @Environment(PlaybackStore.self) private var playbackStore
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(DownloadStore.self) private var downloadStore
+    @Environment(LyricsTranslationStore.self) private var translationStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -330,6 +331,10 @@ struct NowPlayingSheet: View {
                 Spacer()
 
                 HStack(spacing: 6 * scale) {
+                    if playbackStore.activeNowPlayingMode == .lyrics {
+                        translationToggleButton(scale: scale)
+                    }
+
                     modeToggleButton(
                         .lyrics,
                         label: "Lyrics",
@@ -747,28 +752,48 @@ struct NowPlayingSheet: View {
                 .foregroundStyle(ink.opacity(0.8))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let result = playbackStore.lyricsResult {
-            VStack(spacing: 8 * scale) {
-                if result.isSynced {
-                    NowPlayingSyncedLyricsView(
-                        lines: result.lines,
-                        scale: scale,
-                        fadeOutPlayedLines: fadeOutPlayedLines
-                    )
-                } else {
-                    ScrollView(showsIndicators: false) {
+            if result.isSynced {
+                NowPlayingSyncedLyricsView(
+                    lines: result.lines,
+                    scale: scale,
+                    fadeOutPlayedLines: fadeOutPlayedLines,
+                    attributionText: result.source.attributionText
+                )
+            } else {
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 20 * scale) {
                         Text(result.plainText)
                             .font(.system(size: 30 * scale, weight: .bold))
                             .lineSpacing(10 * scale)
                             .foregroundStyle(ink.opacity(0.88))
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 24 * scale)
-                    }
-                }
 
-                Text(result.source.attributionText)
-                    .font(.system(size: 11 * scale, weight: .regular))
-                    .foregroundStyle(ink.opacity(0.55))
-                    .padding(.bottom, 2)
+                        if let trackID = playbackStore.currentTrack?.id,
+                           let translatedPlain = translationStore.plainTranslation(for: trackID),
+                           !translatedPlain.isEmpty {
+                            Divider()
+                                .overlay(ink.opacity(0.2))
+
+                            Text(translatedPlain)
+                                .font(.system(size: 20 * scale, weight: .medium))
+                                .lineSpacing(7 * scale)
+                                .foregroundStyle(ink.opacity(0.7))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+
+                        if let error = translationStore.lastErrorMessage, translationStore.config.isEnabled {
+                            Text(error)
+                                .font(.system(size: 12 * scale, weight: .regular))
+                                .foregroundStyle(.red.opacity(0.9))
+                        }
+
+                        Text(result.source.attributionText)
+                            .font(.system(size: 12 * scale, weight: .regular))
+                            .foregroundStyle(ink.opacity(0.5))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.vertical, 24 * scale)
+                }
             }
         } else {
             ContentUnavailableView(
@@ -791,12 +816,18 @@ struct NowPlayingSheet: View {
             #endif
 
             HStack {
-                modeToggleButton(
-                    .lyrics,
-                    label: "Lyrics",
-                    systemImage: playbackStore.activeNowPlayingMode == .lyrics ? "quote.bubble.fill" : "quote.bubble",
-                    scale: scale
-                )
+                HStack(spacing: 10 * scale) {
+                    modeToggleButton(
+                        .lyrics,
+                        label: "Lyrics",
+                        systemImage: playbackStore.activeNowPlayingMode == .lyrics ? "quote.bubble.fill" : "quote.bubble",
+                        scale: scale
+                    )
+
+                    if playbackStore.activeNowPlayingMode == .lyrics {
+                        translationToggleButton(scale: scale)
+                    }
+                }
                 .padding(.leading, edgePadding)
 
                 Spacer()
@@ -809,6 +840,64 @@ struct NowPlayingSheet: View {
                 )
                 .padding(.trailing, edgePadding)
             }
+        }
+    }
+
+    private func translationToggleButton(scale: CGFloat = 1.0) -> some View {
+        let isActive = translationStore.config.isEnabled
+        let side = (scale == 1.0 ? 31 : 25 * scale)
+        let hoverKey = "translate"
+        let isHovered = scale != 1.0 && hoveredMacControl == hoverKey
+
+        return Menu {
+            Section("Target Language") {
+                ForEach(LyricsTranslationStore.supportedLanguages) { lang in
+                    Button {
+                        withAnimation(modeAnimation) {
+                            translationStore.selectTargetLanguage(lang.code)
+                        }
+                    } label: {
+                        if lang.code == translationStore.config.targetLanguageCode {
+                            Label(lang.label, systemImage: "checkmark")
+                        } else {
+                            Text(lang.label)
+                        }
+                    }
+                }
+            }
+        } label: {
+            Group {
+                if translationStore.isTranslating {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(ink)
+                } else {
+                    Image(systemName: "translate")
+                }
+            }
+            .font(scale == 1.0 ? .system(size: 14.5, weight: .medium) : .system(size: 12 * scale, weight: .medium))
+            .foregroundStyle(ink.opacity(isActive ? 0.68 : (scale == 1.0 ? 0.42 : 0.48)))
+            .frame(width: side, height: side)
+            .background(
+                isActive
+                    ? AnyShapeStyle(ink.opacity(0.13))
+                    : (isHovered ? AnyShapeStyle(ink.opacity(0.08)) : AnyShapeStyle(.clear)),
+                in: .circle
+            )
+            .contentShape(.circle)
+        } primaryAction: {
+            withAnimation(modeAnimation) {
+                translationStore.toggleEnabled()
+            }
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .accessibilityLabel("Translate Lyrics")
+        .accessibilityHint("Long press to choose target language")
+        .onHover { hovering in
+            guard scale != 1.0 else { return }
+            hoveredMacControl = hovering ? hoverKey : (hoveredMacControl == hoverKey ? nil : hoveredMacControl)
         }
     }
 
@@ -907,6 +996,7 @@ private struct NowPlayingMoreMenu: View {
     @Environment(PlaybackStore.self) private var playbackStore
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(DownloadStore.self) private var downloadStore
+    @Environment(LyricsTranslationStore.self) private var translationStore
 
     let ink: Color
     @Binding var isEQPresented: Bool
@@ -1015,18 +1105,26 @@ private struct NowPlayingScrubberControl: View {
 
 private struct NowPlayingSyncedLyricsView: View {
     @Environment(PlaybackStore.self) private var playbackStore
+    @Environment(LyricsTranslationStore.self) private var translationStore
 
     let lines: [LyricLine]
     let scale: CGFloat
     let fadeOutPlayedLines: Bool
+    let attributionText: String?
 
     var body: some View {
+        let translations = playbackStore.currentTrack.map {
+            translationStore.syncedTranslations(for: $0.id)
+        } ?? [:]
+
         KaraokeLyricsView(
             lines: lines,
             currentTime: playbackStore.playbackState.position,
             isPlaying: playbackStore.isPlaying,
             fontScale: Double(scale),
             fadeOutPlayedLines: fadeOutPlayedLines,
+            attributionText: attributionText,
+            translations: translations,
             onTapLine: { line in
                 playbackStore.seek(to: line.startTime)
             }
@@ -1039,6 +1137,7 @@ private struct MacNowPlayingMoreMenuItems: View {
     @Environment(PlaybackStore.self) private var playbackStore
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(DownloadStore.self) private var downloadStore
+    @Environment(LyricsTranslationStore.self) private var translationStore
 
     @Binding var isEQPresented: Bool
 

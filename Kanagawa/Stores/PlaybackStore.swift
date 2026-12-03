@@ -532,7 +532,13 @@ final class PlaybackStore {
             }
             if pendingScrobbleStart {
                 pendingScrobbleStart = false
-                scrobbleStore?.handleTrackStarted(track, duration: resolvedDuration)
+                let scrobbleISRC = activeStream?.contentKind == .ugc ? nil : lyricsResult?.isrc
+                scrobbleStore?.handleTrackStarted(
+                    track,
+                    duration: resolvedDuration,
+                    streamContentKind: activeStream?.contentKind,
+                    isrc: scrobbleISRC
+                )
             }
             preloadNextIfNeeded()
         case let .progress(trackID, position, duration):
@@ -547,11 +553,14 @@ final class PlaybackStore {
                 playbackState = .playing(track: track, position: position, duration: resolvedDuration)
                 playingNow = true
             }
+            let scrobbleISRC = activeStream?.contentKind == .ugc ? nil : lyricsResult?.isrc
             scrobbleStore?.handleProgress(
                 track: track,
                 position: position,
                 duration: resolvedDuration,
-                isPlaying: playingNow
+                isPlaying: playingNow,
+                streamContentKind: activeStream?.contentKind,
+                isrc: scrobbleISRC
             )
             if abs(position - lastPersistedPosition) >= 5 {
                 persistPlaybackSnapshot(force: false)
@@ -561,7 +570,13 @@ final class PlaybackStore {
             playbackState = .paused(track: track, position: position, duration: playbackState.duration)
         case let .trackFinished(trackID):
             guard trackID == track.id else { return }
-            scrobbleStore?.handleTrackFinished(track, duration: playbackState.duration)
+            let scrobbleISRC = activeStream?.contentKind == .ugc ? nil : lyricsResult?.isrc
+            scrobbleStore?.handleTrackFinished(
+                track,
+                duration: playbackState.duration,
+                streamContentKind: activeStream?.contentKind,
+                isrc: scrobbleISRC
+            )
             if queueState.advanceToNext(manual: false) != nil {
                 startCurrentQueueTrack(startTime: 0, forceRefresh: false)
             } else {

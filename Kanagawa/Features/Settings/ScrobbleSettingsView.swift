@@ -29,6 +29,10 @@ struct ScrobbleSettingsView: View {
             Section {
                 Toggle("Enable ListenBrainz Scrobbling", isOn: $scrobble.config.listenBrainzEnabled)
 
+                Toggle("Scrobble Music Videos", isOn: $scrobble.config.scrobbleMusicVideos)
+
+                Toggle("Scrobble UGC Videos", isOn: $scrobble.config.scrobbleUGC)
+
                 TextField(
                     "Server URL",
                     text: $scrobble.config.listenBrainzEndpoint,

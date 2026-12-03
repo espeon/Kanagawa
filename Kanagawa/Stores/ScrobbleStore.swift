@@ -108,11 +108,25 @@ final class ScrobbleStore {
         await flushPendingIfNeeded()
     }
 
-    func handleTrackStarted(_ track: Track, duration: TimeInterval?) {
+    func handleTrackStarted(
+        _ track: Track,
+        duration: TimeInterval?,
+        streamContentKind: TrackContentKind? = nil,
+        isrc: String? = nil
+    ) {
         let resolvedDuration = duration ?? track.duration
         _ = tracker.start(trackID: track.id, duration: resolvedDuration)
 
         guard config.listenBrainzEnabled else { return }
+        let kind = streamContentKind ?? track.contentKind
+        guard config.allowsListenBrainzScrobble(contentKind: kind, isAudioTrack: track.isAudioTrack) else {
+            AppLogStore.shared.log(
+                "Skipped ListenBrainz playing_now kind=\(kind?.rawValue ?? "video/ugc") track=\(track.id)",
+                level: .debug,
+                category: "Scrobble"
+            )
+            return
+        }
         let token = listenBrainzToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else { return }
 
@@ -123,6 +137,7 @@ final class ScrobbleStore {
                 try await self.client.submitPlayingNow(
                     track: track,
                     duration: resolvedDuration,
+                    isrc: isrc,
                     token: token,
                     endpoint: endpoint
                 )
@@ -137,7 +152,14 @@ final class ScrobbleStore {
         }
     }
 
-    func handleProgress(track: Track, position: TimeInterval, duration: TimeInterval?, isPlaying: Bool) {
+    func handleProgress(
+        track: Track,
+        position: TimeInterval,
+        duration: TimeInterval?,
+        isPlaying: Bool,
+        streamContentKind: TrackContentKind? = nil,
+        isrc: String? = nil
+    ) {
         let resolvedDuration = duration ?? track.duration
         guard let scrobble = tracker.update(
             trackID: track.id,
@@ -147,15 +169,34 @@ final class ScrobbleStore {
         ) else {
             return
         }
-        dispatchScrobble(track: track, duration: resolvedDuration, listenedAt: scrobble.listenedAt, watchedSeconds: scrobble.watchedSeconds)
+        dispatchScrobble(
+            track: track,
+            duration: resolvedDuration,
+            listenedAt: scrobble.listenedAt,
+            watchedSeconds: scrobble.watchedSeconds,
+            streamContentKind: streamContentKind,
+            isrc: isrc
+        )
     }
 
-    func handleTrackFinished(_ track: Track, duration: TimeInterval?) {
+    func handleTrackFinished(
+        _ track: Track,
+        duration: TimeInterval?,
+        streamContentKind: TrackContentKind? = nil,
+        isrc: String? = nil
+    ) {
         let resolvedDuration = duration ?? track.duration
         guard let scrobble = tracker.finish(trackID: track.id, duration: resolvedDuration) else {
             return
         }
-        dispatchScrobble(track: track, duration: resolvedDuration, listenedAt: scrobble.listenedAt, watchedSeconds: scrobble.watchedSeconds)
+        dispatchScrobble(
+            track: track,
+            duration: resolvedDuration,
+            listenedAt: scrobble.listenedAt,
+            watchedSeconds: scrobble.watchedSeconds,
+            streamContentKind: streamContentKind,
+            isrc: isrc
+        )
     }
 
     func handleStopped() {
@@ -166,7 +207,9 @@ final class ScrobbleStore {
         track: Track,
         duration: TimeInterval?,
         listenedAt: Int,
-        watchedSeconds: Int
+        watchedSeconds: Int,
+        streamContentKind: TrackContentKind?,
+        isrc: String?
     ) {
         if config.youtubeHistoryEnabled {
             Task { [backend] in
@@ -179,6 +222,15 @@ final class ScrobbleStore {
         }
 
         guard config.listenBrainzEnabled else { return }
+        let kind = streamContentKind ?? track.contentKind
+        guard config.allowsListenBrainzScrobble(contentKind: kind, isAudioTrack: track.isAudioTrack) else {
+            AppLogStore.shared.log(
+                "Skipped ListenBrainz listen kind=\(kind?.rawValue ?? "video/ugc") track=\(track.id)",
+                level: .debug,
+                category: "Scrobble"
+            )
+            return
+        }
         let token = listenBrainzToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else { return }
 
@@ -188,7 +240,8 @@ final class ScrobbleStore {
             artist: track.artist,
             album: track.album,
             durationSeconds: duration,
-            listenedAt: listenedAt
+            listenedAt: listenedAt,
+            isrc: isrc
         )
         let endpoint = config.listenBrainzEndpoint
 

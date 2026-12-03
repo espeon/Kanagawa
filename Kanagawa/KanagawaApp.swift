@@ -10,6 +10,7 @@ struct KanagawaApp: App {
     @State private var libraryStore: LibraryStore
     @State private var downloadStore: DownloadStore
     @State private var scrobbleStore: ScrobbleStore
+    @State private var lyricsTranslationStore: LyricsTranslationStore
 
     init() {
         AppLogStore.shared.installSwiftyTubeBridge()
@@ -50,6 +51,7 @@ struct KanagawaApp: App {
         let playback = PlaybackStore(pipeline: pipeline)
         let scrobble = ScrobbleStore(backend: playback.backend)
         playback.scrobbleStore = scrobble
+        let translation = LyricsTranslationStore()
         let library = LibraryStore(modelContext: container.mainContext, backend: playback.backend)
         let downloads = DownloadStore(
             modelContext: container.mainContext,
@@ -67,6 +69,7 @@ struct KanagawaApp: App {
         _libraryStore = State(initialValue: library)
         _downloadStore = State(initialValue: downloads)
         _scrobbleStore = State(initialValue: scrobble)
+        _lyricsTranslationStore = State(initialValue: translation)
     }
 
     var body: some Scene {
@@ -75,7 +78,8 @@ struct KanagawaApp: App {
                 playbackStore: playbackStore,
                 libraryStore: libraryStore,
                 downloadStore: downloadStore,
-                scrobbleStore: scrobbleStore
+                scrobbleStore: scrobbleStore,
+                lyricsTranslationStore: lyricsTranslationStore
             )
         }
         #if os(macOS)

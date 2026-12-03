@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/izumoe/SwiftyTube.git",
       "state" : {
-        "revision" : "22932ad4bb5dde1b6846f4ff693277d3b5615f1a",
-        "version" : "0.2.0"
+        "revision" : "5b8a016f196c7d4c411721218440da952999d599",
+        "version" : "0.2.1"
       }
     }
   ],

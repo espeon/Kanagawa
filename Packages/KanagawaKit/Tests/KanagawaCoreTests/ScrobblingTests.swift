@@ -195,3 +195,28 @@ private func makeStubSession() -> URLSession {
     let finished = shortTracker.finish(trackID: "short", duration: 24)
     #expect(finished?.watchedSeconds == 10)
 }
+
+@Test func scrobbleConfigDecodesLegacyJSONAndSeparatesMusicVideoVsUGCToggles() throws {
+    let legacyJSON = Data(#"{"listenBrainzEnabled":true,"listenBrainzEndpoint":"https://piper.teal.fm","youtubeHistoryEnabled":false}"#.utf8)
+    let legacy = try JSONDecoder().decode(ScrobbleConfig.self, from: legacyJSON)
+    #expect(legacy.listenBrainzEnabled == true)
+    #expect(legacy.listenBrainzEndpoint == "https://piper.teal.fm")
+    #expect(legacy.youtubeHistoryEnabled == false)
+    #expect(legacy.scrobbleMusicVideos == false)
+    #expect(legacy.scrobbleUGC == false)
+    #expect(legacy.allowsListenBrainzScrobble(contentKind: .audioTrack, isAudioTrack: true))
+    #expect(!legacy.allowsListenBrainzScrobble(contentKind: .musicVideo, isAudioTrack: false))
+    #expect(!legacy.allowsListenBrainzScrobble(contentKind: .ugc, isAudioTrack: false))
+
+    let onlyVideos = ScrobbleConfig(listenBrainzEnabled: true, scrobbleMusicVideos: true, scrobbleUGC: false)
+    #expect(onlyVideos.allowsListenBrainzScrobble(contentKind: .musicVideo, isAudioTrack: false))
+    #expect(!onlyVideos.allowsListenBrainzScrobble(contentKind: .ugc, isAudioTrack: false))
+
+    let onlyUGC = ScrobbleConfig(listenBrainzEnabled: true, scrobbleMusicVideos: false, scrobbleUGC: true)
+    let encoded = try JSONEncoder().encode(onlyUGC)
+    let decoded = try JSONDecoder().decode(ScrobbleConfig.self, from: encoded)
+    #expect(!decoded.scrobbleMusicVideos)
+    #expect(decoded.scrobbleUGC)
+    #expect(!decoded.allowsListenBrainzScrobble(contentKind: .musicVideo, isAudioTrack: false))
+    #expect(decoded.allowsListenBrainzScrobble(contentKind: .ugc, isAudioTrack: false))
+}

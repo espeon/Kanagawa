@@ -11,6 +11,8 @@ public struct KaraokeLyricsView: View {
     private let isPlaying: Bool
     private let fontScale: Double
     private let fadeOutPlayedLines: Bool
+    private let attributionText: String?
+    private let translations: [String: String]
     private let onTapLine: (LyricLine) -> Void
 
     @State private var anchorTime: TimeInterval = 0
@@ -31,6 +33,8 @@ public struct KaraokeLyricsView: View {
         isPlaying: Bool,
         fontScale: Double = 1.0,
         fadeOutPlayedLines: Bool = false,
+        attributionText: String? = nil,
+        translations: [String: String] = [:],
         onTapLine: @escaping (LyricLine) -> Void
     ) {
         self.lines = lines
@@ -38,6 +42,8 @@ public struct KaraokeLyricsView: View {
         self.isPlaying = isPlaying
         self.fontScale = fontScale
         self.fadeOutPlayedLines = fadeOutPlayedLines
+        self.attributionText = attributionText
+        self.translations = translations
         self.onTapLine = onTapLine
     }
 
@@ -136,6 +142,7 @@ public struct KaraokeLyricsView: View {
 
             SyncedLyricRow(
                 line: line,
+                translatedText: translations[line.id],
                 isActive: isActive,
                 distanceFromActive: clampedDistance,
                 widthMultiplier: widthMultiplier,
@@ -160,6 +167,14 @@ public struct KaraokeLyricsView: View {
                 scrollToLine(line.id, proxy: proxy)
                 onTapLine(line)
             }
+        }
+
+        if let attributionText, !attributionText.isEmpty {
+            Text(attributionText)
+                .font(.system(size: 12 * fontScale, weight: .regular))
+                .foregroundStyle((colorScheme == .light ? Color.black : Color.white).opacity(0.45))
+                .padding(.top, 36 * fontScale)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
 
         Spacer().frame(height: bottomPadding)
@@ -342,6 +357,7 @@ private struct SyncedLyricRow: View, Equatable {
     @Environment(\.colorScheme) private var colorScheme
 
     let line: LyricLine
+    let translatedText: String?
     let isActive: Bool
     let distanceFromActive: Int
     let widthMultiplier: Double
@@ -359,6 +375,7 @@ private struct SyncedLyricRow: View, Equatable {
               lhs.line.words == rhs.line.words,
               lhs.line.alignment == rhs.line.alignment,
               lhs.line.isBackground == rhs.line.isBackground,
+              lhs.translatedText == rhs.translatedText,
               lhs.isActive == rhs.isActive,
               lhs.distanceFromActive == rhs.distanceFromActive,
               lhs.widthMultiplier == rhs.widthMultiplier,
@@ -443,6 +460,17 @@ private struct SyncedLyricRow: View, Equatable {
         return trimmed.isEmpty || trimmed == "♪"
     }
 
+    private var visibleTranslation: String? {
+        guard let translatedText else { return nil }
+        let trimmedTranslation = translatedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTranslation.isEmpty else { return nil }
+        let trimmedOriginal = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedTranslation.caseInsensitiveCompare(trimmedOriginal) != .orderedSame else {
+            return nil
+        }
+        return trimmedTranslation
+    }
+
     var body: some View {
         let opacity = lineOpacity
         let blurRadius = (lineBlur > 0.01 && opacity > 0.01) ? lineBlur : 0.0
@@ -450,34 +478,48 @@ private struct SyncedLyricRow: View, Equatable {
         Group {
             if isInstrumentalBreak {
                 instrumentalDots
-            } else if !line.words.isEmpty {
-                if isActive {
-                    ActiveSyllabicLineView(
-                        words: line.words,
-                        fontSize: baseFontSize,
-                        fontWeight: fontWeight,
-                        alignment: line.alignment,
-                        anchorTime: anchorTime,
-                        anchorDate: anchorDate,
-                        isPlaying: isPlaying,
-                        reduceMotion: reduceMotion
-                    )
-                } else {
-                    StaticSyllabicLineView(
-                        words: line.words,
-                        fontSize: baseFontSize,
-                        fontWeight: fontWeight,
-                        alignment: line.alignment
-                    )
-                }
             } else {
-                Text(line.text)
-                    .font(.system(size: baseFontSize, weight: fontWeight))
-                    .tracking(-0.5)
-                    .lineSpacing(line.isBackground ? 3 : 5)
-                    .multilineTextAlignment(textAlignment)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: rowAlignment)
+                VStack(alignment: line.alignment == .trailing ? .trailing : .leading, spacing: 4 * widthMultiplier) {
+                    if !line.words.isEmpty {
+                        if isActive {
+                            ActiveSyllabicLineView(
+                                words: line.words,
+                                fontSize: baseFontSize,
+                                fontWeight: fontWeight,
+                                alignment: line.alignment,
+                                anchorTime: anchorTime,
+                                anchorDate: anchorDate,
+                                isPlaying: isPlaying,
+                                reduceMotion: reduceMotion
+                            )
+                        } else {
+                            StaticSyllabicLineView(
+                                words: line.words,
+                                fontSize: baseFontSize,
+                                fontWeight: fontWeight,
+                                alignment: line.alignment
+                            )
+                        }
+                    } else {
+                        Text(line.text)
+                            .font(.system(size: baseFontSize, weight: fontWeight))
+                            .tracking(-0.5)
+                            .lineSpacing(line.isBackground ? 3 : 5)
+                            .multilineTextAlignment(textAlignment)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: rowAlignment)
+                    }
+
+                    if let visibleTranslation {
+                        Text(visibleTranslation)
+                            .font(.system(size: max(13, baseFontSize * 0.52), weight: .medium))
+                            .lineSpacing(2)
+                            .foregroundStyle(ink.opacity(isActive ? 0.72 : 0.46))
+                            .multilineTextAlignment(textAlignment)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: rowAlignment)
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: rowAlignment)

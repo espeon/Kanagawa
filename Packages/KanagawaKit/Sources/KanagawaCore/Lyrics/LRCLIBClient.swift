@@ -29,11 +29,11 @@ public actor LRCLIBClient {
     private func queryGetEndpoint(for track: Track) async throws -> LRCLIBPayload? {
         var components = URLComponents(string: "https://lrclib.net/api/get")!
         var items = [
-            URLQueryItem(name: "track_name", value: track.title),
-            URLQueryItem(name: "artist_name", value: track.artist)
+            URLQueryItem(name: "track_name", value: MetadataNormalizer.stripRomanizedTranscription(track.title)),
+            URLQueryItem(name: "artist_name", value: MetadataNormalizer.stripRomanizedTranscription(track.artist))
         ]
         if let album = track.album, !album.isEmpty {
-            items.append(URLQueryItem(name: "album_name", value: album))
+            items.append(URLQueryItem(name: "album_name", value: MetadataNormalizer.stripRomanizedTranscription(album)))
         }
         if let duration = track.duration, duration > 0 {
             items.append(URLQueryItem(name: "duration", value: String(Int(duration.rounded()))))
@@ -56,8 +56,8 @@ public actor LRCLIBClient {
     private func querySearchEndpoint(for track: Track) async throws -> LRCLIBPayload? {
         var components = URLComponents(string: "https://lrclib.net/api/search")!
         components.queryItems = [
-            URLQueryItem(name: "track_name", value: track.title),
-            URLQueryItem(name: "artist_name", value: track.artist)
+            URLQueryItem(name: "track_name", value: MetadataNormalizer.stripRomanizedTranscription(track.title)),
+            URLQueryItem(name: "artist_name", value: MetadataNormalizer.stripRomanizedTranscription(track.artist))
         ]
         guard let url = components.url else { return nil }
         var request = URLRequest(url: url)

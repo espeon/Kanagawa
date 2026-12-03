@@ -18,6 +18,7 @@ enum MacSidebarDestination: Hashable {
 
 struct MacMainView: View {
     @Environment(PlaybackStore.self) private var playbackStore
+    @Environment(LyricsTranslationStore.self) private var translationStore
 
     @Query(sort: \SavedPlaylistEntity.savedAt, order: .reverse)
     private var savedPlaylists: [SavedPlaylistEntity]
@@ -261,32 +262,96 @@ struct MacMainView: View {
             ProgressView("Loading Lyrics…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let result = playbackStore.lyricsResult {
-            VStack(spacing: 8) {
+            let trackID = playbackStore.currentTrack?.id ?? ""
+            Group {
                 if result.isSynced {
                     KaraokeLyricsView(
                         lines: result.lines,
                         currentTime: playbackStore.playbackState.position,
                         isPlaying: playbackStore.playbackState.isPlaying,
+                        attributionText: result.source.attributionText,
+                        translations: translationStore.syncedTranslations(for: trackID),
                         onTapLine: { line in
                             playbackStore.seek(to: line.startTime)
                         }
                     )
                 } else {
                     ScrollView(showsIndicators: false) {
-                        Text(result.plainText)
-                            .font(.title2.weight(.bold))
-                            .lineSpacing(8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 20)
+                        VStack(alignment: .leading, spacing: 16) {
+                            Text(result.plainText)
+                                .font(.title2.weight(.bold))
+                                .lineSpacing(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                            if let translatedPlain = translationStore.plainTranslation(for: trackID),
+                               !translatedPlain.isEmpty {
+                                Divider()
+                                Text(translatedPlain)
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineSpacing(6)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+
+                            if let error = translationStore.lastErrorMessage, translationStore.config.isEnabled {
+                                Text(error)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                            }
+
+                            Text(result.source.attributionText)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.vertical, 20)
                     }
                 }
-
-                Text(result.source.attributionText)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 76)
+            .overlay(alignment: .topTrailing) {
+                Menu {
+                    Section("Target Language") {
+                        ForEach(LyricsTranslationStore.supportedLanguages) { lang in
+                            Button {
+                                translationStore.selectTargetLanguage(lang.code)
+                            } label: {
+                                if lang.code == translationStore.config.targetLanguageCode {
+                                    Label(lang.label, systemImage: "checkmark")
+                                } else {
+                                    Text(lang.label)
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3.5) {
+                        if translationStore.isTranslating {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "translate")
+                                .font(.system(size: 10.5, weight: .medium))
+                        }
+                        Text(translationStore.config.isEnabled ? "Translated" : "Translate")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 3)
+                    .foregroundStyle(translationStore.config.isEnabled ? Color.accentColor : .secondary)
+                    .glassEffect(.regular, in: .capsule)
+                    .opacity(translationStore.config.isEnabled ? 0.72 : 0.56)
+                } primaryAction: {
+                    translationStore.toggleEnabled()
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .padding(.top, 8)
+                .padding(.trailing, 14)
+                .help("Click to toggle translation · Hold to choose language")
+            }
         } else {
             Text("No lyrics available for this track.")
                 .font(.subheadline)

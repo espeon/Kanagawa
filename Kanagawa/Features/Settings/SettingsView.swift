@@ -7,6 +7,7 @@ struct SettingsView: View {
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(DownloadStore.self) private var downloadStore
     @Environment(ScrobbleStore.self) private var scrobbleStore
+    @Environment(LyricsTranslationStore.self) private var translationStore
     @Environment(\.dismiss) private var dismiss
 
     @AppStorage("scrubberStyle") private var scrubberStyleRaw: String = ScrubberStyle.apple.rawValue
@@ -126,6 +127,16 @@ struct SettingsView: View {
                     } label: {
                         LabeledContent("Scrobbling") {
                             Text(scrobbleSummaryText)
+                        }
+                    }
+                }
+
+                Section("Lyrics") {
+                    NavigationLink {
+                        LyricsTranslationSettingsView()
+                    } label: {
+                        LabeledContent("Lyrics Translation") {
+                            Text(translationSummaryText)
                         }
                     }
                 }
@@ -264,6 +275,17 @@ struct SettingsView: View {
             parts.append("YT Music")
         }
         return parts.isEmpty ? "Off" : parts.joined(separator: " • ")
+    }
+
+    private var translationSummaryText: String {
+        guard translationStore.config.isEnabled else { return "Off" }
+        let lang = translationStore.targetLanguageDisplayName()
+        switch translationStore.config.provider {
+        case .apple:
+            return "Apple (\(lang))"
+        case .openAI:
+            return "API (\(lang))"
+        }
     }
 
     private func channelDisplayTitle(_ channel: BrandAccount) -> String {

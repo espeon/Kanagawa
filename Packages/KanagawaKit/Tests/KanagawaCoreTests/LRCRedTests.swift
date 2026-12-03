@@ -219,3 +219,44 @@ import Testing
     #expect(group.id == "L3")
     #expect(group.alignment == .leading)
 }
+
+@Test func lrcRedHighConfidenceISRCValidatesFormatTitleArtistAndDuration() {
+    let track = Track(
+        id: "matsuri_yt",
+        title: "まつり - Matsuri",
+        artist: "藤井風 - Fujii Kaze",
+        duration: 220
+    )
+
+    let exactHit = LRCRedClient.SearchHit(
+        isrc: " jppo02200123 ",
+        title: "まつり (Single Version)",
+        artist: "藤井風",
+        duration: 223.5
+    )
+    #expect(LRCRedClient.isHighConfidenceISRC(exactHit, for: track))
+
+    let durationMismatch = LRCRedClient.SearchHit(
+        isrc: "JPPO02200123",
+        title: "まつり",
+        artist: "藤井風",
+        duration: 226.0
+    )
+    #expect(!LRCRedClient.isHighConfidenceISRC(durationMismatch, for: track))
+
+    let invalidISRC = LRCRedClient.SearchHit(
+        isrc: "INVALID123",
+        title: "まつり",
+        artist: "藤井風",
+        duration: 220.0
+    )
+    #expect(!LRCRedClient.isHighConfidenceISRC(invalidISRC, for: track))
+
+    let partialTitleHit = LRCRedClient.SearchHit(
+        isrc: "JPPO02200123",
+        title: "まつりばやし",
+        artist: "藤井風",
+        duration: 220.0
+    )
+    #expect(!LRCRedClient.isHighConfidenceISRC(partialTitleHit, for: track))
+}

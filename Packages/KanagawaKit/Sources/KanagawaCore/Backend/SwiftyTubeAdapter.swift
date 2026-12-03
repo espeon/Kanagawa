@@ -454,6 +454,7 @@ public actor SwiftyTubeAdapter: MusicBackend {
             loudnessDb: result.loudnessDb,
             clientName: result.clientName,
             userAgent: Self.userAgent(forClientName: result.clientName),
+            contentKind: Self.classifyContentKind(musicVideoType: result.musicVideoType),
             expiresAt: Date().addingTimeInterval(TimeInterval(max(result.expiresInSeconds, 60)))
         )
         AppLogStore.shared.log(
@@ -967,7 +968,8 @@ public actor SwiftyTubeAdapter: MusicBackend {
                         artistID: track.artistID ?? headerArtistID,
                         albumID: track.albumID ?? fallbackAlbumID,
                         radioPlaylistID: track.radioPlaylistID,
-                        isAudioTrack: track.isAudioTrack
+                        isAudioTrack: track.isAudioTrack,
+                        contentKind: track.contentKind
                     )
                 }
                 parsedTracks.append(track)
@@ -1222,7 +1224,8 @@ public actor SwiftyTubeAdapter: MusicBackend {
                     artworkURL: URL(string: upgradedThumb),
                     artistID: browseIDs.artistID,
                     albumID: browseIDs.albumID,
-                    isAudioTrack: classifyAudioTrack(musicVideoType: musicVideoType)
+                    isAudioTrack: classifyAudioTrack(musicVideoType: musicVideoType),
+                    contentKind: classifyContentKind(musicVideoType: musicVideoType)
                 )
             )
         }
@@ -1420,7 +1423,8 @@ public actor SwiftyTubeAdapter: MusicBackend {
                 artistID: browseIDs.artistID,
                 albumID: browseIDs.albumID,
                 radioPlaylistID: radioPlaylistID,
-                isAudioTrack: isAudioTrack
+                isAudioTrack: isAudioTrack,
+                contentKind: classifyContentKind(musicVideoType: musicVideoType)
             )
             return .song(track)
         }
@@ -1462,17 +1466,23 @@ public actor SwiftyTubeAdapter: MusicBackend {
         let columns = (renderer["flexColumns"] as? [[String: Any]]) ?? []
         let title = extractColumnText(at: 0, in: columns) ?? "Unknown Title"
         let subtitleRuns = extractColumnRuns(at: 1, in: columns)
-        let column1Runs = extractColumnRunDictionaries(at: 1, in: columns)
-        let column2Runs = extractColumnRunDictionaries(at: 2, in: columns)
-        var browseIDs = extractBrowseIDs(from: column1Runs)
-        if browseIDs.albumID == nil || browseIDs.artistID == nil {
-            let column2BrowseIDs = extractBrowseIDs(from: column2Runs)
-            browseIDs = (
-                artistID: browseIDs.artistID ?? column2BrowseIDs.artistID,
-                albumID: browseIDs.albumID ?? column2BrowseIDs.albumID
-            )
+        var browseIDs: (artistID: String?, albumID: String?) = (nil, nil)
+        var explicitAlbum: String?
+        if columns.count > 1 {
+            for index in 1..<columns.count {
+                let colRuns = extractColumnRunDictionaries(at: index, in: columns)
+                if browseIDs.artistID == nil || browseIDs.albumID == nil {
+                    let colBrowseIDs = extractBrowseIDs(from: colRuns)
+                    browseIDs = (
+                        artistID: browseIDs.artistID ?? colBrowseIDs.artistID,
+                        albumID: browseIDs.albumID ?? colBrowseIDs.albumID
+                    )
+                }
+                if explicitAlbum == nil {
+                    explicitAlbum = extractAlbumName(from: colRuns)
+                }
+            }
         }
-        let explicitAlbum = extractAlbumName(from: column1Runs) ?? extractAlbumName(from: column2Runs)
 
         var artistParts: [String] = []
         var album: String?
@@ -1513,33 +1523,43 @@ public actor SwiftyTubeAdapter: MusicBackend {
             artistID: browseIDs.artistID,
             albumID: browseIDs.albumID,
             radioPlaylistID: extractWatchRadioPlaylistID(from: renderer),
-            isAudioTrack: classifyAudioTrack(musicVideoType: musicVideoType)
+            isAudioTrack: classifyAudioTrack(musicVideoType: musicVideoType),
+            contentKind: classifyContentKind(musicVideoType: musicVideoType)
         )
     }
 
     private static func isNonAlbumMetadata(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmed.lowercased()
-        if lower.isEmpty {
+        let normalized = trimmed
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+            .lowercased()
+        if normalized.isEmpty {
             return true
         }
         let labels: Set<String> = [
             "song", "video", "album", "single", "ep", "playlist", "podcast", "episode"
         ]
-        if labels.contains(lower) {
+        if labels.contains(normalized) {
             return true
         }
         let countSuffixes = [
             " plays", " play", " views", " view", " listens", " listen",
             " subscribers", " subscriber", " monthly audience"
         ]
-        if countSuffixes.contains(where: { lower.hasSuffix($0) }) {
+        if countSuffixes.contains(where: { normalized.hasSuffix($0) }) {
             return true
         }
-        if trimmed.count == 4, Int(trimmed) != nil {
+        if normalized.range(
+            of: #"^\d[\d.,]*\s*[kmb]?\s*(plays?|views?|listens?|subscribers?)$"#,
+            options: .regularExpression
+        ) != nil {
             return true
         }
-        if parseDuration(trimmed) != nil {
+        if normalized.count == 4, Int(normalized) != nil {
+            return true
+        }
+        if parseDuration(normalized) != nil {
             return true
         }
         return false
@@ -1567,8 +1587,21 @@ public actor SwiftyTubeAdapter: MusicBackend {
         switch musicVideoType {
         case "MUSIC_VIDEO_TYPE_ATV":
             return true
-        case "MUSIC_VIDEO_TYPE_OMV", "MUSIC_VIDEO_TYPE_UGC":
+        case "MUSIC_VIDEO_TYPE_OMV", "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC", "MUSIC_VIDEO_TYPE_UGC":
             return false
+        default:
+            return nil
+        }
+    }
+
+    static func classifyContentKind(musicVideoType: String?) -> TrackContentKind? {
+        switch musicVideoType {
+        case "MUSIC_VIDEO_TYPE_ATV":
+            return .audioTrack
+        case "MUSIC_VIDEO_TYPE_OMV", "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC":
+            return .musicVideo
+        case "MUSIC_VIDEO_TYPE_UGC":
+            return .ugc
         default:
             return nil
         }
