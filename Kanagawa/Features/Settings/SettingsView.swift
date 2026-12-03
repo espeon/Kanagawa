@@ -6,6 +6,7 @@ struct SettingsView: View {
     @Environment(PlaybackStore.self) private var playbackStore
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(DownloadStore.self) private var downloadStore
+    @Environment(ScrobbleStore.self) private var scrobbleStore
     @Environment(\.dismiss) private var dismiss
 
     @AppStorage("scrubberStyle") private var scrubberStyleRaw: String = ScrubberStyle.apple.rawValue
@@ -119,6 +120,16 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("Scrobbling") {
+                    NavigationLink {
+                        ScrobbleSettingsView()
+                    } label: {
+                        LabeledContent("Scrobbling") {
+                            Text(scrobbleSummaryText)
+                        }
+                    }
+                }
+
                 Section("Audio") {
                     Toggle("Loudness Normalization", isOn: $store.loudnessNormalizationEnabled)
 
@@ -188,6 +199,14 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("Diagnostics") {
+                    NavigationLink {
+                        LogsView()
+                    } label: {
+                        Label("Logs", systemImage: "doc.text.magnifyingglass")
+                    }
+                }
+
                 Section("About") {
                     LabeledContent("Version", value: appVersionText)
                         .contentShape(Rectangle())
@@ -229,6 +248,22 @@ struct SettingsView: View {
         #if os(macOS)
         .frame(minWidth: 460, minHeight: 520)
         #endif
+    }
+
+    private var scrobbleSummaryText: String {
+        let cfg = scrobbleStore.config
+        var parts: [String] = []
+        if cfg.listenBrainzEnabled {
+            if let user = cfg.listenBrainzUsername, !user.isEmpty {
+                parts.append("ListenBrainz (\(user))")
+            } else {
+                parts.append("ListenBrainz")
+            }
+        }
+        if cfg.youtubeHistoryEnabled {
+            parts.append("YT Music")
+        }
+        return parts.isEmpty ? "Off" : parts.joined(separator: " • ")
     }
 
     private func channelDisplayTitle(_ channel: BrandAccount) -> String {

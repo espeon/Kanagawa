@@ -84,6 +84,9 @@ final class AudioEngineController {
         audioQueue.async {
             self.deckA.pause()
             self.deckB.pause()
+            if self.engine.isRunning {
+                self.engine.pause()
+            }
         }
     }
 

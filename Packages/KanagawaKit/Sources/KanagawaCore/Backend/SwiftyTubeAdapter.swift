@@ -417,7 +417,7 @@ public actor SwiftyTubeAdapter: MusicBackend {
 
         var providers = StreamResolveProviders.live
         providers.poTokenProvider = { videoId in
-            try? await PoTokenGenerator.shared.generate(videoId: videoId, sessionId: sessionId)
+            await Self.generatePoTokenWithTimeout(videoId: videoId, sessionId: sessionId)
         }
 
         let result: PlaybackResult
@@ -428,6 +428,11 @@ public actor SwiftyTubeAdapter: MusicBackend {
                 providers: providers
             )
         } catch {
+            AppLogStore.shared.log(
+                "Stream resolve failed track=\(trackID) forceRefresh=\(forceRefresh) excluded=\(excludingClients.sorted().joined(separator: ",")): \(error.localizedDescription)",
+                level: .error,
+                category: "Backend"
+            )
             throw MusicBackendError.streamResolutionFailed(error.localizedDescription)
         }
 
@@ -451,12 +456,91 @@ public actor SwiftyTubeAdapter: MusicBackend {
             userAgent: Self.userAgent(forClientName: result.clientName),
             expiresAt: Date().addingTimeInterval(TimeInterval(max(result.expiresInSeconds, 60)))
         )
+        AppLogStore.shared.log(
+            "Resolved stream track=\(trackID) client=\(resolved.clientName) itag=\(resolved.itag) container=\(resolved.container.rawValue) bitrate=\(resolved.bitrate / 1000)kbps excluded=\(excludingClients.sorted().joined(separator: ","))",
+            level: .info,
+            category: "Backend"
+        )
         streamCache[trackID] = resolved
         return resolved
     }
 
     public func invalidateCachedStream(for trackID: String) {
         streamCache.removeValue(forKey: trackID)
+    }
+
+    private static func generatePoTokenWithTimeout(
+        videoId: String,
+        sessionId: String?,
+        timeoutSeconds: TimeInterval = 10
+    ) async -> PoTokenResult? {
+        enum Outcome: Sendable {
+            case token(PoTokenResult?)
+            case timedOut
+        }
+
+        return await withTaskGroup(of: Outcome.self, returning: PoTokenResult?.self) { group in
+            group.addTask {
+                do {
+                    let result = try await PoTokenGenerator.shared.generate(
+                        videoId: videoId,
+                        sessionId: sessionId
+                    )
+                    return .token(result)
+                } catch {
+                    AppLogStore.shared.log(
+                        "PoToken generation failed video=\(videoId): \(error.localizedDescription)",
+                        level: .warning,
+                        category: "Backend"
+                    )
+                    return .token(nil)
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(timeoutSeconds))
+                return .timedOut
+            }
+
+            let first = await group.next() ?? .timedOut
+            group.cancelAll()
+            switch first {
+            case let .token(result):
+                return result
+            case .timedOut:
+                AppLogStore.shared.log(
+                    "PoToken generation timed out after \(Int(timeoutSeconds))s video=\(videoId); continuing without PoToken",
+                    level: .warning,
+                    category: "Backend"
+                )
+                return nil
+            }
+        }
+    }
+
+    public func reportPlayback(videoID: String, watchedSeconds: Int, playlistID: String?) async throws {
+        let authState = await authStore.currentState()
+        guard authState.isSignedIn else { return }
+
+        do {
+            try await client.recordWatchAndTime(
+                videoId: videoID,
+                watchedSeconds: max(watchedSeconds, 1),
+                playlistId: playlistID,
+                client: .webRemix
+            )
+            AppLogStore.shared.log(
+                "Reported YouTube Music playback video=\(videoID) watched=\(max(watchedSeconds, 1))s",
+                level: .info,
+                category: "Scrobble"
+            )
+        } catch {
+            AppLogStore.shared.log(
+                "YouTube Music history report failed video=\(videoID): \(error.localizedDescription)",
+                level: .warning,
+                category: "Scrobble"
+            )
+            throw error
+        }
     }
 
     // MARK: - Search & Feed JSON Parsing

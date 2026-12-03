@@ -45,6 +45,7 @@ public protocol MusicBackend: Sendable {
     func fetchSearchSuggestions(query: String) async throws -> [String]
     func addTrackToPlaylist(videoID: String, playlistID: String) async throws
     func createPlaylist(title: String) async throws -> PlaylistSummary
+    func reportPlayback(videoID: String, watchedSeconds: Int, playlistID: String?) async throws
     func restoreSession() async -> AccountProfile?
     func applySession(cookies: [String: String], sapisid: String, dataSyncId: String?) async throws -> AccountProfile
     func fetchBrandAccounts() async -> [BrandAccount]
@@ -115,6 +116,8 @@ public extension MusicBackend {
     }
 
     func setTrackLiked(videoID: String, liked: Bool) async throws {}
+
+    func reportPlayback(videoID: String, watchedSeconds: Int, playlistID: String?) async throws {}
 
     func fetchSearchSuggestions(query: String) async throws -> [String] { [] }
 

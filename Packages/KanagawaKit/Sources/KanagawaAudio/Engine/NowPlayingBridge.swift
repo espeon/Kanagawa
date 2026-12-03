@@ -75,6 +75,7 @@ public final class NowPlayingBridge {
         artworkFetchTask?.cancel()
         artworkFetchTask = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        MPNowPlayingInfoCenter.default().playbackState = .stopped
     }
 
     public func updateNowPlaying(
@@ -85,6 +86,7 @@ public final class NowPlayingBridge {
     ) {
         guard let track else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            MPNowPlayingInfoCenter.default().playbackState = .stopped
             return
         }
 
@@ -93,6 +95,7 @@ public final class NowPlayingBridge {
             MPMediaItemPropertyArtist: track.artist,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
             MPMediaItemPropertyPlaybackDuration: duration,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
         ]
         if let album = track.album {
@@ -107,6 +110,7 @@ public final class NowPlayingBridge {
         }
 
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
     }
 
     private func registerRemoteCommands() {

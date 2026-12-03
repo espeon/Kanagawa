@@ -6,12 +6,14 @@ struct ContentView: View {
     let playbackStore: PlaybackStore
     let libraryStore: LibraryStore
     let downloadStore: DownloadStore
+    let scrobbleStore: ScrobbleStore
 
     var body: some View {
         RootTabView()
             .environment(playbackStore)
             .environment(libraryStore)
             .environment(downloadStore)
+            .environment(scrobbleStore)
             .onChange(of: playbackStore.account) { _, newAccount in
                 guard newAccount != nil else { return }
                 Task {
@@ -34,6 +36,7 @@ struct ContentView: View {
     let playback = PlaybackStore(pipeline: AudioPipeline(cache: cache))
     let library = LibraryStore(modelContext: container.mainContext, backend: playback.backend)
     let downloads = DownloadStore(modelContext: container.mainContext, backend: playback.backend, cache: cache)
-    return ContentView(playbackStore: playback, libraryStore: library, downloadStore: downloads)
+    let scrobble = ScrobbleStore(backend: playback.backend)
+    return ContentView(playbackStore: playback, libraryStore: library, downloadStore: downloads, scrobbleStore: scrobble)
         .modelContainer(container)
 }

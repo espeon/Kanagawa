@@ -247,14 +247,36 @@ public actor CachedStreamReader: ByteRangeReader {
 
                 let isTransientStatus = http.statusCode == 429 || (500...599).contains(http.statusCode)
                 if isTransientStatus, attempt < backoffMilliseconds.count {
+                    AppLogStore.shared.log(
+                        "Range retry \(attempt + 1) HTTP \(http.statusCode) bytes=\(start)-\(endInclusive)",
+                        level: .warning,
+                        category: "RangeCache"
+                    )
                     lastError = RangeCacheError.httpStatus(http.statusCode)
                     try await Task.sleep(for: .milliseconds(backoffMilliseconds[attempt]))
                     continue
                 }
+                AppLogStore.shared.log(
+                    "Range fetch failed HTTP \(http.statusCode) bytes=\(start)-\(endInclusive)",
+                    level: .error,
+                    category: "RangeCache"
+                )
                 throw RangeCacheError.httpStatus(http.statusCode)
             } catch let error as URLError where Self.isTransientURLError(error) && attempt < backoffMilliseconds.count {
+                AppLogStore.shared.log(
+                    "Range retry \(attempt + 1) URLError(\(error.code.rawValue)) bytes=\(start)-\(endInclusive): \(error.localizedDescription)",
+                    level: .warning,
+                    category: "RangeCache"
+                )
                 lastError = error
                 try await Task.sleep(for: .milliseconds(backoffMilliseconds[attempt]))
+            } catch {
+                AppLogStore.shared.log(
+                    "Range fetch error bytes=\(start)-\(endInclusive): \(error.localizedDescription)",
+                    level: .error,
+                    category: "RangeCache"
+                )
+                throw error
             }
         }
 

@@ -52,6 +52,7 @@ final class PlaybackStore {
     var activeNowPlayingMode: NowPlayingMode = .artwork
     var onTrackStarted: ((Track) -> Void)?
     var localDownloadLookup: ((String) -> LocalDownloadDescriptor?)?
+    var scrobbleStore: ScrobbleStore?
 
     var loudnessNormalizationEnabled = true {
         didSet {
@@ -94,6 +95,7 @@ final class PlaybackStore {
     private var eventsTask: Task<Void, Never>?
     private var recordedPlayTrackID: String?
     private var lastPersistedPosition: TimeInterval = -10
+    @ObservationIgnored private var pendingScrobbleStart = false
     @ObservationIgnored private var lastKnownPosition: TimeInterval = 0
     @ObservationIgnored private var midStreamRecoveryAttempts = 0
     @ObservationIgnored private var failedClientsForCurrentTrack: Set<String> = []
@@ -374,6 +376,7 @@ final class PlaybackStore {
         isNowPlayingPresented = false
         UserDefaults.standard.removeObject(forKey: Self.persistedPlaybackKey)
         nowPlaying.updateNowPlaying(track: nil, position: 0, duration: 0, isPlaying: false)
+        scrobbleStore?.handleStopped()
         Task { await pipeline.stop() }
     }
 
@@ -394,6 +397,7 @@ final class PlaybackStore {
         if resetRecoveryState {
             midStreamRecoveryAttempts = 0
             failedClientsForCurrentTrack.removeAll()
+            pendingScrobbleStart = true
         }
 
         playTask?.cancel()
@@ -526,16 +530,29 @@ final class PlaybackStore {
                 recordedPlayTrackID = track.id
                 onTrackStarted?(track)
             }
+            if pendingScrobbleStart {
+                pendingScrobbleStart = false
+                scrobbleStore?.handleTrackStarted(track, duration: resolvedDuration)
+            }
             preloadNextIfNeeded()
         case let .progress(trackID, position, duration):
             guard trackID == track.id else { return }
             if case .failed = playbackState { return }
             let resolvedDuration = duration > 0 ? duration : (track.duration ?? 0)
+            let playingNow: Bool
             if case .paused = playbackState {
                 playbackState = .paused(track: track, position: position, duration: resolvedDuration)
+                playingNow = false
             } else {
                 playbackState = .playing(track: track, position: position, duration: resolvedDuration)
+                playingNow = true
             }
+            scrobbleStore?.handleProgress(
+                track: track,
+                position: position,
+                duration: resolvedDuration,
+                isPlaying: playingNow
+            )
             if abs(position - lastPersistedPosition) >= 5 {
                 persistPlaybackSnapshot(force: false)
             }
@@ -544,6 +561,7 @@ final class PlaybackStore {
             playbackState = .paused(track: track, position: position, duration: playbackState.duration)
         case let .trackFinished(trackID):
             guard trackID == track.id else { return }
+            scrobbleStore?.handleTrackFinished(track, duration: playbackState.duration)
             if queueState.advanceToNext(manual: false) != nil {
                 startCurrentQueueTrack(startTime: 0, forceRefresh: false)
             } else {
@@ -557,6 +575,11 @@ final class PlaybackStore {
                     failedClientsForCurrentTrack.insert(clientName)
                 }
                 let resumePosition = max(position, lastKnownPosition)
+                AppLogStore.shared.log(
+                    "Auto-recovering track=\(trackID) attempt=\(midStreamRecoveryAttempts) pos=\(String(format: "%.1f", resumePosition))s status=\(httpStatus.map(String.init) ?? "nil") excluded=\(failedClientsForCurrentTrack.sorted().joined(separator: ","))",
+                    level: .warning,
+                    category: "Playback"
+                )
                 startCurrentQueueTrack(
                     startTime: resumePosition,
                     forceRefresh: true,
@@ -565,9 +588,19 @@ final class PlaybackStore {
                 )
                 return
             }
+            AppLogStore.shared.log(
+                "Stream interrupted permanently track=\(trackID) msg=\(message)",
+                level: .error,
+                category: "Playback"
+            )
             playbackState = .failed(track: track, message: message)
         case let .failed(trackID, message):
             guard trackID == track.id else { return }
+            AppLogStore.shared.log(
+                "Playback failed track=\(trackID) msg=\(message)",
+                level: .error,
+                category: "Playback"
+            )
             playbackState = .failed(track: track, message: message)
         }
         syncNowPlaying()

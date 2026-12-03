@@ -199,41 +199,49 @@ struct MacPlayerBarView: View {
                         }
                         .help("Open Full Player")
 
-                        HStack(spacing: 0) {
-                            Button {
-                                onOpenArtist(track)
-                            } label: {
-                                Text(track.artist)
-                                    .font(.caption)
-                                    .foregroundStyle(isHoveringArtist ? .primary : .secondary)
-                                    .underline(isHoveringArtist)
-                                    .lineLimit(1)
-                            }
-                            .buttonStyle(.plain)
-                            .onHover { hovering in
-                                isHoveringArtist = hovering
-                            }
-                            .help("Go to Artist")
-
-                            if let album = track.album, !album.isEmpty {
-                                Text(" — ")
-                                    .font(.caption)
-                                    .foregroundStyle(.tertiary)
-
+                        if let error = playbackStore.failureMessage {
+                            Text(error)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .lineLimit(1)
+                                .help(error)
+                        } else {
+                            HStack(spacing: 0) {
                                 Button {
-                                    onOpenAlbum(track)
+                                    onOpenArtist(track)
                                 } label: {
-                                    Text(album)
+                                    Text(track.artist)
                                         .font(.caption)
-                                        .foregroundStyle(isHoveringAlbum ? .primary : .secondary)
-                                        .underline(isHoveringAlbum)
+                                        .foregroundStyle(isHoveringArtist ? .primary : .secondary)
+                                        .underline(isHoveringArtist)
                                         .lineLimit(1)
                                 }
                                 .buttonStyle(.plain)
                                 .onHover { hovering in
-                                    isHoveringAlbum = hovering
+                                    isHoveringArtist = hovering
                                 }
-                                .help("Go to Album")
+                                .help("Go to Artist")
+
+                                if let album = track.album, !album.isEmpty {
+                                    Text(" — ")
+                                        .font(.caption)
+                                        .foregroundStyle(.tertiary)
+
+                                    Button {
+                                        onOpenAlbum(track)
+                                    } label: {
+                                        Text(album)
+                                            .font(.caption)
+                                            .foregroundStyle(isHoveringAlbum ? .primary : .secondary)
+                                            .underline(isHoveringAlbum)
+                                            .lineLimit(1)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .onHover { hovering in
+                                        isHoveringAlbum = hovering
+                                    }
+                                    .help("Go to Album")
+                                }
                             }
                         }
                     }

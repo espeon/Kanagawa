@@ -53,6 +53,11 @@ public actor AudioPipeline {
         let generation = UUID()
         playbackGeneration = generation
         currentStream = stream
+        AppLogStore.shared.log(
+            "Pipeline start track=\(stream.trackID) client=\(stream.clientName) itag=\(stream.itag) startTime=\(String(format: "%.1f", startTime))s",
+            level: .info,
+            category: "AudioPipeline"
+        )
 
         let reader = await cache.reader(for: stream)
         await startPlayback(
@@ -175,6 +180,11 @@ public actor AudioPipeline {
         guard isPaused, let stream = currentStream else { return }
         if feederTask == nil {
             isPaused = false
+            AppLogStore.shared.log(
+                "Resume requested with dead feeder track=\(stream.trackID) pos=\(String(format: "%.1f", currentPosition))s",
+                level: .warning,
+                category: "AudioPipeline"
+            )
             eventContinuation.yield(
                 .streamInterrupted(
                     trackID: stream.trackID,
@@ -393,6 +403,11 @@ public actor AudioPipeline {
                 isPaused = false
 
                 if case let RangeCacheError.httpStatus(code) = error {
+                    AppLogStore.shared.log(
+                        "Feeder interrupted track=\(trackID) status=\(code) pos=\(String(format: "%.1f", currentPosition))s",
+                        level: .error,
+                        category: "AudioPipeline"
+                    )
                     eventContinuation.yield(
                         .streamInterrupted(
                             trackID: trackID,
@@ -402,6 +417,11 @@ public actor AudioPipeline {
                         )
                     )
                 } else if error is URLError || error is RangeCacheError {
+                    AppLogStore.shared.log(
+                        "Feeder interrupted track=\(trackID) pos=\(String(format: "%.1f", currentPosition))s err=\(error.localizedDescription)",
+                        level: .error,
+                        category: "AudioPipeline"
+                    )
                     eventContinuation.yield(
                         .streamInterrupted(
                             trackID: trackID,
@@ -411,6 +431,11 @@ public actor AudioPipeline {
                         )
                     )
                 } else {
+                    AppLogStore.shared.log(
+                        "Feeder failed track=\(trackID) pos=\(String(format: "%.1f", currentPosition))s err=\(error.localizedDescription)",
+                        level: .error,
+                        category: "AudioPipeline"
+                    )
                     eventContinuation.yield(.failed(trackID: trackID, message: error.localizedDescription))
                 }
                 return

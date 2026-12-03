@@ -9,8 +9,19 @@ struct KanagawaApp: App {
     @State private var playbackStore: PlaybackStore
     @State private var libraryStore: LibraryStore
     @State private var downloadStore: DownloadStore
+    @State private var scrobbleStore: ScrobbleStore
 
     init() {
+        AppLogStore.shared.installSwiftyTubeBridge()
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "1.0"
+        let build = info?["CFBundleVersion"] as? String ?? "1"
+        AppLogStore.shared.log(
+            "App launched v\(version) (\(build)) on \(ProcessInfo.processInfo.operatingSystemVersionString)",
+            level: .info,
+            category: "App"
+        )
+
         URLCache.shared = URLCache(
             memoryCapacity: 64 * 1024 * 1024,
             diskCapacity: 256 * 1024 * 1024
@@ -37,6 +48,8 @@ struct KanagawaApp: App {
         let sharedCache = ProgressiveRangeCache()
         let pipeline = AudioPipeline(cache: sharedCache)
         let playback = PlaybackStore(pipeline: pipeline)
+        let scrobble = ScrobbleStore(backend: playback.backend)
+        playback.scrobbleStore = scrobble
         let library = LibraryStore(modelContext: container.mainContext, backend: playback.backend)
         let downloads = DownloadStore(
             modelContext: container.mainContext,
@@ -53,6 +66,7 @@ struct KanagawaApp: App {
         _playbackStore = State(initialValue: playback)
         _libraryStore = State(initialValue: library)
         _downloadStore = State(initialValue: downloads)
+        _scrobbleStore = State(initialValue: scrobble)
     }
 
     var body: some Scene {
@@ -60,7 +74,8 @@ struct KanagawaApp: App {
             ContentView(
                 playbackStore: playbackStore,
                 libraryStore: libraryStore,
-                downloadStore: downloadStore
+                downloadStore: downloadStore,
+                scrobbleStore: scrobbleStore
             )
         }
         #if os(macOS)
