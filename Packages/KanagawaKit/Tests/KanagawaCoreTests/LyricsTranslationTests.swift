@@ -114,19 +114,42 @@ private func makeStubSession() -> URLSession {
 }
 
 @Test func parseTranslationsResponseStripsMarkdownFencesAndChecksLineCount() throws {
-    let fenced = """
+    let fencedIndexed = """
     ```json
-    {"translations": ["Hello", "World"]}
+    {"translations": [{"i": 1, "t": "World"}, {"i": 0, "t": "Hello"}]}
     ```
     """
-    let parsed = try OpenAICompatibleLyricsTranslator.parseTranslationsResponse(fenced, expectedCount: 2)
-    #expect(parsed == ["Hello", "World"])
+    let parsedIndexed = try OpenAICompatibleLyricsTranslator.parseTranslationsResponse(fencedIndexed, expectedCount: 2)
+    #expect(parsedIndexed == ["Hello", "World"])
 
-    let bareArray = try OpenAICompatibleLyricsTranslator.parseTranslationsResponse(#"["One", "Two"]"#, expectedCount: 2)
-    #expect(bareArray == ["One", "Two"])
+    let topLevelIndexed = try OpenAICompatibleLyricsTranslator.parseTranslationsResponse(
+        #"Here is the JSON: [{"i":0,"t":"One"},{"i":1,"text":"Two"}]"#,
+        expectedCount: 2
+    )
+    #expect(topLevelIndexed == ["One", "Two"])
+
+    let legacyBareArray = try OpenAICompatibleLyricsTranslator.parseTranslationsResponse(#"["One", "Two"]"#, expectedCount: 2)
+    #expect(legacyBareArray == ["One", "Two"])
 
     #expect(throws: LyricsTranslationError.lineCountMismatch(expected: 3, actual: 2)) {
-        _ = try OpenAICompatibleLyricsTranslator.parseTranslationsResponse(#"{"translations":["a","b"]}"#, expectedCount: 3)
+        _ = try OpenAICompatibleLyricsTranslator.parseTranslationsResponse(
+            #"{"translations":[{"i":0,"t":"a"},{"i":1,"t":"b"}]}"#,
+            expectedCount: 3
+        )
+    }
+
+    #expect(throws: LyricsTranslationError.invalidResponse) {
+        _ = try OpenAICompatibleLyricsTranslator.parseTranslationsResponse(
+            #"{"translations":[{"i":0,"t":"a"},{"i":0,"t":"b"}]}"#,
+            expectedCount: 2
+        )
+    }
+
+    #expect(throws: LyricsTranslationError.invalidResponse) {
+        _ = try OpenAICompatibleLyricsTranslator.parseTranslationsResponse(
+            #"{"translations":[{"i":0,"t":"a"},{"i":5,"t":"b"}]}"#,
+            expectedCount: 2
+        )
     }
 }
 
@@ -138,7 +161,7 @@ private func makeStubSession() -> URLSession {
     StubTranslationURLProtocol.register(host: host) { req in
         captured.withLock { $0.append(req) }
         let payload = Data(
-            #"{"choices":[{"message":{"content":"{\"translations\":[\"Good evening\",\"See you tomorrow\"]}"}}]}"#.utf8
+            #"{"choices":[{"message":{"content":"{\"translations\":[{\"i\":0,\"t\":\"Good evening\"},{\"i\":1,\"t\":\"See you tomorrow\"}]}"}}]}"#.utf8
         )
         return (200, payload)
     }
@@ -163,6 +186,14 @@ private func makeStubSession() -> URLSession {
     #expect(requests[0].authorization == "Bearer sk-or-test-key")
     let requestJSON = try JSONSerialization.jsonObject(with: requests[0].body) as? [String: Any]
     #expect(requestJSON?["model"] as? String == "google/gemini-2.5-flash-lite")
+    let messages = requestJSON?["messages"] as? [[String: Any]]
+    let systemContent = messages?.first?["content"] as? String ?? ""
+    let userContent = messages?.last?["content"] as? String ?? ""
+    #expect(systemContent.contains(#"{"translations": [{"i": 0, "t": "..."}]}"#))
+    #expect(!systemContent.contains("English"))
+    #expect(!systemContent.contains("2"))
+    #expect(userContent.contains("Target language: English"))
+    #expect(userContent.contains(#""i":0"#) && userContent.contains(#""text":"こんばんは""#))
 }
 
 @Test func lyricsTranslationConfigDecodesLegacyDefaults() throws {

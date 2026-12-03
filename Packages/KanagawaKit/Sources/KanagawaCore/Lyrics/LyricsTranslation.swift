@@ -129,6 +129,21 @@ public struct OpenAICompatibleLyricsTranslator: Sendable {
     public static let ollamaEndpoint = "http://localhost:11434/v1"
     public static let defaultModel = "google/gemini-2.5-flash-lite"
 
+    private static let systemPrompt = """
+    You translate song lyrics into the requested target language for synchronized display.
+    Input is a JSON array of objects: [{"i": 0, "text": "..."}].
+    Return ONLY raw valid JSON (no markdown fences, no commentary) matching:
+    {"translations": [{"i": 0, "t": "..."}]}
+
+    Rules:
+    - Output MUST contain every input index "i" in exact order, with count equal to the input array length.
+    - Read the full lyrics for context, preserving tone, emotion, and natural phrasing.
+    - If one sentence spans multiple lines, distribute the natural translation across those same line indices; never merge, split, or duplicate meaning across lines.
+    - Translate identical repeated lines (e.g. choruses) consistently unless context changes the meaning.
+    - Return "" for "t" ONLY if the line is empty, purely instrumental/symbols (e.g. "♪"), section labels (e.g. "[Chorus]"), or already 100% in the target language.
+    - For mixed-language lines, translate only the non-target-language parts into a natural line in the target language.
+    """
+
     private let session: URLSession
 
     public init(session: URLSession = .shared) {
@@ -158,6 +173,11 @@ public struct OpenAICompatibleLyricsTranslator: Sendable {
         return baseURL.appending(path: "chat/completions")
     }
 
+    private struct IndexedLineInput: Encodable {
+        let i: Int
+        let text: String
+    }
+
     public static func parseTranslationsResponse(_ content: String, expectedCount: Int) throws -> [String] {
         var cleaned = content.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.hasPrefix("```") {
@@ -170,9 +190,24 @@ public struct OpenAICompatibleLyricsTranslator: Sendable {
             cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        guard let data = cleaned.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) else {
+        let json: Any
+        if let directData = cleaned.data(using: .utf8),
+           let directJSON = try? JSONSerialization.jsonObject(with: directData) {
+            json = directJSON
+        } else if let sliced = sliceJSONPayload(from: cleaned),
+                  let slicedData = sliced.data(using: .utf8),
+                  let slicedJSON = try? JSONSerialization.jsonObject(with: slicedData) {
+            json = slicedJSON
+        } else {
             throw LyricsTranslationError.invalidResponse
+        }
+
+        if let object = json as? [String: Any],
+           let items = object["translations"] as? [[String: Any]] {
+            return try mapIndexedTranslations(items, expectedCount: expectedCount)
+        }
+        if let items = json as? [[String: Any]] {
+            return try mapIndexedTranslations(items, expectedCount: expectedCount)
         }
 
         let parsed: [String]
@@ -189,6 +224,44 @@ public struct OpenAICompatibleLyricsTranslator: Sendable {
             throw LyricsTranslationError.lineCountMismatch(expected: expectedCount, actual: parsed.count)
         }
         return parsed
+    }
+
+    private static func sliceJSONPayload(from text: String) -> String? {
+        let candidates: [(Character, Character)] = [("{", "}"), ("[", "]")]
+        var bestRange: Range<String.Index>?
+
+        for (open, close) in candidates {
+            guard let start = text.firstIndex(of: open),
+                  let end = text.lastIndex(of: close),
+                  start < end else {
+                continue
+            }
+            if bestRange == nil || start < bestRange!.lowerBound {
+                bestRange = start..<text.index(after: end)
+            }
+        }
+        return bestRange.map { String(text[$0]) }
+    }
+
+    private static func mapIndexedTranslations(
+        _ items: [[String: Any]],
+        expectedCount: Int
+    ) throws -> [String] {
+        guard items.count == expectedCount else {
+            throw LyricsTranslationError.lineCountMismatch(expected: expectedCount, actual: items.count)
+        }
+        var byIndex: [Int: String] = [:]
+        byIndex.reserveCapacity(expectedCount)
+        for item in items {
+            guard let idx = item["i"] as? Int,
+                  (0..<expectedCount).contains(idx),
+                  byIndex[idx] == nil,
+                  let translated = (item["t"] as? String) ?? (item["text"] as? String) else {
+                throw LyricsTranslationError.invalidResponse
+            }
+            byIndex[idx] = translated
+        }
+        return (0..<expectedCount).map { byIndex[$0]! }
     }
 
     public func testConnection(
@@ -236,10 +309,11 @@ public struct OpenAICompatibleLyricsTranslator: Sendable {
             throw LyricsTranslationError.missingAPIKey
         }
 
-        let linesPayload = try JSONSerialization.data(withJSONObject: lines)
+        let indexedInput = lines.enumerated().map { IndexedLineInput(i: $0.offset, text: $0.element) }
+        let linesPayload = try JSONEncoder().encode(indexedInput)
         let linesJSON = String(data: linesPayload, encoding: .utf8) ?? "[]"
 
-        var contextHeader = ""
+        var contextHeader = "Target language: \(targetLanguageName)\n"
         if let trackTitle, !trackTitle.isEmpty {
             contextHeader += "Track: \(trackTitle)\n"
         }
@@ -247,15 +321,6 @@ public struct OpenAICompatibleLyricsTranslator: Sendable {
             contextHeader += "Artist: \(trackArtist)\n"
         }
 
-        let systemPrompt = """
-        You translate song lyrics line by line into \(targetLanguageName).
-        Return ONLY valid JSON of the form {"translations":["..."]}.
-        Rules:
-        - Output array length MUST exactly equal the input array length (\(lines.count)).
-        - Preserve poetic meaning and natural phrasing.
-        - If a line is empty, instrumental (e.g. "♪"), or already in \(targetLanguageName), return "" for that index.
-        - Do not merge, split, number, or add explanations.
-        """
         let userPrompt = """
         \(contextHeader)Input lines (\(lines.count)):
         \(linesJSON)
@@ -265,7 +330,7 @@ public struct OpenAICompatibleLyricsTranslator: Sendable {
             "model": trimmedModel,
             "temperature": 0.2,
             "messages": [
-                ["role": "system", "content": systemPrompt],
+                ["role": "system", "content": Self.systemPrompt],
                 ["role": "user", "content": userPrompt]
             ]
         ]
