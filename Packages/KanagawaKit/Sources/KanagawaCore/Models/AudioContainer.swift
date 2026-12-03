@@ -40,6 +40,7 @@ public struct ResolvedStream: Hashable, Codable, Sendable {
     public let duration: TimeInterval?
     public let loudnessDb: Double?
     public let clientName: String
+    public let userAgent: String?
     public let expiresAt: Date
 
     public init(
@@ -52,6 +53,7 @@ public struct ResolvedStream: Hashable, Codable, Sendable {
         duration: TimeInterval? = nil,
         loudnessDb: Double? = nil,
         clientName: String,
+        userAgent: String? = nil,
         expiresAt: Date
     ) {
         self.trackID = trackID
@@ -63,6 +65,7 @@ public struct ResolvedStream: Hashable, Codable, Sendable {
         self.duration = duration
         self.loudnessDb = loudnessDb
         self.clientName = clientName
+        self.userAgent = userAgent
         self.expiresAt = expiresAt
     }
 

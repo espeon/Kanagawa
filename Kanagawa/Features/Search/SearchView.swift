@@ -298,7 +298,7 @@ struct SearchView: View {
             ForEach(results) { item in
                 if case let .song(track) = item {
                     let isHovered = hoveredSongID == track.id
-                    let isCurrent = playbackStore.playbackState.currentTrack?.id == track.id
+                    let isCurrent = playbackStore.currentTrack?.id == track.id
                     let isSaved = libraryStore.isTrackSaved(track.id)
                     let isDownloaded = downloadStore.isDownloaded(track.id)
 
@@ -314,7 +314,7 @@ struct SearchView: View {
                             if isCurrent {
                                 Color.black.opacity(0.42)
                                 NowPlayingBarsIndicator(
-                                    isPlaying: playbackStore.playbackState.isPlaying,
+                                    isPlaying: playbackStore.isPlaying,
                                     barColor: .white
                                 )
                             }
@@ -488,7 +488,7 @@ struct SearchView: View {
     private func resultRow(for item: BrowseItem) -> some View {
         switch item {
         case let .song(track):
-            let isCurrent = playbackStore.playbackState.currentTrack?.id == track.id
+            let isCurrent = playbackStore.currentTrack?.id == track.id
             let isSaved = libraryStore.isTrackSaved(track.id)
             let isDownloaded = downloadStore.isDownloaded(track.id)
 
@@ -500,7 +500,7 @@ struct SearchView: View {
                             .frame(width: 48, height: 48)
                             .clipShape(.rect(cornerRadius: 8))
                         NowPlayingBarsIndicator(
-                            isPlaying: playbackStore.playbackState.isPlaying,
+                            isPlaying: playbackStore.isPlaying,
                             barColor: .white
                         )
                     }

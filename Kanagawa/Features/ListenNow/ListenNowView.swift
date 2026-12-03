@@ -30,7 +30,7 @@ struct ListenNowView: View {
     @State private var greetingSeed: UInt64 = UInt64(Date().timeIntervalSince1970 / (60 * 60)) % UInt64.max
 
     private var ambientArtworkURL: URL? {
-        playbackStore.playbackState.currentTrack?.artworkURL ?? playHistory.first?.asTrack.artworkURL
+        playbackStore.currentTrack?.artworkURL ?? playHistory.first?.asTrack.artworkURL
     }
 
     private var horizontalPad: CGFloat {

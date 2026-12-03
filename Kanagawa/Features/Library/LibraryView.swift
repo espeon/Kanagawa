@@ -873,7 +873,7 @@ struct CollectionDetailListView: View {
     }
 
     private func trackRow(track: Track, subtitle: String, action: @escaping () -> Void) -> some View {
-        let isCurrent = playbackStore.playbackState.currentTrack?.id == track.id
+        let isCurrent = playbackStore.currentTrack?.id == track.id
         return HStack(spacing: 12) {
             ZStack {
                 AsyncImage(url: track.artworkURL) { phase in
@@ -886,7 +886,7 @@ struct CollectionDetailListView: View {
                 if isCurrent {
                     Color.black.opacity(0.42)
                     NowPlayingBarsIndicator(
-                        isPlaying: playbackStore.playbackState.isPlaying,
+                        isPlaying: playbackStore.isPlaying,
                         barColor: .white
                     )
                 }

@@ -67,22 +67,22 @@ struct KanagawaApp: App {
         .defaultSize(width: 1120, height: 760)
         .commands {
             CommandMenu("Playback") {
-                Button(playbackStore.playbackState.isPlaying ? "Pause" : "Play") {
+                Button(playbackStore.isPlaying ? "Pause" : "Play") {
                     playbackStore.togglePlayPause()
                 }
-                .disabled(playbackStore.playbackState.currentTrack == nil)
+                .disabled(playbackStore.currentTrack == nil)
 
                 Button("Next Track") {
                     playbackStore.nextTrack()
                 }
                 .keyboardShortcut(.rightArrow, modifiers: .command)
-                .disabled(playbackStore.playbackState.currentTrack == nil)
+                .disabled(playbackStore.currentTrack == nil)
 
                 Button("Previous Track") {
                     playbackStore.previousTrack()
                 }
                 .keyboardShortcut(.leftArrow, modifiers: .command)
-                .disabled(playbackStore.playbackState.currentTrack == nil)
+                .disabled(playbackStore.currentTrack == nil)
 
                 Divider()
 
@@ -92,7 +92,7 @@ struct KanagawaApp: App {
                     }
                 }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
-                .disabled(playbackStore.playbackState.currentTrack == nil)
+                .disabled(playbackStore.currentTrack == nil)
 
                 Divider()
 
@@ -116,7 +116,7 @@ struct KanagawaApp: App {
         .modelContainer(sharedModelContainer)
 
         #if os(macOS)
-        MenuBarExtra("Kanagawa", systemImage: playbackStore.playbackState.isPlaying ? "waveform" : "music.note") {
+        MenuBarExtra("Kanagawa", systemImage: playbackStore.isPlaying ? "waveform" : "music.note") {
             MacMenuBarPlayerView(playbackStore: playbackStore, libraryStore: libraryStore)
         }
         .menuBarExtraStyle(.window)

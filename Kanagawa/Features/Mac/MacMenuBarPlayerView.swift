@@ -9,7 +9,7 @@ struct MacMenuBarPlayerView: View {
     @Bindable var libraryStore: LibraryStore
 
     private var currentTrack: Track? {
-        playbackStore.playbackState.currentTrack
+        playbackStore.currentTrack
     }
 
     var body: some View {
@@ -65,7 +65,7 @@ struct MacMenuBarPlayerView: View {
                 Button {
                     playbackStore.togglePlayPause()
                 } label: {
-                    Image(systemName: playbackStore.playbackState.isPlaying ? "pause.fill" : "play.fill")
+                    Image(systemName: playbackStore.isPlaying ? "pause.fill" : "play.fill")
                         .font(.title2.weight(.bold))
                         .frame(width: 28, height: 28)
                 }

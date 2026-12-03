@@ -12,13 +12,40 @@ enum NowPlayingMode: Hashable {
 @MainActor
 @Observable
 final class PlaybackStore {
-    private(set) var playbackState: PlaybackState = .idle
+    private(set) var playbackState: PlaybackState = .idle {
+        didSet {
+            let nextTrack = playbackState.currentTrack
+            if currentTrack != nextTrack {
+                currentTrack = nextTrack
+            }
+            let nextIsPlaying = playbackState.isPlaying
+            if isPlaying != nextIsPlaying {
+                isPlaying = nextIsPlaying
+            }
+            let nextFailure: String? = if case let .failed(_, message) = playbackState {
+                message
+            } else {
+                nil
+            }
+            if failureMessage != nextFailure {
+                failureMessage = nextFailure
+            }
+            if playbackState.position > 0 {
+                lastKnownPosition = playbackState.position
+            }
+        }
+    }
+    private(set) var currentTrack: Track?
+    private(set) var isPlaying = false
+    private(set) var failureMessage: String?
     private(set) var queueState = QueueState()
     private(set) var activeStream: ResolvedStream?
     private(set) var lyricsResult: LyricsResult?
     private(set) var isLoadingLyrics = false
     private(set) var account: AccountProfile?
+    private(set) var availableAccounts: [BrandAccount] = []
     private(set) var isRestoringSession = false
+    private(set) var isSwitchingAccount = false
     private(set) var eqConfiguration: EQConfiguration
 
     var isNowPlayingPresented = false
@@ -67,6 +94,9 @@ final class PlaybackStore {
     private var eventsTask: Task<Void, Never>?
     private var recordedPlayTrackID: String?
     private var lastPersistedPosition: TimeInterval = -10
+    @ObservationIgnored private var lastKnownPosition: TimeInterval = 0
+    @ObservationIgnored private var midStreamRecoveryAttempts = 0
+    @ObservationIgnored private var failedClientsForCurrentTrack: Set<String> = []
 
     init(
         backend: any MusicBackend = SwiftyTubeAdapter(),
@@ -97,16 +127,48 @@ final class PlaybackStore {
         guard !isRestoringSession else { return }
         isRestoringSession = true
         account = await backend.restoreSession()
+        if account != nil {
+            availableAccounts = await backend.fetchBrandAccounts()
+        } else {
+            availableAccounts = []
+        }
         isRestoringSession = false
     }
 
-    func completeSignIn(cookies: [String: String], sapisid: String) async throws {
-        account = try await backend.applySession(cookies: cookies, sapisid: sapisid)
+    func completeSignIn(
+        cookies: [String: String],
+        sapisid: String,
+        dataSyncId: String? = nil
+    ) async throws {
+        account = try await backend.applySession(
+            cookies: cookies,
+            sapisid: sapisid,
+            dataSyncId: dataSyncId
+        )
+        availableAccounts = await backend.fetchBrandAccounts()
+    }
+
+    func refreshAvailableAccounts() async {
+        guard account != nil else {
+            availableAccounts = []
+            return
+        }
+        availableAccounts = await backend.fetchBrandAccounts()
+    }
+
+    func switchAccount(to target: BrandAccount) async throws {
+        guard !isSwitchingAccount else { return }
+        isSwitchingAccount = true
+        defer { isSwitchingAccount = false }
+
+        account = try await backend.switchBrandAccount(dataSyncId: target.dataSyncId)
+        availableAccounts = await backend.fetchBrandAccounts()
     }
 
     func signOut() async {
         await backend.signOut()
         account = nil
+        availableAccounts = []
     }
 
     func setEQEnabled(_ enabled: Bool) {
@@ -179,7 +241,7 @@ final class PlaybackStore {
             resume()
         case .failed:
             if queueState.currentTrack != nil {
-                startCurrentQueueTrack(startTime: 0, forceRefresh: true)
+                startCurrentQueueTrack(startTime: lastKnownPosition, forceRefresh: true)
             }
         case .idle:
             if queueState.currentTrack != nil {
@@ -305,6 +367,9 @@ final class PlaybackStore {
         activeStream = nil
         lyricsResult = nil
         isLoadingLyrics = false
+        lastKnownPosition = 0
+        midStreamRecoveryAttempts = 0
+        failedClientsForCurrentTrack.removeAll()
         playbackState = .idle
         isNowPlayingPresented = false
         UserDefaults.standard.removeObject(forKey: Self.persistedPlaybackKey)
@@ -314,10 +379,21 @@ final class PlaybackStore {
 
     // MARK: - Private
 
-    private func startCurrentQueueTrack(startTime: TimeInterval, forceRefresh: Bool, allowRadio: Bool = true) {
+    private func startCurrentQueueTrack(
+        startTime: TimeInterval,
+        forceRefresh: Bool,
+        allowRadio: Bool = true,
+        excludingClients: Set<String> = [],
+        resetRecoveryState: Bool = true
+    ) {
         guard let track = queueState.currentTrack else {
             stop()
             return
+        }
+
+        if resetRecoveryState {
+            midStreamRecoveryAttempts = 0
+            failedClientsForCurrentTrack.removeAll()
         }
 
         playTask?.cancel()
@@ -325,10 +401,12 @@ final class PlaybackStore {
         playbackState = .resolving(track: track)
         persistPlaybackSnapshot(force: true)
         syncNowPlaying()
-        loadLyrics(for: track)
+        if resetRecoveryState || lyricsResult == nil {
+            loadLyrics(for: track)
+        }
         if allowRadio && !track.isVideoOrUGC {
             loadRadioIfNeeded(for: track)
-        } else {
+        } else if resetRecoveryState {
             radioTask?.cancel()
             radioTask = nil
         }
@@ -362,7 +440,11 @@ final class PlaybackStore {
                     return
                 }
 
-                let stream = try await backend.resolveStream(for: track.id, forceRefresh: forceRefresh)
+                let stream = try await backend.resolveStream(
+                    for: track.id,
+                    forceRefresh: forceRefresh,
+                    excludingClients: excludingClients
+                )
                 guard !Task.isCancelled else { return }
                 self.activeStream = stream
                 self.playbackState = .buffering(track: track, position: startTime)
@@ -447,6 +529,7 @@ final class PlaybackStore {
             preloadNextIfNeeded()
         case let .progress(trackID, position, duration):
             guard trackID == track.id else { return }
+            if case .failed = playbackState { return }
             let resolvedDuration = duration > 0 ? duration : (track.duration ?? 0)
             if case .paused = playbackState {
                 playbackState = .paused(track: track, position: position, duration: resolvedDuration)
@@ -466,6 +549,23 @@ final class PlaybackStore {
             } else {
                 stop()
             }
+        case let .streamInterrupted(trackID, position, httpStatus, message):
+            guard trackID == track.id else { return }
+            if activeStream?.clientName != "Offline", midStreamRecoveryAttempts < 2 {
+                midStreamRecoveryAttempts += 1
+                if httpStatus == 403, let clientName = activeStream?.clientName {
+                    failedClientsForCurrentTrack.insert(clientName)
+                }
+                let resumePosition = max(position, lastKnownPosition)
+                startCurrentQueueTrack(
+                    startTime: resumePosition,
+                    forceRefresh: true,
+                    excludingClients: failedClientsForCurrentTrack,
+                    resetRecoveryState: false
+                )
+                return
+            }
+            playbackState = .failed(track: track, message: message)
         case let .failed(trackID, message):
             guard trackID == track.id else { return }
             playbackState = .failed(track: track, message: message)

@@ -341,7 +341,7 @@ struct ArtistDetailView: View {
             LazyVStack(spacing: 0) {
                 ForEach(Array(songs.enumerated()), id: \.element.id) { index, track in
                     let isDownloaded = downloadStore.isDownloaded(track.id)
-                    let isActiveTrack = playbackStore.playbackState.currentTrack?.id == track.id
+                    let isActiveTrack = playbackStore.currentTrack?.id == track.id
 
                     HStack(spacing: 12) {
                         ZStack {
@@ -360,7 +360,7 @@ struct ArtistDetailView: View {
                                     .frame(width: 48, height: 48)
                                     .clipShape(.rect(cornerRadius: 6))
                                 NowPlayingBarsIndicator(
-                                    isPlaying: playbackStore.playbackState.isPlaying,
+                                    isPlaying: playbackStore.isPlaying,
                                     barColor: .white
                                 )
                             }
@@ -462,7 +462,7 @@ struct ArtistDetailView: View {
 
                     LazyVGrid(columns: gridColumns, spacing: 8) {
                         ForEach(Array(visibleSongs.enumerated()), id: \.element.id) { index, track in
-                            let isActiveTrack = playbackStore.playbackState.currentTrack?.id == track.id
+                            let isActiveTrack = playbackStore.currentTrack?.id == track.id
 
                             HStack(spacing: 10) {
                                 ZStack {
@@ -481,7 +481,7 @@ struct ArtistDetailView: View {
                                             .frame(width: 40, height: 40)
                                             .clipShape(.rect(cornerRadius: 6))
                                         NowPlayingBarsIndicator(
-                                            isPlaying: playbackStore.playbackState.isPlaying,
+                                            isPlaying: playbackStore.isPlaying,
                                             barColor: .white
                                         )
                                     }

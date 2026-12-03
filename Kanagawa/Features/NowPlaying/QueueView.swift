@@ -57,7 +57,7 @@ struct QueueView: View {
 
                             if index == currentIndex {
                                 NowPlayingBarsIndicator(
-                                    isPlaying: playbackStore.playbackState.isPlaying,
+                                    isPlaying: playbackStore.isPlaying,
                                     barColor: ink
                                 )
                             }

@@ -8,6 +8,7 @@ public enum AudioPipelineEvent: Sendable {
     case progress(trackID: String, position: TimeInterval, duration: TimeInterval)
     case paused(trackID: String, position: TimeInterval)
     case trackFinished(trackID: String)
+    case streamInterrupted(trackID: String, position: TimeInterval, httpStatus: Int?, message: String)
     case failed(trackID: String, message: String)
 }
 
@@ -172,6 +173,18 @@ public actor AudioPipeline {
 
     public func resume() {
         guard isPaused, let stream = currentStream else { return }
+        if feederTask == nil {
+            isPaused = false
+            eventContinuation.yield(
+                .streamInterrupted(
+                    trackID: stream.trackID,
+                    position: currentPosition,
+                    httpStatus: nil,
+                    message: "Audio stream stopped unexpectedly."
+                )
+            )
+            return
+        }
         isPaused = false
         do {
             try engineController.resume()
@@ -370,7 +383,36 @@ public actor AudioPipeline {
                 }
             } catch {
                 guard !Task.isCancelled, playbackGeneration == generation else { return }
-                eventContinuation.yield(.failed(trackID: trackID, message: error.localizedDescription))
+                updateMeasuredPosition()
+                progressTask?.cancel()
+                progressTask = nil
+                feederTask = nil
+                engineController.stop(deck: engineController.activeDeck)
+                hasStartedPlayback = false
+                inFlightDuration = 0
+                isPaused = false
+
+                if case let RangeCacheError.httpStatus(code) = error {
+                    eventContinuation.yield(
+                        .streamInterrupted(
+                            trackID: trackID,
+                            position: currentPosition,
+                            httpStatus: code,
+                            message: error.localizedDescription
+                        )
+                    )
+                } else if error is URLError || error is RangeCacheError {
+                    eventContinuation.yield(
+                        .streamInterrupted(
+                            trackID: trackID,
+                            position: currentPosition,
+                            httpStatus: nil,
+                            message: error.localizedDescription
+                        )
+                    )
+                } else {
+                    eventContinuation.yield(.failed(trackID: trackID, message: error.localizedDescription))
+                }
                 return
             }
         }

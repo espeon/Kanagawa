@@ -10,7 +10,10 @@ struct GoogleSignInSheet: View {
     @Environment(PlaybackStore.self) private var playbackStore
     @Environment(\.dismiss) private var dismiss
 
+    var onSwitchToCookieImport: (() -> Void)? = nil
+
     @State private var isCompletingSignIn = false
+    @State private var isCookieImportPresented = false
     @State private var errorMessage: String?
     @State private var reloadToken = UUID()
 
@@ -64,12 +67,27 @@ struct GoogleSignInSheet: View {
                         dismiss()
                     }
                 }
+
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Import Cookies", systemImage: "key.horizontal") {
+                        isCompletingSignIn = false
+                        if let onSwitchToCookieImport {
+                            dismiss()
+                            onSwitchToCookieImport()
+                        } else {
+                            isCookieImportPresented = true
+                        }
+                    }
+                }
             }
         }
         #if os(macOS)
         .frame(minWidth: 460, minHeight: 620)
         #endif
         .interactiveDismissDisabled(isCompletingSignIn)
+        .sheet(isPresented: $isCookieImportPresented) {
+            CookieImportSheet()
+        }
     }
 
     @MainActor

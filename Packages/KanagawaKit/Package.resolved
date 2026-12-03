@@ -1,13 +1,13 @@
 {
-  "originHash" : "f2bd096ef7bb65410a25f2d3c6363836eb7ea4a42c04f124b64e220b6ffd7437",
+  "originHash" : "7a68505c470dcd6db052e7fe42b8aeea288c3ca6d00a936bedc0faca4ede3bab",
   "pins" : [
     {
       "identity" : "swiftytube",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/SwiftyMedia/SwiftyTube.git",
+      "location" : "https://github.com/izumoe/SwiftyTube.git",
       "state" : {
-        "revision" : "ce5dabc27810703e10b591fdad2f54f83487acc8",
-        "version" : "0.1.0"
+        "revision" : "22932ad4bb5dde1b6846f4ff693277d3b5615f1a",
+        "version" : "0.2.0"
       }
     }
   ],

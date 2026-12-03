@@ -4,10 +4,10 @@
     {
       "identity" : "swiftytube",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/SwiftyMedia/SwiftyTube.git",
+      "location" : "https://github.com/izumoe/SwiftyTube.git",
       "state" : {
-        "revision" : "ce5dabc27810703e10b591fdad2f54f83487acc8",
-        "version" : "0.1.0"
+        "revision" : "22932ad4bb5dde1b6846f4ff693277d3b5615f1a",
+        "version" : "0.2.0"
       }
     }
   ],

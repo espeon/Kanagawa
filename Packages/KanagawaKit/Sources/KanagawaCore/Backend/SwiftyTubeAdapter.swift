@@ -62,24 +62,90 @@ public actor SwiftyTubeAdapter: MusicBackend {
         return profile
     }
 
-    public func applySession(cookies: [String: String], sapisid: String) async throws -> AccountProfile {
-        let existing = await authStore.currentState()
-        let nextState = SessionAuthState(
+    public func applySession(
+        cookies: [String: String],
+        sapisid: String,
+        dataSyncId: String? = nil
+    ) async throws -> AccountProfile {
+        let initialDataSyncId: String? = (dataSyncId?.contains("||") == true) ? dataSyncId : nil
+        let barePageIdHint: String? = (dataSyncId?.contains("||") == false && dataSyncId?.isEmpty == false) ? dataSyncId : nil
+
+        let initialState = SessionAuthState(
             cookies: cookies,
             sapisid: sapisid,
-            visitorData: existing.visitorData,
-            dataSyncId: existing.dataSyncId
+            visitorData: nil,
+            dataSyncId: initialDataSyncId
         )
-        try await authStore.save(nextState)
+        try await authStore.save(initialState)
         await client.loadState(from: authStore)
         streamCache.removeAll()
         await StreamCache.shared.clear()
+
+        if let barePageIdHint {
+            let accounts = await fetchBrandAccounts()
+            if let match = accounts.first(where: { $0.pageId == barePageIdHint }),
+               let fullToken = match.dataSyncId {
+                let updated = SessionAuthState(
+                    cookies: cookies,
+                    sapisid: sapisid,
+                    visitorData: initialState.visitorData,
+                    dataSyncId: fullToken
+                )
+                try await authStore.save(updated)
+                await client.loadState(from: authStore)
+            }
+        }
 
         guard let profile = await fetchVerifiedAccountProfile() else {
             try? await authStore.clear()
             await client.loadState(from: authStore)
             cachedAccount = nil
             throw MusicBackendError.authenticationFailed("Google returned a guest session. Please try signing in again.")
+        }
+
+        cachedAccount = profile
+        return profile
+    }
+
+    public func fetchBrandAccounts() async -> [BrandAccount] {
+        guard let accounts = try? await client.accountsList() else {
+            return []
+        }
+        return accounts.enumerated().map { index, info in
+            BrandAccount(
+                id: info.dataSyncId ?? "\(info.name)_\(index)",
+                name: info.name,
+                handle: info.handle,
+                byline: info.byline,
+                avatarURL: info.thumbnailUrl.flatMap(URL.init(string:)),
+                dataSyncId: info.dataSyncId,
+                pageId: info.pageId,
+                isSelected: info.isSelected
+            )
+        }
+    }
+
+    public func switchBrandAccount(dataSyncId: String?) async throws -> AccountProfile {
+        let current = await authStore.currentState()
+        guard current.isSignedIn else {
+            throw MusicBackendError.authenticationFailed("Sign in before switching channels.")
+        }
+
+        let updated = SessionAuthState(
+            cookies: current.cookies,
+            sapisid: current.sapisid,
+            visitorData: current.visitorData,
+            dataSyncId: dataSyncId
+        )
+        try await authStore.save(updated)
+        await client.loadState(from: authStore)
+        streamCache.removeAll()
+        await StreamCache.shared.clear()
+
+        guard let profile = await fetchVerifiedAccountProfile() else {
+            try? await authStore.save(current)
+            await client.loadState(from: authStore)
+            throw MusicBackendError.authenticationFailed("Could not switch to the selected channel.")
         }
 
         cachedAccount = profile
@@ -295,18 +361,48 @@ public actor SwiftyTubeAdapter: MusicBackend {
         }
     }
 
+    static func userAgent(forClientName clientName: String) -> String? {
+        switch clientName {
+        case YouTubeClient.webRemix.clientName: YouTubeClient.webRemix.userAgent
+        case YouTubeClient.web.clientName: YouTubeClient.web.userAgent
+        case YouTubeClient.tvHtml5.clientName: YouTubeClient.tvHtml5.userAgent
+        case YouTubeClient.tvHtml5SimplyEmbedded.clientName: YouTubeClient.tvHtml5SimplyEmbedded.userAgent
+        case YouTubeClient.iOS.clientName: YouTubeClient.iOS.userAgent
+        case YouTubeClient.visionOS.clientName: YouTubeClient.visionOS.userAgent
+        case YouTubeClient.androidVr1_65_10.clientName: YouTubeClient.androidVr1_65_10.userAgent
+        case YouTubeClient.mobile.clientName: YouTubeClient.mobile.userAgent
+        default: nil
+        }
+    }
+
     public func resolveStream(for trackID: String, forceRefresh: Bool = false) async throws -> ResolvedStream {
+        try await resolveStream(for: trackID, forceRefresh: forceRefresh, excludingClients: [])
+    }
+
+    public func resolveStream(
+        for trackID: String,
+        forceRefresh: Bool,
+        excludingClients: Set<String>
+    ) async throws -> ResolvedStream {
         if !forceRefresh,
+           excludingClients.isEmpty,
            let cached = streamCache[trackID],
            !cached.isExpired() {
             return cached
+        }
+        if forceRefresh || !excludingClients.isEmpty {
+            streamCache.removeValue(forKey: trackID)
         }
 
         let authState = await authStore.currentState()
         let sessionId = authState.dataSyncId ?? authState.visitorData
 
+        let baseChain = Self.fallbackChain(isAuthenticated: authState.isSignedIn)
+        let filteredChain = baseChain.filter { !excludingClients.contains($0.client.clientName) }
+        let chain = filteredChain.isEmpty ? baseChain : filteredChain
+
         let policy = FallbackPolicy(
-            useCache: !forceRefresh,
+            useCache: !forceRefresh && excludingClients.isEmpty,
             storeInCache: true,
             validateStreams: true,
             expiredCacheFallback: false,
@@ -314,7 +410,7 @@ public actor SwiftyTubeAdapter: MusicBackend {
         )
         let request = StreamResolveRequest(
             videoId: trackID,
-            chain: Self.fallbackChain(isAuthenticated: authState.isSignedIn),
+            chain: chain,
             options: StreamResolveOptions(audioQuality: .high),
             policy: policy
         )
@@ -352,6 +448,7 @@ public actor SwiftyTubeAdapter: MusicBackend {
             duration: result.duration.map(TimeInterval.init),
             loudnessDb: result.loudnessDb,
             clientName: result.clientName,
+            userAgent: Self.userAgent(forClientName: result.clientName),
             expiresAt: Date().addingTimeInterval(TimeInterval(max(result.expiresInSeconds, 60)))
         )
         streamCache[trackID] = resolved

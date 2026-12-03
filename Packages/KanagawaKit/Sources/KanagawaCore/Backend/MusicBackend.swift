@@ -39,13 +39,16 @@ public protocol MusicBackend: Sendable {
     func fetchUpNext(videoID: String, playlistID: String?) async throws -> [Track]
     func fetchInnerTubeLyrics(videoID: String) async throws -> String?
     func resolveStream(for trackID: String, forceRefresh: Bool) async throws -> ResolvedStream
+    func resolveStream(for trackID: String, forceRefresh: Bool, excludingClients: Set<String>) async throws -> ResolvedStream
     func fetchLibrarySnapshot() async throws -> LibrarySnapshot
     func setTrackLiked(videoID: String, liked: Bool) async throws
     func fetchSearchSuggestions(query: String) async throws -> [String]
     func addTrackToPlaylist(videoID: String, playlistID: String) async throws
     func createPlaylist(title: String) async throws -> PlaylistSummary
     func restoreSession() async -> AccountProfile?
-    func applySession(cookies: [String: String], sapisid: String) async throws -> AccountProfile
+    func applySession(cookies: [String: String], sapisid: String, dataSyncId: String?) async throws -> AccountProfile
+    func fetchBrandAccounts() async -> [BrandAccount]
+    func switchBrandAccount(dataSyncId: String?) async throws -> AccountProfile
     func signOut() async
     func currentAccount() async -> AccountProfile?
 }
@@ -58,7 +61,17 @@ public extension MusicBackend {
     func restoreSession() async -> AccountProfile? { nil }
 
     func applySession(cookies: [String: String], sapisid: String) async throws -> AccountProfile {
+        try await applySession(cookies: cookies, sapisid: sapisid, dataSyncId: nil)
+    }
+
+    func applySession(cookies: [String: String], sapisid: String, dataSyncId: String?) async throws -> AccountProfile {
         throw MusicBackendError.authenticationFailed("Authentication is not supported by this backend.")
+    }
+
+    func fetchBrandAccounts() async -> [BrandAccount] { [] }
+
+    func switchBrandAccount(dataSyncId: String?) async throws -> AccountProfile {
+        throw MusicBackendError.authenticationFailed("Account switching is not supported by this backend.")
     }
 
     func signOut() async {}
@@ -66,6 +79,10 @@ public extension MusicBackend {
     func currentAccount() async -> AccountProfile? { nil }
 
     func fetchLibrarySnapshot() async throws -> LibrarySnapshot { LibrarySnapshot() }
+
+    func resolveStream(for trackID: String, forceRefresh: Bool, excludingClients: Set<String>) async throws -> ResolvedStream {
+        try await resolveStream(for: trackID, forceRefresh: forceRefresh)
+    }
 
     func fetchHomeFeedPage(continuation: String?) async throws -> BrowseFeedPage {
         guard continuation == nil else { return BrowseFeedPage(shelves: [], continuation: nil) }

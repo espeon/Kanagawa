@@ -23,8 +23,6 @@ struct NowPlayingSheet: View {
     @State private var styleToggleCount = 0
     @State private var isEQPresented = false
     @State private var isLightBackdrop = false
-    @State private var isMacDraggingScrubber = false
-    @State private var macDragProgress: Double = 0
     @State private var isMacVolumePresented = false
     @State private var hoveredMacControl: String?
 
@@ -57,7 +55,7 @@ struct NowPlayingSheet: View {
     }
 
     var body: some View {
-        let track = playbackStore.playbackState.currentTrack
+        let track = playbackStore.currentTrack
         let mode = playbackStore.activeNowPlayingMode
 
         ZStack {
@@ -201,7 +199,7 @@ struct NowPlayingSheet: View {
                 artworkImage(track: track)
                     .frame(width: artworkSide, height: artworkSide)
                     .contextMenu {
-                        macMoreMenuItems
+                        MacNowPlayingMoreMenuItems(isEQPresented: $isEQPresented)
                     }
 
                 HStack(alignment: .center, spacing: 10 * scale) {
@@ -236,7 +234,7 @@ struct NowPlayingSheet: View {
                     }
                 }
 
-                macInlineScrubber(scale: scale)
+                MacNowPlayingScrubber(scale: scale, ink: ink)
 
                 macFullscreenControlsRow(scale: scale)
             }
@@ -259,69 +257,6 @@ struct NowPlayingSheet: View {
         .frame(width: size.width, height: size.height, alignment: .center)
     }
 
-    private func macInlineScrubber(scale: CGFloat) -> some View {
-        @Bindable var store = playbackStore
-        let duration = max(store.playbackState.duration, 0)
-        let position = max(store.playbackState.position, 0)
-        let progress = isMacDraggingScrubber
-            ? macDragProgress
-            : (duration > 0 ? min(max(position / duration, 0), 1) : 0)
-        let elapsed = isMacDraggingScrubber ? macDragProgress * duration : position
-        let remaining = max(0, duration - elapsed)
-        let trackHeight = 4 * scale
-        let thumbWidth = 4.5 * scale
-        let thumbHeight = 11 * scale
-        let scrubberHeight = max(16, 16 * scale)
-
-        return HStack(spacing: 8 * scale) {
-            Text(macFormatTime(elapsed))
-                .frame(width: 40 * scale, alignment: .leading)
-
-            GeometryReader { proxy in
-                let width = max(proxy.size.width, 1)
-                let fillWidth = max(thumbWidth, width * progress)
-                let thumbOffset = min(max(fillWidth - (2.25 * scale), 0), max(0, width - thumbWidth))
-
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(ink.opacity(0.24))
-                        .frame(height: trackHeight)
-
-                    Capsule()
-                        .fill(ink.opacity(isMacDraggingScrubber ? 0.96 : 0.82))
-                        .frame(width: fillWidth, height: trackHeight)
-
-                    Capsule()
-                        .fill(ink)
-                        .frame(width: thumbWidth, height: thumbHeight)
-                        .offset(x: thumbOffset)
-                }
-                .frame(height: scrubberHeight)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            isMacDraggingScrubber = true
-                            macDragProgress = min(max(Double(value.location.x / width), 0), 1)
-                        }
-                        .onEnded { value in
-                            let finalProgress = min(max(Double(value.location.x / width), 0), 1)
-                            isMacDraggingScrubber = false
-                            if duration > 0 {
-                                playbackStore.seek(to: finalProgress * duration)
-                            }
-                        }
-                )
-            }
-            .frame(height: scrubberHeight)
-
-            Text("-\(macFormatTime(remaining))")
-                .frame(width: 44 * scale, alignment: .trailing)
-        }
-        .font(.system(size: 11.5 * scale, weight: .medium).monospacedDigit())
-        .foregroundStyle(ink.opacity(0.72))
-    }
-
     private func macFullscreenControlsRow(scale: CGFloat) -> some View {
         @Bindable var store = playbackStore
         let secondaryFont = Font.system(size: 14.5 * scale, weight: .semibold)
@@ -337,8 +272,8 @@ struct NowPlayingSheet: View {
                 .buttonStyle(.tactile)
 
                 Button(
-                    playbackStore.playbackState.isPlaying ? "Pause" : "Play",
-                    systemImage: playbackStore.playbackState.isPlaying ? "pause.fill" : "play.fill"
+                    playbackStore.isPlaying ? "Pause" : "Play",
+                    systemImage: playbackStore.isPlaying ? "pause.fill" : "play.fill"
                 ) {
                     playbackStore.togglePlayPause()
                 }
@@ -414,57 +349,12 @@ struct NowPlayingSheet: View {
         .padding(.top, 2)
     }
 
-    @ViewBuilder
-    private var macMoreMenuItems: some View {
-        @Bindable var store = playbackStore
-
-        if let track = playbackStore.playbackState.currentTrack {
-            let isSaved = libraryStore.isTrackSaved(track.id)
-            Button(
-                isSaved ? "Remove from Library" : "Add to Library",
-                systemImage: isSaved ? "heart.fill" : "heart"
-            ) {
-                libraryStore.toggleSaveTrack(track)
-            }
-            AddToPlaylistMenu(track: track)
-
-            let isDownloaded = downloadStore.isDownloaded(track.id)
-            let isActive = downloadStore.isDownloadingOrQueued(track.id)
-            Button(
-                isDownloaded ? "Remove Download" : (isActive ? "Downloading…" : "Download for Offline"),
-                systemImage: isDownloaded ? "trash" : "arrow.down.circle"
-            ) {
-                if isDownloaded {
-                    downloadStore.removeDownload(trackID: track.id)
-                } else {
-                    downloadStore.download(track: track)
-                }
-            }
-            .disabled(isActive)
-        }
-
-        Toggle(
-            "Loudness Normalization",
-            systemImage: "speaker.wave.2",
-            isOn: $store.loudnessNormalizationEnabled
-        )
-
-        Button("Equalizer", systemImage: "slider.vertical.3") {
-            isEQPresented = true
-        }
-    }
-
     private var macVolumeSymbol: String {
         let v = playbackStore.volume
         if v <= 0.01 { return "speaker.slash.fill" }
         if v < 0.34 { return "speaker.wave.1.fill" }
         if v < 0.67 { return "speaker.wave.2.fill" }
         return "speaker.wave.3.fill"
-    }
-
-    private func macFormatTime(_ seconds: TimeInterval) -> String {
-        let total = max(0, Int(seconds.rounded(.down)))
-        return String(format: "%d:%02d", total / 60, total % 60)
     }
     #endif
 
@@ -637,7 +527,7 @@ struct NowPlayingSheet: View {
     }
 
     private func artworkImage(track: Track?) -> some View {
-        let isPlaying = playbackStore.playbackState.isPlaying
+        let isPlaying = playbackStore.isPlaying
 
         return AsyncImage(url: track?.artworkURL) { phase in
             if let image = phase.image {
@@ -673,7 +563,7 @@ struct NowPlayingSheet: View {
 
                 subtitleLinks(track: track, font: subtitleFont)
 
-                if case let .failed(_, message) = playbackStore.playbackState {
+                if let message = playbackStore.failureMessage {
                     Text(message)
                         .font(.caption)
                         .foregroundStyle(.red)
@@ -747,92 +637,20 @@ struct NowPlayingSheet: View {
     }
 
     private var moreMenu: some View {
-        @Bindable var store = playbackStore
-
-        return Menu {
-            if let track = playbackStore.playbackState.currentTrack {
-                let isSaved = libraryStore.isTrackSaved(track.id)
-                Button(
-                    isSaved ? "Remove from Library" : "Add to Library",
-                    systemImage: isSaved ? "heart.fill" : "heart"
-                ) {
-                    libraryStore.toggleSaveTrack(track)
-                }
-                AddToPlaylistMenu(track: track)
-
-                if onOpenArtist != nil, !track.artist.isEmpty, track.artist != "Unknown Artist" {
-                    Button("Go to Artist", systemImage: "person.crop.circle") {
-                        onOpenArtist?(track)
-                    }
-                }
-                if onOpenAlbum != nil, let album = track.album, !album.isEmpty {
-                    Button("Go to Album", systemImage: "square.stack") {
-                        onOpenAlbum?(track)
-                    }
-                }
-
-                let isDownloaded = downloadStore.isDownloaded(track.id)
-                let isActive = downloadStore.isDownloadingOrQueued(track.id)
-                Button(
-                    isDownloaded ? "Remove Download" : (isActive ? "Downloading…" : "Download for Offline"),
-                    systemImage: isDownloaded ? "trash" : "arrow.down.circle"
-                ) {
-                    if isDownloaded {
-                        downloadStore.removeDownload(trackID: track.id)
-                    } else {
-                        downloadStore.download(track: track)
-                    }
-                }
-                .disabled(isActive)
-            }
-
-            Toggle(
-                "Loudness Normalization",
-                systemImage: "speaker.wave.2",
-                isOn: $store.loudnessNormalizationEnabled
-            )
-
-            Button("Equalizer", systemImage: "slider.vertical.3") {
-                isEQPresented = true
-            }
-
-            if let stream = playbackStore.activeStream {
-                Divider()
-                Section("Stream Info") {
-                    Text("\(stream.container.displayName) • itag \(stream.itag)")
-                    Text("\(stream.bitrate / 1000) kbps • \(stream.clientName)")
-                    if let lufs = stream.loudnessDb {
-                        Text("Loudness \(String(format: "%.1f", lufs)) LUFS")
-                    }
-                }
-            }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(ink.opacity(0.86))
-                .frame(width: 32, height: 32)
-                .background(ink.opacity(0.14), in: .circle)
-                .contentShape(.circle)
-        }
-        .accessibilityLabel("More Track Options")
+        NowPlayingMoreMenu(
+            ink: ink,
+            isEQPresented: $isEQPresented,
+            onOpenArtist: onOpenArtist,
+            onOpenAlbum: onOpenAlbum
+        )
     }
 
     private var scrubberControl: some View {
-        TactileScrubber(
-            position: playbackStore.playbackState.position,
-            duration: playbackStore.playbackState.duration,
-            isPlaying: playbackStore.playbackState.isPlaying,
-            style: activeScrubberStyle,
-            onSeek: { seconds in
-                playbackStore.seek(to: seconds)
-            },
-            onLongPressElapsed: {
-                if scrubberEasterEggUnlocked {
-                    let next: ScrubberStyle = activeScrubberStyle == .apple ? .squiggly : .apple
-                    scrubberStyleRaw = next.rawValue
-                    styleToggleCount += 1
-                }
-            }
+        NowPlayingScrubberControl(
+            activeScrubberStyle: activeScrubberStyle,
+            scrubberEasterEggUnlocked: scrubberEasterEggUnlocked,
+            scrubberStyleRaw: $scrubberStyleRaw,
+            styleToggleCount: $styleToggleCount
         )
     }
 
@@ -850,8 +668,8 @@ struct NowPlayingSheet: View {
             .font(.system(size: 30 * scale, weight: .semibold))
 
             Button(
-                playbackStore.playbackState.isPlaying ? "Pause" : "Play",
-                systemImage: playbackStore.playbackState.isPlaying ? "pause.fill" : "play.fill"
+                playbackStore.isPlaying ? "Pause" : "Play",
+                systemImage: playbackStore.isPlaying ? "pause.fill" : "play.fill"
             ) {
                 playbackStore.togglePlayPause()
             }
@@ -931,15 +749,10 @@ struct NowPlayingSheet: View {
         } else if let result = playbackStore.lyricsResult {
             VStack(spacing: 8 * scale) {
                 if result.isSynced {
-                    KaraokeLyricsView(
+                    NowPlayingSyncedLyricsView(
                         lines: result.lines,
-                        currentTime: playbackStore.playbackState.position,
-                        isPlaying: playbackStore.playbackState.isPlaying,
-                        fontScale: Double(scale),
-                        fadeOutPlayedLines: fadeOutPlayedLines,
-                        onTapLine: { line in
-                            playbackStore.seek(to: line.startTime)
-                        }
+                        scale: scale,
+                        fadeOutPlayedLines: fadeOutPlayedLines
                     )
                 } else {
                     ScrollView(showsIndicators: false) {
@@ -1089,6 +902,263 @@ struct NowPlayingSheet: View {
             }
     }
 }
+
+private struct NowPlayingMoreMenu: View {
+    @Environment(PlaybackStore.self) private var playbackStore
+    @Environment(LibraryStore.self) private var libraryStore
+    @Environment(DownloadStore.self) private var downloadStore
+
+    let ink: Color
+    @Binding var isEQPresented: Bool
+    var onOpenArtist: ((Track) -> Void)?
+    var onOpenAlbum: ((Track) -> Void)?
+
+    var body: some View {
+        @Bindable var store = playbackStore
+
+        Menu {
+            if let track = playbackStore.currentTrack {
+                let isSaved = libraryStore.isTrackSaved(track.id)
+                Button(
+                    isSaved ? "Remove from Library" : "Add to Library",
+                    systemImage: isSaved ? "heart.fill" : "heart"
+                ) {
+                    libraryStore.toggleSaveTrack(track)
+                }
+                AddToPlaylistMenu(track: track)
+
+                if onOpenArtist != nil, !track.artist.isEmpty, track.artist != "Unknown Artist" {
+                    Button("Go to Artist", systemImage: "person.crop.circle") {
+                        onOpenArtist?(track)
+                    }
+                }
+                if onOpenAlbum != nil, let album = track.album, !album.isEmpty {
+                    Button("Go to Album", systemImage: "square.stack") {
+                        onOpenAlbum?(track)
+                    }
+                }
+
+                let isDownloaded = downloadStore.isDownloaded(track.id)
+                let isActive = downloadStore.isDownloadingOrQueued(track.id)
+                Button(
+                    isDownloaded ? "Remove Download" : (isActive ? "Downloading…" : "Download for Offline"),
+                    systemImage: isDownloaded ? "trash" : "arrow.down.circle"
+                ) {
+                    if isDownloaded {
+                        downloadStore.removeDownload(trackID: track.id)
+                    } else {
+                        downloadStore.download(track: track)
+                    }
+                }
+                .disabled(isActive)
+            }
+
+            Toggle(
+                "Loudness Normalization",
+                systemImage: "speaker.wave.2",
+                isOn: $store.loudnessNormalizationEnabled
+            )
+
+            Button("Equalizer", systemImage: "slider.vertical.3") {
+                isEQPresented = true
+            }
+
+            if let stream = playbackStore.activeStream {
+                Divider()
+                Section("Stream Info") {
+                    Text("\(stream.container.displayName) • itag \(stream.itag)")
+                    Text("\(stream.bitrate / 1000) kbps • \(stream.clientName)")
+                    if let lufs = stream.loudnessDb {
+                        Text("Loudness \(String(format: "%.1f", lufs)) LUFS")
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(ink.opacity(0.86))
+                .frame(width: 32, height: 32)
+                .background(ink.opacity(0.14), in: .circle)
+                .contentShape(.circle)
+        }
+        .accessibilityLabel("More Track Options")
+    }
+}
+
+private struct NowPlayingScrubberControl: View {
+    @Environment(PlaybackStore.self) private var playbackStore
+
+    let activeScrubberStyle: ScrubberStyle
+    let scrubberEasterEggUnlocked: Bool
+    @Binding var scrubberStyleRaw: String
+    @Binding var styleToggleCount: Int
+
+    var body: some View {
+        TactileScrubber(
+            position: playbackStore.playbackState.position,
+            duration: playbackStore.playbackState.duration,
+            isPlaying: playbackStore.isPlaying,
+            style: activeScrubberStyle,
+            onSeek: { seconds in
+                playbackStore.seek(to: seconds)
+            },
+            onLongPressElapsed: {
+                if scrubberEasterEggUnlocked {
+                    let next: ScrubberStyle = activeScrubberStyle == .apple ? .squiggly : .apple
+                    scrubberStyleRaw = next.rawValue
+                    styleToggleCount += 1
+                }
+            }
+        )
+    }
+}
+
+private struct NowPlayingSyncedLyricsView: View {
+    @Environment(PlaybackStore.self) private var playbackStore
+
+    let lines: [LyricLine]
+    let scale: CGFloat
+    let fadeOutPlayedLines: Bool
+
+    var body: some View {
+        KaraokeLyricsView(
+            lines: lines,
+            currentTime: playbackStore.playbackState.position,
+            isPlaying: playbackStore.isPlaying,
+            fontScale: Double(scale),
+            fadeOutPlayedLines: fadeOutPlayedLines,
+            onTapLine: { line in
+                playbackStore.seek(to: line.startTime)
+            }
+        )
+    }
+}
+
+#if os(macOS)
+private struct MacNowPlayingMoreMenuItems: View {
+    @Environment(PlaybackStore.self) private var playbackStore
+    @Environment(LibraryStore.self) private var libraryStore
+    @Environment(DownloadStore.self) private var downloadStore
+
+    @Binding var isEQPresented: Bool
+
+    var body: some View {
+        @Bindable var store = playbackStore
+
+        if let track = playbackStore.currentTrack {
+            let isSaved = libraryStore.isTrackSaved(track.id)
+            Button(
+                isSaved ? "Remove from Library" : "Add to Library",
+                systemImage: isSaved ? "heart.fill" : "heart"
+            ) {
+                libraryStore.toggleSaveTrack(track)
+            }
+            AddToPlaylistMenu(track: track)
+
+            let isDownloaded = downloadStore.isDownloaded(track.id)
+            let isActive = downloadStore.isDownloadingOrQueued(track.id)
+            Button(
+                isDownloaded ? "Remove Download" : (isActive ? "Downloading…" : "Download for Offline"),
+                systemImage: isDownloaded ? "trash" : "arrow.down.circle"
+            ) {
+                if isDownloaded {
+                    downloadStore.removeDownload(trackID: track.id)
+                } else {
+                    downloadStore.download(track: track)
+                }
+            }
+            .disabled(isActive)
+        }
+
+        Toggle(
+            "Loudness Normalization",
+            systemImage: "speaker.wave.2",
+            isOn: $store.loudnessNormalizationEnabled
+        )
+
+        Button("Equalizer", systemImage: "slider.vertical.3") {
+            isEQPresented = true
+        }
+    }
+}
+
+private struct MacNowPlayingScrubber: View {
+    @Environment(PlaybackStore.self) private var playbackStore
+
+    let scale: CGFloat
+    let ink: Color
+
+    @State private var isDragging = false
+    @State private var dragProgress: Double = 0
+
+    var body: some View {
+        let duration = max(playbackStore.playbackState.duration, 0)
+        let position = max(playbackStore.playbackState.position, 0)
+        let progress = isDragging
+            ? dragProgress
+            : (duration > 0 ? min(max(position / duration, 0), 1) : 0)
+        let elapsed = isDragging ? dragProgress * duration : position
+        let remaining = max(0, duration - elapsed)
+        let trackHeight = 4 * scale
+        let thumbWidth = 4.5 * scale
+        let thumbHeight = 11 * scale
+        let scrubberHeight = max(16, 16 * scale)
+
+        HStack(spacing: 8 * scale) {
+            Text(formatTime(elapsed))
+                .frame(width: 40 * scale, alignment: .leading)
+
+            GeometryReader { proxy in
+                let width = max(proxy.size.width, 1)
+                let fillWidth = max(thumbWidth, width * progress)
+                let thumbOffset = min(max(fillWidth - (2.25 * scale), 0), max(0, width - thumbWidth))
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(ink.opacity(0.24))
+                        .frame(height: trackHeight)
+
+                    Capsule()
+                        .fill(ink.opacity(isDragging ? 0.96 : 0.82))
+                        .frame(width: fillWidth, height: trackHeight)
+
+                    Capsule()
+                        .fill(ink)
+                        .frame(width: thumbWidth, height: thumbHeight)
+                        .offset(x: thumbOffset)
+                }
+                .frame(height: scrubberHeight)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            isDragging = true
+                            dragProgress = min(max(Double(value.location.x / width), 0), 1)
+                        }
+                        .onEnded { value in
+                            let finalProgress = min(max(Double(value.location.x / width), 0), 1)
+                            isDragging = false
+                            if duration > 0 {
+                                playbackStore.seek(to: finalProgress * duration)
+                            }
+                        }
+                )
+            }
+            .frame(height: scrubberHeight)
+
+            Text("-\(formatTime(remaining))")
+                .frame(width: 44 * scale, alignment: .trailing)
+        }
+        .font(.system(size: 11.5 * scale, weight: .medium).monospacedDigit())
+        .foregroundStyle(ink.opacity(0.72))
+    }
+
+    private func formatTime(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds.rounded(.down)))
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+#endif
 
 private struct OffsetOpacityTransition: Transition {
     let x: CGFloat

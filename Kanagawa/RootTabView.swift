@@ -40,7 +40,7 @@ struct RootTabView: View {
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
-        .tabViewBottomAccessory(isEnabled: playbackStore.playbackState != .idle) {
+        .tabViewBottomAccessory(isEnabled: playbackStore.currentTrack != nil) {
             MiniPlayerView(namespace: nowPlayingNamespace)
         }
         .fullScreenCover(isPresented: $store.isNowPlayingPresented) {

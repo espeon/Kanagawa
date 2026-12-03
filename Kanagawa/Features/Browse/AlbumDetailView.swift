@@ -561,7 +561,7 @@ struct AlbumDetailView: View {
         let isSaved = libraryStore.isTrackSaved(track.id)
         let isDownloaded = downloadStore.isDownloaded(track.id)
         let isDownloading = downloadStore.isDownloadingOrQueued(track.id)
-        let isActiveTrack = playbackStore.playbackState.currentTrack?.id == track.id
+        let isActiveTrack = playbackStore.currentTrack?.id == track.id
 
         return HStack(spacing: 12) {
             #if os(macOS)
@@ -582,7 +582,7 @@ struct AlbumDetailView: View {
                             .frame(width: 38, height: 38)
                             .clipShape(.rect(cornerRadius: 6))
                         NowPlayingBarsIndicator(
-                            isPlaying: playbackStore.playbackState.isPlaying,
+                            isPlaying: playbackStore.isPlaying,
                             barColor: .white
                         )
                     }
@@ -608,7 +608,7 @@ struct AlbumDetailView: View {
             } else {
                 if isActiveTrack {
                     NowPlayingBarsIndicator(
-                        isPlaying: playbackStore.playbackState.isPlaying,
+                        isPlaying: playbackStore.isPlaying,
                         barColor: .accentColor
                     )
                     .frame(width: 24, alignment: .center)
@@ -651,7 +651,7 @@ struct AlbumDetailView: View {
                             .frame(width: 48, height: 48)
                             .clipShape(.rect(cornerRadius: 6))
                         NowPlayingBarsIndicator(
-                            isPlaying: playbackStore.playbackState.isPlaying,
+                            isPlaying: playbackStore.isPlaying,
                             barColor: .white
                         )
                     }
@@ -670,7 +670,7 @@ struct AlbumDetailView: View {
             } else {
                 if isActiveTrack {
                     NowPlayingBarsIndicator(
-                        isPlaying: playbackStore.playbackState.isPlaying,
+                        isPlaying: playbackStore.isPlaying,
                         barColor: .accentColor
                     )
                     .frame(width: 24, alignment: .center)

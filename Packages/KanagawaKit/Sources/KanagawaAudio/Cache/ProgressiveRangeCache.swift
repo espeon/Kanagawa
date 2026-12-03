@@ -85,7 +85,8 @@ public actor CachedStreamReader: ByteRangeReader {
         var lastAccessedAt: Date
     }
 
-    private let streamURL: URL
+    private var streamURL: URL
+    private var userAgent: String?
     private let dataFileURL: URL
     private let metaFileURL: URL
     private let chunkSize: Int
@@ -94,12 +95,14 @@ public actor CachedStreamReader: ByteRangeReader {
 
     init(
         streamURL: URL,
+        userAgent: String? = nil,
         dataFileURL: URL,
         metaFileURL: URL,
         chunkSize: Int = 256 * 1024,
         session: URLSession = .shared
     ) {
         self.streamURL = streamURL
+        self.userAgent = userAgent
         self.dataFileURL = dataFileURL
         self.metaFileURL = metaFileURL
         self.chunkSize = max(chunkSize, 64 * 1024)
@@ -111,6 +114,11 @@ public actor CachedStreamReader: ByteRangeReader {
         } else {
             self.metadata = Metadata(contentLength: nil, rangeMap: SparseRangeMap(), lastAccessedAt: Date())
         }
+    }
+
+    public func updateStream(url: URL, userAgent: String?) {
+        self.streamURL = url
+        self.userAgent = userAgent
     }
 
     public var contentLength: Int64? {
@@ -207,29 +215,59 @@ public actor CachedStreamReader: ByteRangeReader {
     }
 
     private func fetchRange(start: Int64, endInclusive: Int64) async throws -> Data {
-        var request = URLRequest(url: streamURL)
-        request.setValue("bytes=\(start)-\(endInclusive)", forHTTPHeaderField: "Range")
-        request.timeoutInterval = 30
+        let backoffMilliseconds: [UInt64] = [200, 600]
+        var lastError: Error?
 
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw RangeCacheError.invalidResponse
-        }
-        guard http.statusCode == 206 || http.statusCode == 200 else {
-            throw RangeCacheError.httpStatus(http.statusCode)
-        }
-
-        if let contentRange = http.value(forHTTPHeaderField: "Content-Range"),
-           let slashIndex = contentRange.lastIndex(of: "/") {
-            let totalStr = contentRange[contentRange.index(after: slashIndex)...]
-            if let total = Int64(totalStr.trimmingCharacters(in: .whitespaces)) {
-                metadata.contentLength = total
+        for attempt in 0...backoffMilliseconds.count {
+            try Task.checkCancellation()
+            var request = URLRequest(url: streamURL)
+            request.setValue("bytes=\(start)-\(endInclusive)", forHTTPHeaderField: "Range")
+            if let userAgent, !userAgent.isEmpty {
+                request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
             }
-        } else if http.statusCode == 200, start == 0 {
-            metadata.contentLength = Int64(data.count)
+            request.timeoutInterval = 30
+
+            do {
+                let (data, response) = try await session.data(for: request)
+                guard let http = response as? HTTPURLResponse else {
+                    throw RangeCacheError.invalidResponse
+                }
+                if http.statusCode == 206 || http.statusCode == 200 {
+                    if let contentRange = http.value(forHTTPHeaderField: "Content-Range"),
+                       let slashIndex = contentRange.lastIndex(of: "/") {
+                        let totalStr = contentRange[contentRange.index(after: slashIndex)...]
+                        if let total = Int64(totalStr.trimmingCharacters(in: .whitespaces)) {
+                            metadata.contentLength = total
+                        }
+                    } else if http.statusCode == 200, start == 0 {
+                        metadata.contentLength = Int64(data.count)
+                    }
+                    return data
+                }
+
+                let isTransientStatus = http.statusCode == 429 || (500...599).contains(http.statusCode)
+                if isTransientStatus, attempt < backoffMilliseconds.count {
+                    lastError = RangeCacheError.httpStatus(http.statusCode)
+                    try await Task.sleep(for: .milliseconds(backoffMilliseconds[attempt]))
+                    continue
+                }
+                throw RangeCacheError.httpStatus(http.statusCode)
+            } catch let error as URLError where Self.isTransientURLError(error) && attempt < backoffMilliseconds.count {
+                lastError = error
+                try await Task.sleep(for: .milliseconds(backoffMilliseconds[attempt]))
+            }
         }
 
-        return data
+        throw lastError ?? RangeCacheError.invalidResponse
+    }
+
+    private static func isTransientURLError(_ error: URLError) -> Bool {
+        switch error.code {
+        case .timedOut, .networkConnectionLost, .cannotConnectToHost, .dnsLookupFailed, .notConnectedToInternet:
+            true
+        default:
+            false
+        }
     }
 
     private func writeToDisk(_ data: Data, at offset: Int64) throws {
@@ -290,6 +328,7 @@ public actor ProgressiveRangeCache {
     public func reader(for stream: ResolvedStream) async -> CachedStreamReader {
         let key = Self.cacheKey(trackID: stream.trackID, itag: stream.itag)
         if let existing = readers[key] {
+            await existing.updateStream(url: stream.url, userAgent: stream.userAgent)
             return existing
         }
         await evictIfNeeded()
@@ -297,6 +336,7 @@ public actor ProgressiveRangeCache {
         let metaURL = cacheDirectory.appendingPathComponent("\(key).meta.json")
         let created = CachedStreamReader(
             streamURL: stream.url,
+            userAgent: stream.userAgent,
             dataFileURL: dataURL,
             metaFileURL: metaURL,
             chunkSize: chunkSize,

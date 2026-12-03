@@ -111,8 +111,8 @@ struct ExploreView: View {
             .task {
                 await loadFeed(force: false)
             }
-            .task(id: playbackStore.playbackState.currentTrack?.artworkURL) {
-                guard let url = playbackStore.playbackState.currentTrack?.artworkURL else { return }
+            .task(id: playbackStore.currentTrack?.artworkURL) {
+                guard let url = playbackStore.currentTrack?.artworkURL else { return }
                 if let extracted = await ArtworkColorExtractor.shared.prominentColor(for: url) {
                     withAnimation(reduceMotion ? .easeInOut(duration: 0.25) : KanagawaSprings.state) {
                         ambientColor = extracted.color
