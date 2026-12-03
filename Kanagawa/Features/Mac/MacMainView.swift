@@ -281,7 +281,7 @@ struct MacMainView: View {
                     }
                 }
 
-                Text("Lyrics via \(result.source.rawValue)")
+                Text(result.source.attributionText)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

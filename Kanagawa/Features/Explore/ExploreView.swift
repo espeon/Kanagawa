@@ -6,6 +6,9 @@ struct ExploreView: View {
     @Environment(PlaybackStore.self) private var playbackStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    var navigationPath: Binding<NavigationPath>? = nil
+
+    @State private var fallbackPath = NavigationPath()
     @State private var shelves: [BrowseShelf] = []
     @State private var categoryTiles: [BrowseCategoryTile] = []
     @State private var continuationToken: String?
@@ -15,7 +18,7 @@ struct ExploreView: View {
     @State private var ambientColor = Color(red: 0.16, green: 0.24, blue: 0.48)
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: navigationPath ?? $fallbackPath) {
             ZStack(alignment: .top) {
                 LinearGradient(
                     colors: [
@@ -127,7 +130,9 @@ struct ExploreView: View {
             let page = try await playbackStore.backend.fetchExploreFeedPage(continuation: nil)
             shelves = page.shelves
             if !page.categoryTiles.isEmpty {
-                categoryTiles = page.categoryTiles
+                categoryTiles = page.categoryTiles.filter {
+                    $0.title.caseInsensitiveCompare("Podcasts") != .orderedSame
+                }
             }
             continuationToken = page.continuation
         } catch {
@@ -140,42 +145,44 @@ struct ExploreView: View {
         let pad: CGFloat = isDesktop ? 28 : 20
 
         return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 12) {
-                ForEach(categoryTiles) { tile in
-                    NavigationLink(
-                        value: DiscographyRoute(
-                            title: tile.title,
-                            browseID: tile.browseID,
-                            params: tile.params,
-                            initialItems: []
-                        )
-                    ) {
-                        HStack(spacing: 0) {
-                            Rectangle()
-                                .fill(tileAccentColor(for: tile))
-                                .frame(width: 5)
-
+            GlassEffectContainer(spacing: 10) {
+                HStack(spacing: 10) {
+                    ForEach(categoryTiles) { tile in
+                        NavigationLink(
+                            value: DiscographyRoute(
+                                title: tile.title,
+                                browseID: tile.browseID,
+                                params: tile.params,
+                                initialItems: []
+                            )
+                        ) {
                             Text(tile.title)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
-                                .padding(.horizontal, 14)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 9)
+                                .glassEffect(glassStyle(for: tile), in: .capsule)
                         }
-                        .frame(height: 44)
-                        .clipShape(.rect(cornerRadius: 10))
-                        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 10))
+                        .buttonStyle(.tactile)
                     }
-                    .buttonStyle(.tactile)
                 }
             }
             .padding(.horizontal, pad)
-            .padding(.vertical, 2)
+            .padding(.vertical, 4)
         }
     }
 
-    private func tileAccentColor(for tile: BrowseCategoryTile) -> Color {
+    private func glassStyle(for tile: BrowseCategoryTile) -> Glass {
+        if let accent = tileAccentColor(for: tile) {
+            return .regular.tint(accent.opacity(0.38)).interactive()
+        }
+        return .regular.interactive()
+    }
+
+    private func tileAccentColor(for tile: BrowseCategoryTile) -> Color? {
         guard let argb = tile.accentColorARGB else {
-            return .accentColor
+            return nil
         }
         let r = Double((argb >> 16) & 0xFF) / 255.0
         let g = Double((argb >> 8) & 0xFF) / 255.0

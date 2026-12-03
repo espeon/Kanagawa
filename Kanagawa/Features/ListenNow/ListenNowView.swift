@@ -14,6 +14,9 @@ struct ListenNowView: View {
     @Query(sort: \RecentlyViewedEntity.viewedAt, order: .reverse)
     private var recentlyViewed: [RecentlyViewedEntity]
 
+    var navigationPath: Binding<NavigationPath>? = nil
+
+    @State private var fallbackPath = NavigationPath()
     @State private var shelves: [BrowseShelf] = []
     @State private var chips: [BrowseMoodChip] = []
     @State private var selectedChip: BrowseMoodChip?
@@ -23,6 +26,8 @@ struct ListenNowView: View {
     @State private var errorMessage: String?
     @State private var isSettingsPresented = false
     @State private var ambientColor = Color(red: 0.52, green: 0.14, blue: 0.22)
+    // seed is based on the specific hour of day + day
+    @State private var greetingSeed: UInt64 = UInt64(Date().timeIntervalSince1970 / (60 * 60)) % UInt64.max
 
     private var ambientArtworkURL: URL? {
         playbackStore.playbackState.currentTrack?.artworkURL ?? playHistory.first?.asTrack.artworkURL
@@ -33,12 +38,12 @@ struct ListenNowView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: navigationPath ?? $fallbackPath) {
             ZStack(alignment: .top) {
                 LinearGradient(
                     colors: [
-                        ambientColor.opacity(0.42),
-                        ambientColor.opacity(0.14),
+                        ambientColor.opacity(0.82),
+                        ambientColor.opacity(0.34),
                         .clear
                     ],
                     startPoint: .top,
@@ -141,28 +146,10 @@ struct ListenNowView: View {
     }
 
     private var personalHeader: some View {
-        HStack(spacing: 12) {
-            if let avatarURL = playbackStore.account?.avatarURL {
-                AsyncImage(url: avatarURL) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    } else {
-                        Color.secondary.opacity(0.25)
-                    }
-                }
-                .frame(width: isDesktop ? 42 : 36, height: isDesktop ? 42 : 36)
-                .clipShape(.circle)
-                .glassEffect(.clear, in: .circle)
-            }
-
+        HStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(greetingTitle)
-                    .font(isDesktop ? .largeTitle.weight(.bold) : .title.weight(.bold))
-                    .tracking(-0.5)
-
-                Text(selectedChip?.title ?? (playbackStore.account == nil ? "Listen Now" : "Picked for you"))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .font(isDesktop ? .largeTitle.weight(.medium).pointSize(32) : .title.weight(.medium))
             }
 
             Spacer()
@@ -171,22 +158,10 @@ struct ListenNowView: View {
     }
 
     private var greetingTitle: String {
-        let hour = Calendar.current.component(.hour, from: Date())
-        let prefix: String
-        if hour < 12 {
-            prefix = "Good morning"
-        } else if hour < 17 {
-            prefix = "Good afternoon"
-        } else {
-            prefix = "Good evening"
-        }
-
-        if let name = playbackStore.account?.name,
-           let first = name.split(separator: " ").first,
-           !first.isEmpty {
-            return "\(prefix), \(first)"
-        }
-        return prefix
+        GreetingCatalog.greeting(
+            accountName: playbackStore.account?.name,
+            seed: greetingSeed
+        )
     }
 
     private var moodChipsStrip: some View {

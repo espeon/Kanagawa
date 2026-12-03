@@ -9,6 +9,9 @@ struct SearchView: View {
 
     @AppStorage("kanagawa.recentSearches") private var recentSearchesData = "[]"
 
+    var navigationPath: Binding<NavigationPath>? = nil
+
+    @State private var fallbackPath = NavigationPath()
     @State private var query = ""
     @State private var scope: SearchScope = .songs
     @State private var audioTracksOnly = true
@@ -22,7 +25,7 @@ struct SearchView: View {
     @State private var hoveredSongID: String?
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: navigationPath ?? $fallbackPath) {
             #if os(macOS)
             macDesktopBody
                 .navigationTitle("")

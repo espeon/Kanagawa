@@ -14,6 +14,8 @@ struct NowPlayingSheet: View {
     @AppStorage("scrubberEasterEggUnlocked") private var scrubberEasterEggUnlocked = false
 
     var onDismiss: (() -> Void)? = nil
+    var onOpenArtist: ((Track) -> Void)? = nil
+    var onOpenAlbum: ((Track) -> Void)? = nil
 
     @Namespace private var modeNamespace
     @State private var previousMode: NowPlayingMode = .artwork
@@ -68,20 +70,29 @@ struct NowPlayingSheet: View {
                     .animation(modeAnimation, value: mode)
                 #else
                 let isLandscape = proxy.size.width > proxy.size.height
+                let isTallLandscape = isLandscape && proxy.size.height >= 560 && proxy.size.width >= 760
 
                 Group {
-                    if isLandscape {
+                    if isTallLandscape {
+                        ipadLandscapeStage(
+                            track: track,
+                            mode: mode,
+                            size: proxy.size,
+                            safeAreaInsets: proxy.safeAreaInsets
+                        )
+                    } else if isLandscape {
                         landscapeStage(
                             track: track,
                             mode: mode,
                             size: proxy.size,
                             safeAreaInsets: proxy.safeAreaInsets
                         )
+                        .padding(.horizontal, 26)
                     } else {
                         portraitStage(track: track, mode: mode, size: proxy.size)
+                            .padding(.horizontal, 26)
                     }
                 }
-                .padding(.horizontal, 26)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .animation(modeAnimation, value: mode)
                 #endif
@@ -457,6 +468,70 @@ struct NowPlayingSheet: View {
     }
     #endif
 
+    private func ipadLandscapeStage(
+        track: Track?,
+        mode: NowPlayingMode,
+        size: CGSize,
+        safeAreaInsets: EdgeInsets
+    ) -> some View {
+        let scale = min(max(min(size.width / 1180, size.height / 760), 0.85), 1.45)
+        let horizontalPad = max(36, size.width * 0.055)
+        let columnSpacing = max(40, size.width * 0.05)
+        let targetVerticalMargin = max(28, safeAreaInsets.bottom + 8)
+        let topPadding = max(18, targetVerticalMargin - safeAreaInsets.top)
+        let bottomPadding = max(12, targetVerticalMargin - safeAreaInsets.bottom)
+        let usableWidth = max(320, size.width - horizontalPad * 2)
+        let usableHeight = max(360, size.height - topPadding - bottomPadding - 24)
+        let showsSidePanel = (mode == .lyrics || mode == .queue)
+        let controlsReserve = 230 * scale
+        let maxArtWidth = usableWidth * (showsSidePanel ? 0.38 : 0.52)
+        let artworkSide = max(220, min(usableHeight - controlsReserve, maxArtWidth, 640))
+        let availableSideWidth = max(260, usableWidth - artworkSide - columnSpacing)
+        let sidePanelWidth = min(availableSideWidth, 560 * scale)
+
+        return ZStack(alignment: .top) {
+            HStack(alignment: .center, spacing: columnSpacing) {
+                VStack(alignment: .leading, spacing: 12 * scale) {
+                    artworkImage(track: track)
+                        .frame(width: artworkSide, height: artworkSide)
+
+                    metadataRow(track: track, scale: scale)
+
+                    scrubberControl
+
+                    transportControlsView(scale: min(scale, 1.12))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6 * scale)
+
+                    volumeRow
+
+                    bottomBarView(scale: scale, edgePadding: 0)
+                        .padding(.top, 2)
+                }
+                .frame(width: artworkSide)
+
+                if showsSidePanel {
+                    Group {
+                        if mode == .lyrics {
+                            lyricsStage(scale: scale, fadeOutPlayedLines: true)
+                        } else {
+                            QueueView()
+                        }
+                    }
+                    .frame(width: sidePanelWidth, height: usableHeight)
+                    .clipped()
+                    .transition(.opacity)
+                }
+            }
+            .padding(.horizontal, horizontalPad)
+            .padding(.top, topPadding)
+            .padding(.bottom, bottomPadding)
+            .frame(width: size.width, height: size.height, alignment: .center)
+
+            grabberHeader
+        }
+    }
+
     private func landscapeStage(
         track: Track?,
         mode: NowPlayingMode,
@@ -586,16 +661,17 @@ struct NowPlayingSheet: View {
         )
     }
 
-    private func metadataRow(track: Track?) -> some View {
-        HStack(alignment: .center, spacing: 12) {
+    private func metadataRow(track: Track?, scale: CGFloat = 1.0) -> some View {
+        let titleFont: Font = scale == 1.0 ? .title3.weight(.bold) : .system(size: 19 * scale, weight: .bold)
+        let subtitleFont: Font = scale == 1.0 ? .body : .system(size: 14.5 * scale)
+        let iconSide: CGFloat = scale == 1.0 ? 32 : max(30, 32 * scale)
+
+        return HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                MarqueeText(track?.title ?? "Not Playing", font: .title3.weight(.bold))
+                MarqueeText(track?.title ?? "Not Playing", font: titleFont)
                     .foregroundStyle(ink)
 
-                Text(track?.artist ?? "")
-                    .font(.body)
-                    .foregroundStyle(ink.opacity(0.68))
-                    .lineLimit(1)
+                subtitleLinks(track: track, font: subtitleFont)
 
                 if case let .failed(_, message) = playbackStore.playbackState {
                     Text(message)
@@ -613,9 +689,9 @@ struct NowPlayingSheet: View {
                     libraryStore.toggleSaveTrack(track)
                 } label: {
                     Image(systemName: isLiked ? "heart.fill" : "heart")
-                        .font(.title3.weight(.semibold))
+                        .font(scale == 1.0 ? .title3.weight(.semibold) : .system(size: 15 * scale, weight: .semibold))
                         .foregroundStyle(isLiked ? Color.accentColor : ink.opacity(0.86))
-                        .frame(width: 32, height: 32)
+                        .frame(width: iconSide, height: iconSide)
                         .background(ink.opacity(0.14), in: .circle)
                         .contentShape(.circle)
                 }
@@ -625,6 +701,48 @@ struct NowPlayingSheet: View {
 
             moreMenu
                 .matchedIf(!reduceMotion, id: "np-more", in: modeNamespace, properties: .position)
+        }
+    }
+
+    @ViewBuilder
+    private func subtitleLinks(track: Track?, font: Font) -> some View {
+        if let track {
+            let canOpenArtist = onOpenArtist != nil && !track.artist.isEmpty && track.artist != "Unknown Artist"
+            let albumName = track.album.flatMap { $0.isEmpty ? nil : $0 }
+            let canOpenAlbum = onOpenAlbum != nil && albumName != nil
+
+            HStack(spacing: 4) {
+                if canOpenArtist {
+                    Button {
+                        onOpenArtist?(track)
+                    } label: {
+                        Text(track.artist)
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text(track.artist)
+                        .lineLimit(1)
+                }
+
+                if canOpenAlbum, let albumName {
+                    Text("·")
+                        .foregroundStyle(ink.opacity(0.45))
+
+                    Button {
+                        onOpenAlbum?(track)
+                    } label: {
+                        Text(albumName)
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .font(font)
+            .foregroundStyle(ink.opacity(0.68))
+        } else {
+            Text("")
+                .font(font)
         }
     }
 
@@ -641,6 +759,17 @@ struct NowPlayingSheet: View {
                     libraryStore.toggleSaveTrack(track)
                 }
                 AddToPlaylistMenu(track: track)
+
+                if onOpenArtist != nil, !track.artist.isEmpty, track.artist != "Unknown Artist" {
+                    Button("Go to Artist", systemImage: "person.crop.circle") {
+                        onOpenArtist?(track)
+                    }
+                }
+                if onOpenAlbum != nil, let album = track.album, !album.isEmpty {
+                    Button("Go to Album", systemImage: "square.stack") {
+                        onOpenAlbum?(track)
+                    }
+                }
 
                 let isDownloaded = downloadStore.isDownloaded(track.id)
                 let isActive = downloadStore.isDownloadingOrQueued(track.id)
@@ -708,13 +837,17 @@ struct NowPlayingSheet: View {
     }
 
     private var transportControls: some View {
-        HStack(spacing: 44) {
+        transportControlsView(scale: 1.0)
+    }
+
+    private func transportControlsView(scale: CGFloat) -> some View {
+        HStack(spacing: 44 * scale) {
             Button("Previous Track", systemImage: "backward.fill") {
                 playbackStore.previousTrack()
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.tactile)
-            .font(.system(size: 30, weight: .semibold))
+            .font(.system(size: 30 * scale, weight: .semibold))
 
             Button(
                 playbackStore.playbackState.isPlaying ? "Pause" : "Play",
@@ -724,8 +857,8 @@ struct NowPlayingSheet: View {
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.tactile)
-            .font(.system(size: 48, weight: .bold))
-            .frame(width: 56, height: 56)
+            .font(.system(size: 48 * scale, weight: .bold))
+            .frame(width: 56 * scale, height: 56 * scale)
             .contentTransition(.symbolEffect(.replace))
 
             Button("Next Track", systemImage: "forward.fill") {
@@ -733,7 +866,7 @@ struct NowPlayingSheet: View {
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.tactile)
-            .font(.system(size: 30, weight: .semibold))
+            .font(.system(size: 30 * scale, weight: .semibold))
         }
         .foregroundStyle(ink)
     }
@@ -761,10 +894,7 @@ struct NowPlayingSheet: View {
             VStack(alignment: .leading, spacing: 2) {
                 MarqueeText(track?.title ?? "Not Playing", font: .headline.weight(.semibold))
                     .foregroundStyle(ink)
-                Text(track?.artist ?? "")
-                    .font(.subheadline)
-                    .foregroundStyle(ink.opacity(0.7))
-                    .lineLimit(1)
+                subtitleLinks(track: track, font: .subheadline)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .matchedIf(!reduceMotion, id: "np-metadata", in: modeNamespace, properties: .position)
@@ -822,7 +952,7 @@ struct NowPlayingSheet: View {
                     }
                 }
 
-                Text("Lyrics via \(result.source.rawValue)")
+                Text(result.source.attributionText)
                     .font(.system(size: 11 * scale, weight: .regular))
                     .foregroundStyle(ink.opacity(0.55))
                     .padding(.bottom, 2)
@@ -831,13 +961,17 @@ struct NowPlayingSheet: View {
             ContentUnavailableView(
                 "No Lyrics Found",
                 systemImage: "quote.bubble",
-                description: Text("Neither PetitLyrics, YouTube Music, nor LRCLIB had lyrics for this track.")
+                description: Text("Neither Apple Music, PetitLyrics, YouTube Music, nor LRCLIB had lyrics for this track.")
             )
             .foregroundStyle(ink)
         }
     }
 
     private var bottomBar: some View {
+        bottomBarView(scale: 1.0, edgePadding: 18)
+    }
+
+    private func bottomBarView(scale: CGFloat, edgePadding: CGFloat) -> some View {
         ZStack(alignment: .top) {
             #if os(iOS)
             AirPlayRouteButton()
@@ -847,18 +981,20 @@ struct NowPlayingSheet: View {
                 modeToggleButton(
                     .lyrics,
                     label: "Lyrics",
-                    systemImage: playbackStore.activeNowPlayingMode == .lyrics ? "quote.bubble.fill" : "quote.bubble"
+                    systemImage: playbackStore.activeNowPlayingMode == .lyrics ? "quote.bubble.fill" : "quote.bubble",
+                    scale: scale
                 )
-                .padding(.leading, 18)
+                .padding(.leading, edgePadding)
 
                 Spacer()
 
                 modeToggleButton(
                     .queue,
                     label: "Up Next",
-                    systemImage: "list.bullet"
+                    systemImage: "list.bullet",
+                    scale: scale
                 )
-                .padding(.trailing, 18)
+                .padding(.trailing, edgePadding)
             }
         }
     }

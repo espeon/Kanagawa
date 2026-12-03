@@ -44,13 +44,15 @@ struct BrowseShelfView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .center, spacing: 8) {
                 if quickPickTracks != nil {
-                    Text("START RADIO FROM A SONG")
-                        .font(.caption2.weight(.semibold))
-                        .tracking(0.8)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, horizontalPad)
+                    Image(systemName: "dot.radiowaves.left.and.right")
+                        #if os(macOS)
+                        .font(.title3.weight(.semibold))
+                        #else
+                        .font(.headline.weight(.semibold))
+                        #endif
+                        .foregroundStyle(.primary)
                 }
 
                 Text(shelf.title)
@@ -60,8 +62,8 @@ struct BrowseShelfView: View {
                     #else
                     .font(.title3.weight(.bold))
                     #endif
-                    .padding(.horizontal, horizontalPad)
             }
+            .padding(.horizontal, horizontalPad)
 
             if let tracks = quickPickTracks {
                 quickPicksGrid(tracks: tracks)

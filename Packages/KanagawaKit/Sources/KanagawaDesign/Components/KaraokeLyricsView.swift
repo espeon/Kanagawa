@@ -15,11 +15,15 @@ public struct KaraokeLyricsView: View {
 
     @State private var anchorTime: TimeInterval = 0
     @State private var anchorDate = Date()
+    @State private var activeIndices: Set<Int> = []
+    @State private var primaryIndex: Int = 0
     @State private var isUserScrolling = false
     @State private var resumeScrollTask: Task<Void, Never>?
+    @State private var nextBoundaryTask: Task<Void, Never>?
     @State private var selectionTrigger = 0
 
     private static let scrollAnchor = UnitPoint(x: 0.5, y: 0.30)
+    private static let lyricScrollAnimation: Animation = .spring(duration: 0.62, bounce: 0.0)
 
     public init(
         lines: [LyricLine],
@@ -35,10 +39,6 @@ public struct KaraokeLyricsView: View {
         self.fontScale = fontScale
         self.fadeOutPlayedLines = fadeOutPlayedLines
         self.onTapLine = onTapLine
-    }
-
-    private var hasWordTiming: Bool {
-        lines.contains { !$0.words.isEmpty }
     }
 
     public var body: some View {
@@ -57,106 +57,240 @@ public struct KaraokeLyricsView: View {
                     ? baseWidthMultiplier
                     : min(min(max(fontScale, 0.85), 1.85) * 1.18, maxByWidth)
                 let topPadding = fontScale == 1.0 ? 64.0 : max(72.0, geometry.size.height * 0.22)
-                let needsHighFreqTicks = isPlaying && !reduceMotion && hasWordTiming
 
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !needsHighFreqTicks)) { context in
-                    let displayTime = interpolatedTime(at: context.date, highFreq: needsHighFreqTicks)
-                    let activeIndex = activeLineIndex(for: displayTime)
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: false) {
+                        let bottomPadding = max(180, geometry.size.height * 0.45)
 
-                    ScrollViewReader { proxy in
-                        ScrollView(.vertical, showsIndicators: false) {
-                            LazyVStack(alignment: .leading, spacing: 28 * fontScale) {
-                                Spacer().frame(height: topPadding)
-
-                                ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
-                                    let isActive = (index == activeIndex)
-                                    let distance = index - activeIndex
-                                    let activation = activationProgress(for: index, activeIndex: activeIndex, at: displayTime)
-
-                                    SyncedLyricRow(
-                                        line: line,
-                                        isActive: isActive,
-                                        activationProgress: activation,
-                                        distanceFromActive: distance,
-                                        displayTime: displayTime,
+                        Group {
+                            if lines.count <= 250 {
+                                VStack(alignment: .leading, spacing: 0) {
+                                    lyricRows(
+                                        topPadding: topPadding,
+                                        bottomPadding: bottomPadding,
                                         widthMultiplier: effectiveMultiplier,
-                                        isUserScrolling: isUserScrolling,
-                                        fadeOutPlayedLines: fadeOutPlayedLines,
-                                        reduceMotion: reduceMotion,
-                                        reduceTransparency: reduceTransparency
+                                        proxy: proxy
                                     )
-                                    .id(line.id)
-                                    .contentShape(Rectangle())
-                                    .onTapGesture {
-                                        selectionTrigger += 1
-                                        isUserScrolling = false
-                                        resumeScrollTask?.cancel()
-                                        onTapLine(line)
-                                    }
                                 }
-
-                                Spacer().frame(height: max(180, geometry.size.height * 0.45))
+                            } else {
+                                LazyVStack(alignment: .leading, spacing: 0) {
+                                    lyricRows(
+                                        topPadding: topPadding,
+                                        bottomPadding: bottomPadding,
+                                        widthMultiplier: effectiveMultiplier,
+                                        proxy: proxy
+                                    )
+                                }
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .mask(edgeFadeMask)
-                        .onScrollPhaseChange { _, newPhase in
-                            handleScrollPhaseChange(newPhase, proxy: proxy, activeIndex: activeIndex)
-                        }
-                        .onChange(of: activeIndex) { _, newIndex in
-                            guard !isUserScrolling, lines.indices.contains(newIndex) else { return }
-                            scrollToLine(lines[newIndex].id, proxy: proxy)
-                        }
-                        .onAppear {
-                            if lines.indices.contains(activeIndex) {
-                                proxy.scrollTo(lines[activeIndex].id, anchor: Self.scrollAnchor)
-                            }
+                        .padding(.horizontal, 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .mask(edgeFadeMask)
+                    .onScrollPhaseChange { _, newPhase in
+                        handleScrollPhaseChange(newPhase, proxy: proxy)
+                    }
+                    .onChange(of: primaryIndex) { _, newIndex in
+                        guard !isUserScrolling, lines.indices.contains(newIndex) else { return }
+                        scrollToLine(lines[newIndex].id, proxy: proxy)
+                    }
+                    .onAppear {
+                        syncAnchorAndSchedule(time: currentTime, allowBackwardSnap: true)
+                        if lines.indices.contains(primaryIndex) {
+                            proxy.scrollTo(lines[primaryIndex].id, anchor: Self.scrollAnchor)
                         }
                     }
                 }
             }
             .sensoryFeedback(.selection, trigger: selectionTrigger)
-            .onAppear {
-                anchorTime = currentTime
-                anchorDate = Date()
+            .onDisappear {
+                nextBoundaryTask?.cancel()
+                resumeScrollTask?.cancel()
             }
             .onChange(of: currentTime) { _, newTime in
-                anchorTime = newTime
-                anchorDate = Date()
+                syncAnchorAndSchedule(time: newTime, allowBackwardSnap: false)
             }
             .onChange(of: isPlaying) {
-                anchorTime = currentTime
-                anchorDate = Date()
+                syncAnchorAndSchedule(time: currentTime, allowBackwardSnap: !isPlaying)
+            }
+            .onChange(of: lines) {
+                syncAnchorAndSchedule(time: currentTime, allowBackwardSnap: true)
             }
         }
     }
 
-    private func activeLineIndex(for time: TimeInterval) -> Int {
-        lines.lastIndex { $0.startTime <= time } ?? 0
+    @ViewBuilder
+    private func lyricRows(
+        topPadding: Double,
+        bottomPadding: Double,
+        widthMultiplier: Double,
+        proxy: ScrollViewProxy
+    ) -> some View {
+        Spacer().frame(height: topPadding)
+
+        ForEach(lines.indices, id: \.self) { index in
+            let line = lines[index]
+            let isActive = activeIndices.contains(index)
+            let clampedDistance = min(max(index - primaryIndex, -2), 4)
+            let tightFollow = line.isBackground && index > 0 && !lines[index - 1].isBackground
+
+            SyncedLyricRow(
+                line: line,
+                isActive: isActive,
+                distanceFromActive: clampedDistance,
+                widthMultiplier: widthMultiplier,
+                isUserScrolling: isUserScrolling,
+                fadeOutPlayedLines: fadeOutPlayedLines,
+                reduceMotion: reduceMotion,
+                reduceTransparency: reduceTransparency,
+                anchorTime: anchorTime,
+                anchorDate: anchorDate,
+                isPlaying: isPlaying
+            )
+            .equatable()
+            .padding(.top, index == 0 ? 0 : (tightFollow ? 10 * fontScale : 26 * fontScale))
+            .id(line.id)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                selectionTrigger += 1
+                isUserScrolling = false
+                resumeScrollTask?.cancel()
+                activeIndices = [index]
+                primaryIndex = index
+                scrollToLine(line.id, proxy: proxy)
+                onTapLine(line)
+            }
+        }
+
+        Spacer().frame(height: bottomPadding)
     }
 
-    /// Quadratic ease-in priming 1.5s before the next line activates (matches muse SyncedLyricsView).
-    private func activationProgress(for index: Int, activeIndex: Int, at time: TimeInterval) -> Double {
-        if index == activeIndex { return 1.0 }
-        guard index == activeIndex + 1, lines.indices.contains(index) else { return 0.0 }
-        let timeUntilActive = lines[index].startTime - time
-        let primeWindow = 1.5
-        guard timeUntilActive > 0, timeUntilActive <= primeWindow else { return 0.0 }
-        let linear = 1.0 - (timeUntilActive / primeWindow)
-        return 0.6 * linear * linear
+    private func lastStartedIndex(for time: TimeInterval) -> Int {
+        guard !lines.isEmpty else { return 0 }
+        var low = 0
+        var high = lines.count - 1
+        var result = 0
+        while low <= high {
+            let mid = (low + high) / 2
+            if lines[mid].startTime <= time {
+                result = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return result
     }
 
-    private func interpolatedTime(at date: Date, highFreq: Bool) -> TimeInterval {
-        guard highFreq else { return currentTime }
-        let delta = max(0, min(date.timeIntervalSince(anchorDate), 0.45))
-        return anchorTime + delta
+    private func activeLineIndices(for time: TimeInterval) -> Set<Int> {
+        guard !lines.isEmpty else { return [] }
+        let upper = lastStartedIndex(for: time)
+        var result: Set<Int> = []
+
+        for index in 0...upper {
+            let line = lines[index]
+            guard line.startTime <= time else { break }
+
+            if line.endTime > line.startTime {
+                if time < line.endTime {
+                    result.insert(index)
+                }
+            } else {
+                let nextStart = lines.indices.contains(index + 1) ? lines[index + 1].startTime : .infinity
+                if time < nextStart {
+                    result.insert(index)
+                }
+            }
+        }
+        return result
+    }
+
+    private func primaryFocusIndex(for time: TimeInterval, active: Set<Int>) -> Int {
+        if let latestLead = active.filter({ !lines[$0].isBackground }).max() {
+            return latestLead
+        }
+        if let latestActive = active.max() {
+            return latestActive
+        }
+        return lastStartedIndex(for: time)
+    }
+
+    private func syncAnchorAndSchedule(time: TimeInterval, allowBackwardSnap: Bool) {
+        anchorTime = time
+        anchorDate = Date()
+
+        let isRecentForwardAdvance = !allowBackwardSnap
+            && isPlaying
+            && lines.indices.contains(primaryIndex)
+            && time < lines[primaryIndex].startTime
+            && (lines[primaryIndex].startTime - time) <= 0.45
+
+        if !isRecentForwardAdvance {
+            let computedActive = activeLineIndices(for: time)
+            activeIndices = computedActive
+            primaryIndex = primaryFocusIndex(for: time, active: computedActive)
+        }
+
+        scheduleNextBoundary()
+    }
+
+    private func nextBoundaryTime(after time: TimeInterval) -> TimeInterval? {
+        var nextTime: TimeInterval?
+
+        for index in activeIndices where lines.indices.contains(index) {
+            let endTime = lines[index].endTime
+            if endTime > time {
+                nextTime = min(nextTime ?? endTime, endTime)
+            }
+        }
+
+        var low = 0
+        var high = lines.count - 1
+        var firstStartIndex: Int?
+        while low <= high {
+            let mid = (low + high) / 2
+            if lines[mid].startTime > time {
+                firstStartIndex = mid
+                high = mid - 1
+            } else {
+                low = mid + 1
+            }
+        }
+
+        if let firstStartIndex {
+            let startTime = lines[firstStartIndex].startTime
+            nextTime = min(nextTime ?? startTime, startTime)
+        }
+
+        return nextTime
+    }
+
+    private func scheduleNextBoundary() {
+        nextBoundaryTask?.cancel()
+        nextBoundaryTask = nil
+
+        guard isPlaying, !lines.isEmpty else { return }
+
+        let nowTime = anchorTime + max(0, Date().timeIntervalSince(anchorDate))
+        guard let targetTime = nextBoundaryTime(after: nowTime) else { return }
+
+        let delay = max(0.01, targetTime - nowTime)
+        nextBoundaryTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, isPlaying else { return }
+            let wokenTime = anchorTime + max(0, Date().timeIntervalSince(anchorDate))
+            let updatedActive = activeLineIndices(for: wokenTime)
+            activeIndices = updatedActive
+            primaryIndex = primaryFocusIndex(for: wokenTime, active: updatedActive)
+            scheduleNextBoundary()
+        }
     }
 
     private func scrollToLine(_ id: String, proxy: ScrollViewProxy) {
         if reduceMotion {
             proxy.scrollTo(id, anchor: Self.scrollAnchor)
         } else {
-            withAnimation(KanagawaSprings.state) {
+            withAnimation(Self.lyricScrollAnimation) {
                 proxy.scrollTo(id, anchor: Self.scrollAnchor)
             }
         }
@@ -164,8 +298,7 @@ public struct KaraokeLyricsView: View {
 
     private func handleScrollPhaseChange(
         _ phase: ScrollPhase,
-        proxy: ScrollViewProxy,
-        activeIndex: Int
+        proxy: ScrollViewProxy
     ) {
         switch phase {
         case .tracking, .interacting, .decelerating:
@@ -177,8 +310,8 @@ public struct KaraokeLyricsView: View {
                 try? await Task.sleep(for: .seconds(1.2))
                 guard !Task.isCancelled else { return }
                 isUserScrolling = false
-                if lines.indices.contains(activeIndex) {
-                    scrollToLine(lines[activeIndex].id, proxy: proxy)
+                if lines.indices.contains(primaryIndex) {
+                    scrollToLine(lines[primaryIndex].id, proxy: proxy)
                 }
             }
         @unknown default:
@@ -205,19 +338,43 @@ public struct KaraokeLyricsView: View {
     }
 }
 
-private struct SyncedLyricRow: View {
+private struct SyncedLyricRow: View, Equatable {
     @Environment(\.colorScheme) private var colorScheme
 
     let line: LyricLine
     let isActive: Bool
-    let activationProgress: Double
     let distanceFromActive: Int
-    let displayTime: TimeInterval
     let widthMultiplier: Double
     let isUserScrolling: Bool
     let fadeOutPlayedLines: Bool
     let reduceMotion: Bool
     let reduceTransparency: Bool
+    let anchorTime: TimeInterval
+    let anchorDate: Date
+    let isPlaying: Bool
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        guard lhs.line.id == rhs.line.id,
+              lhs.line.text == rhs.line.text,
+              lhs.line.words == rhs.line.words,
+              lhs.line.alignment == rhs.line.alignment,
+              lhs.line.isBackground == rhs.line.isBackground,
+              lhs.isActive == rhs.isActive,
+              lhs.distanceFromActive == rhs.distanceFromActive,
+              lhs.widthMultiplier == rhs.widthMultiplier,
+              lhs.isUserScrolling == rhs.isUserScrolling,
+              lhs.fadeOutPlayedLines == rhs.fadeOutPlayedLines,
+              lhs.reduceMotion == rhs.reduceMotion,
+              lhs.reduceTransparency == rhs.reduceTransparency else {
+            return false
+        }
+        if lhs.isActive && !lhs.line.words.isEmpty {
+            return lhs.anchorTime == rhs.anchorTime
+                && lhs.anchorDate == rhs.anchorDate
+                && lhs.isPlaying == rhs.isPlaying
+        }
+        return true
+    }
 
     private var ink: Color {
         colorScheme == .light ? .black : .white
@@ -227,24 +384,45 @@ private struct SyncedLyricRow: View {
         Double(abs(distanceFromActive))
     }
 
-    private func lerp(_ a: Double, _ b: Double, _ t: Double) -> Double {
-        a + (b - a) * t
+    private var baseFontSize: Double {
+        (line.isBackground ? 24.5 : 36.0) * widthMultiplier
+    }
+
+    private var fontWeight: Font.Weight {
+        line.isBackground ? .semibold : .bold
+    }
+
+    private var rowAlignment: Alignment {
+        line.alignment == .trailing ? .trailing : .leading
+    }
+
+    private var textAlignment: TextAlignment {
+        line.alignment == .trailing ? .trailing : .leading
+    }
+
+    private var scaleAnchor: UnitPoint {
+        line.alignment == .trailing ? .trailing : .leading
     }
 
     private var lineOpacity: Double {
-        if isActive { return 1.0 }
-        if isUserScrolling { return 0.78 }
+        if isActive {
+            return line.isBackground ? 0.78 : 1.0
+        }
+        if isUserScrolling {
+            return line.isBackground ? 0.62 : 0.78
+        }
         if fadeOutPlayedLines, distanceFromActive < 0 {
             return distanceFromActive == -1 ? 0.16 : 0.0
         }
         let inactive = max(0.24, exp(-normalizedDistance * 0.38))
-        return lerp(inactive, 1.0, activationProgress)
+        return line.isBackground ? inactive * 0.85 : inactive
     }
 
+    private static let lyricRowAnimation: Animation = .spring(duration: 0.48, bounce: 0.0)
+
     private var lineScale: Double {
-        if reduceMotion { return 1.0 }
-        let inactive = max(0.92, 1.0 - normalizedDistance * 0.02)
-        return lerp(inactive, 1.0, activationProgress)
+        if reduceMotion || isActive { return 1.0 }
+        return max(0.96, 1.0 - normalizedDistance * 0.012)
     }
 
     private var lineBlur: Double {
@@ -252,22 +430,12 @@ private struct SyncedLyricRow: View {
         if fadeOutPlayedLines, distanceFromActive < 0 {
             return distanceFromActive == -1 ? 1.4 : 2.6
         }
-        let inactive: Double
         if normalizedDistance <= 1.0 {
-            inactive = 0.25
+            return 0.25
         } else if normalizedDistance <= 2.0 {
-            inactive = 1.0
-        } else {
-            inactive = min(1.0 + (normalizedDistance - 2.0) * 0.75, 2.6)
+            return 1.0
         }
-        return lerp(inactive, 0.0, activationProgress)
-    }
-
-    private var yOffset: Double {
-        if isActive || reduceMotion { return 0.0 }
-        let direction = distanceFromActive > 0 ? 1.0 : -1.0
-        let inactive = direction * min(normalizedDistance * 2.0, 8.0)
-        return lerp(inactive, 0.0, activationProgress)
+        return min(1.0 + (normalizedDistance - 2.0) * 0.75, 2.6)
     }
 
     private var isInstrumentalBreak: Bool {
@@ -276,32 +444,57 @@ private struct SyncedLyricRow: View {
     }
 
     var body: some View {
+        let opacity = lineOpacity
+        let blurRadius = (lineBlur > 0.01 && opacity > 0.01) ? lineBlur : 0.0
+
         Group {
             if isInstrumentalBreak {
                 instrumentalDots
             } else if !line.words.isEmpty {
-                syllabicLine
+                if isActive {
+                    ActiveSyllabicLineView(
+                        words: line.words,
+                        fontSize: baseFontSize,
+                        fontWeight: fontWeight,
+                        alignment: line.alignment,
+                        anchorTime: anchorTime,
+                        anchorDate: anchorDate,
+                        isPlaying: isPlaying,
+                        reduceMotion: reduceMotion
+                    )
+                } else {
+                    StaticSyllabicLineView(
+                        words: line.words,
+                        fontSize: baseFontSize,
+                        fontWeight: fontWeight,
+                        alignment: line.alignment
+                    )
+                }
             } else {
                 Text(line.text)
-                    .font(.system(size: 36 * widthMultiplier, weight: .bold))
+                    .font(.system(size: baseFontSize, weight: fontWeight))
                     .tracking(-0.5)
-                    .lineSpacing(5)
-                    .multilineTextAlignment(.leading)
+                    .lineSpacing(line.isBackground ? 3 : 5)
+                    .multilineTextAlignment(textAlignment)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: rowAlignment)
             }
         }
+        .frame(maxWidth: .infinity, alignment: rowAlignment)
         .foregroundStyle(ink)
-        .opacity(lineOpacity)
-        .scaleEffect(lineScale, anchor: .leading)
-        .blur(radius: lineBlur)
-        .offset(y: yOffset)
-        .animation(reduceMotion ? nil : KanagawaSprings.state, value: isActive)
-        .animation(reduceMotion ? nil : KanagawaSprings.state, value: isUserScrolling)
+        .opacity(opacity)
+        .scaleEffect(lineScale, anchor: scaleAnchor)
+        .blur(radius: blurRadius)
+        .animation(reduceMotion ? nil : Self.lyricRowAnimation, value: isActive)
+        .animation(reduceMotion ? nil : Self.lyricRowAnimation, value: distanceFromActive)
+        .animation(reduceMotion ? nil : Self.lyricRowAnimation, value: isUserScrolling)
     }
 
     private var instrumentalDots: some View {
         HStack(spacing: isActive ? 14 : 10) {
+            if line.alignment == .trailing {
+                Spacer()
+            }
             ForEach(0..<3, id: \.self) { idx in
                 Circle()
                     .fill(ink)
@@ -314,34 +507,130 @@ private struct SyncedLyricRow: View {
                         value: isActive
                     )
             }
-            Spacer()
+            if line.alignment != .trailing {
+                Spacer()
+            }
         }
         .padding(.vertical, 10)
     }
+}
 
-    private var syllabicLine: some View {
-        let wordGroups = groupWordsForWrapping(line.words)
+private func groupWordsForWrapping(_ words: [LyricWord]) -> [[LyricWord]] {
+    var groups: [[LyricWord]] = []
+    var current: [LyricWord] = []
 
-        return LyricsWrapLayout(horizontalSpacing: 0, lineSpacing: 6) {
+    for word in words {
+        current.append(word)
+        if word.text.hasSuffix(" ") || endsWithCJKOrKanaOrHangul(word.text) {
+            groups.append(current)
+            current = []
+        }
+    }
+    if !current.isEmpty {
+        groups.append(current)
+    }
+    return groups
+}
+
+private func endsWithCJKOrKanaOrHangul(_ text: String) -> Bool {
+    guard let scalar = text.unicodeScalars.last else { return false }
+    switch scalar.value {
+    case 0x3040...0x30FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xAC00...0xD7AF, 0xFF00...0xFFEF:
+        return true
+    default:
+        return false
+    }
+}
+
+private struct StaticSyllabicLineView: View {
+    let wordGroups: [[LyricWord]]
+    let fontSize: Double
+    let fontWeight: Font.Weight
+    let alignment: LyricAlignment
+
+    init(
+        words: [LyricWord],
+        fontSize: Double,
+        fontWeight: Font.Weight,
+        alignment: LyricAlignment
+    ) {
+        self.wordGroups = groupWordsForWrapping(words)
+        self.fontSize = fontSize
+        self.fontWeight = fontWeight
+        self.alignment = alignment
+    }
+
+    var body: some View {
+        LyricsWrapLayout(horizontalSpacing: 0, lineSpacing: 6, alignment: alignment) {
             ForEach(Array(wordGroups.enumerated()), id: \.offset) { _, group in
                 HStack(spacing: 0) {
                     ForEach(group) { word in
-                        syllabicWordView(word)
+                        Text(word.text)
+                            .font(.system(size: fontSize, weight: fontWeight))
+                            .tracking(-0.5)
+                            .fixedSize()
                     }
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: alignment == .trailing ? .trailing : .leading)
+    }
+}
+
+private struct ActiveSyllabicLineView: View {
+    let wordGroups: [[LyricWord]]
+    let fontSize: Double
+    let fontWeight: Font.Weight
+    let alignment: LyricAlignment
+    let anchorTime: TimeInterval
+    let anchorDate: Date
+    let isPlaying: Bool
+    let reduceMotion: Bool
+
+    init(
+        words: [LyricWord],
+        fontSize: Double,
+        fontWeight: Font.Weight,
+        alignment: LyricAlignment,
+        anchorTime: TimeInterval,
+        anchorDate: Date,
+        isPlaying: Bool,
+        reduceMotion: Bool
+    ) {
+        self.wordGroups = groupWordsForWrapping(words)
+        self.fontSize = fontSize
+        self.fontWeight = fontWeight
+        self.alignment = alignment
+        self.anchorTime = anchorTime
+        self.anchorDate = anchorDate
+        self.isPlaying = isPlaying
+        self.reduceMotion = reduceMotion
     }
 
-    @ViewBuilder
-    private func syllabicWordView(_ word: LyricWord) -> some View {
+    var body: some View {
+        let shouldAnimate = isPlaying && !reduceMotion
+
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !shouldAnimate)) { context in
+            let displayTime = anchorTime + (shouldAnimate ? max(0, min(context.date.timeIntervalSince(anchorDate), 0.6)) : 0)
+
+            LyricsWrapLayout(horizontalSpacing: 0, lineSpacing: 6, alignment: alignment) {
+                ForEach(Array(wordGroups.enumerated()), id: \.offset) { _, group in
+                    HStack(spacing: 0) {
+                        ForEach(group) { word in
+                            syllabicWordView(word, displayTime: displayTime)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: alignment == .trailing ? .trailing : .leading)
+        }
+    }
+
+    private func syllabicWordView(_ word: LyricWord, displayTime: TimeInterval) -> some View {
         let segmentDuration = max(0.01, word.endTime - word.startTime)
         let isLongSegment = segmentDuration >= 5.0
-        let isSegmentActive = isActive && displayTime >= word.startTime && displayTime < word.endTime
-        let progress: Double = if !isActive {
-            0.0
-        } else if displayTime >= word.endTime {
+        let isSegmentActive = isActiveSegment(word, at: displayTime)
+        let progress: Double = if displayTime >= word.endTime {
             1.0
         } else if isSegmentActive {
             min(max((displayTime - word.startTime) / segmentDuration, 0.0), 1.0)
@@ -349,76 +638,47 @@ private struct SyncedLyricRow: View {
             0.0
         }
 
-        if isActive {
-            Text(word.text)
-                .font(.system(size: 36 * widthMultiplier, weight: .bold))
-                .tracking(-0.5)
-                .fixedSize()
-                .visualEffect { content, proxy in
-                    let edgeWidth = 20.0 / max(Double(proxy.size.width), 1.0)
-                    let gradientWidth = edgeWidth * 2.0
-                    let sweep = progress * (1.0 + 2.0 * gradientWidth) - gradientWidth
+        return Text(word.text)
+            .font(.system(size: fontSize, weight: fontWeight))
+            .tracking(-0.5)
+            .fixedSize()
+            .visualEffect { content, proxy in
+                let edgeWidth = 20.0 / max(Double(proxy.size.width), 1.0)
+                let gradientWidth = edgeWidth * 2.0
+                let sweep = progress * (1.0 + 2.0 * gradientWidth) - gradientWidth
 
-                    let waveAmp: CGFloat = (isLongSegment && isSegmentActive && !reduceMotion)
-                        ? CGFloat(4.0 * (0.5 - abs(progress - 0.5)))
-                        : 0.0
+                let waveAmp: CGFloat = (isLongSegment && isSegmentActive && !reduceMotion)
+                    ? CGFloat(4.0 * (0.5 - abs(progress - 0.5)))
+                    : 0.0
 
-                    return content
-                        .colorEffect(
-                            KanagawaShaders.karaokeSweep(
-                                size: proxy.size,
-                                sweep: sweep,
-                                edgeWidthPixels: 20
-                            )
+                return content
+                    .colorEffect(
+                        KanagawaShaders.karaokeSweep(
+                            size: proxy.size,
+                            sweep: sweep,
+                            edgeWidthPixels: 20
                         )
-                        .distortionEffect(
-                            KanagawaShaders.karaokeWave(
-                                size: proxy.size,
-                                sweepProgress: progress,
-                                waveAmplitude: waveAmp
-                            ),
-                            maxSampleOffset: CGSize(width: 0, height: 8)
-                        )
-                }
-        } else {
-            Text(word.text)
-                .font(.system(size: 36 * widthMultiplier, weight: .bold))
-                .tracking(-0.5)
-                .fixedSize()
-        }
-    }
-
-    private func groupWordsForWrapping(_ words: [LyricWord]) -> [[LyricWord]] {
-        var groups: [[LyricWord]] = []
-        var current: [LyricWord] = []
-
-        for word in words {
-            current.append(word)
-            if word.text.hasSuffix(" ") || endsWithCJKOrKanaOrHangul(word.text) {
-                groups.append(current)
-                current = []
+                    )
+                    .distortionEffect(
+                        KanagawaShaders.karaokeWave(
+                            size: proxy.size,
+                            sweepProgress: progress,
+                            waveAmplitude: waveAmp
+                        ),
+                        maxSampleOffset: CGSize(width: 0, height: 8)
+                    )
             }
-        }
-        if !current.isEmpty {
-            groups.append(current)
-        }
-        return groups
     }
 
-    private func endsWithCJKOrKanaOrHangul(_ text: String) -> Bool {
-        guard let scalar = text.unicodeScalars.last else { return false }
-        switch scalar.value {
-        case 0x3040...0x30FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xAC00...0xD7AF, 0xFF00...0xFFEF:
-            return true
-        default:
-            return false
-        }
+    private func isActiveSegment(_ word: LyricWord, at time: TimeInterval) -> Bool {
+        time >= word.startTime && time < word.endTime
     }
 }
 
 private struct LyricsWrapLayout: Layout {
     let horizontalSpacing: CGFloat
     let lineSpacing: CGFloat
+    let alignment: LyricAlignment
 
     func sizeThatFits(
         proposal: ProposedViewSize,
@@ -457,23 +717,43 @@ private struct LyricsWrapLayout: Layout {
         subviews: Subviews,
         cache: inout ()
     ) {
-        var x = bounds.minX
-        var y = bounds.minY
-        var lineHeight: CGFloat = 0
+        struct Row {
+            var items: [(LayoutSubview, CGSize)] = []
+            var width: CGFloat = 0
+            var height: CGFloat = 0
+        }
+
+        var rows: [Row] = []
+        var current = Row()
 
         for subview in subviews {
             let size = subview.sizeThatFits(.unspecified)
-            if x > bounds.minX, x + size.width > bounds.maxX {
-                x = bounds.minX
-                y += lineHeight + lineSpacing
-                lineHeight = 0
+            if !current.items.isEmpty, current.width + horizontalSpacing + size.width > bounds.width {
+                rows.append(current)
+                current = Row()
             }
-            subview.place(
-                at: CGPoint(x: x, y: y),
-                proposal: ProposedViewSize(width: min(size.width, bounds.width), height: size.height)
-            )
-            x += size.width + horizontalSpacing
-            lineHeight = max(lineHeight, size.height)
+            if !current.items.isEmpty {
+                current.width += horizontalSpacing
+            }
+            current.items.append((subview, size))
+            current.width += size.width
+            current.height = max(current.height, size.height)
+        }
+        if !current.items.isEmpty {
+            rows.append(current)
+        }
+
+        var y = bounds.minY
+        for row in rows {
+            var x = (alignment == .trailing) ? max(bounds.minX, bounds.maxX - row.width) : bounds.minX
+            for (subview, size) in row.items {
+                subview.place(
+                    at: CGPoint(x: x, y: y),
+                    proposal: ProposedViewSize(width: min(size.width, bounds.width), height: size.height)
+                )
+                x += size.width + horizontalSpacing
+            }
+            y += row.height + lineSpacing
         }
     }
 }

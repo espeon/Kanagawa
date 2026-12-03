@@ -56,10 +56,13 @@ struct LibraryView: View {
     @Query(sort: \RecentlyViewedEntity.viewedAt, order: .reverse)
     private var recentlyViewed: [RecentlyViewedEntity]
 
+    var navigationPath: Binding<NavigationPath>? = nil
+
+    @State private var fallbackPath = NavigationPath()
     @State private var isSettingsPresented = false
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: navigationPath ?? $fallbackPath) {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 28) {
                     if let syncError = libraryStore.syncError {

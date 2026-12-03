@@ -59,15 +59,34 @@ jobs:
             CODE_SIGNING_ALLOWED=YES \
             build
 
-      - name: Package zip, dmg, and checksums
+      - name: Build Release iOS app
+        run: |
+          xcodebuild \
+            -project Kanagawa.xcodeproj \
+            -scheme Kanagawa \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData-iOS \
+            MARKETING_VERSION="$RELEASE_VERSION" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package macOS dmg/zip, iOS ipa, and checksums
         run: |
           APP_PATH="build/DerivedData/Build/Products/Release/Kanagawa.app"
+          IOS_APP_PATH="build/DerivedData-iOS/Build/Products/Release-iphoneos/Kanagawa.app"
           if [ ! -d "$APP_PATH" ]; then
-            echo "Missing built app at $APP_PATH" >&2
+            echo "Missing built macOS app at $APP_PATH" >&2
+            exit 1
+          fi
+          if [ ! -d "$IOS_APP_PATH" ]; then
+            echo "Missing built iOS app at $IOS_APP_PATH" >&2
             exit 1
           fi
 
-          mkdir -p dist build/dmg-root
+          mkdir -p dist build/dmg-root build/ipa-root/Payload
           ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "dist/Kanagawa-${RELEASE_VERSION}-macOS.zip"
 
           cp -R "$APP_PATH" build/dmg-root/Kanagawa.app
@@ -79,9 +98,15 @@ jobs:
             -format UDZO \
             "dist/Kanagawa-${RELEASE_VERSION}-macOS.dmg"
 
+          cp -R "$IOS_APP_PATH" build/ipa-root/Payload/Kanagawa.app
+          (
+            cd build/ipa-root
+            zip -qry "../../dist/Kanagawa-${RELEASE_VERSION}-iOS.ipa" Payload
+          )
+
           (
             cd dist
-            shasum -a 256 "Kanagawa-${RELEASE_VERSION}-macOS.dmg" "Kanagawa-${RELEASE_VERSION}-macOS.zip" > SHA256SUMS.txt
+            shasum -a 256 "Kanagawa-${RELEASE_VERSION}-macOS.dmg" "Kanagawa-${RELEASE_VERSION}-macOS.zip" "Kanagawa-${RELEASE_VERSION}-iOS.ipa" > SHA256SUMS.txt
           )
 
       - name: Publish GitHub Release

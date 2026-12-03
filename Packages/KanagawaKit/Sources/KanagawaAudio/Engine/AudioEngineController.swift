@@ -12,6 +12,7 @@ public enum DeckID: Hashable, Sendable {
 }
 
 final class AudioEngineController {
+    private let audioQueue = DispatchQueue(label: "com.kanagawa.audioEngineQueue", qos: .userInitiated)
     private let engine = AVAudioEngine()
     private let deckA = AVAudioPlayerNode()
     private let deckB = AVAudioPlayerNode()
@@ -60,19 +61,30 @@ final class AudioEngineController {
     }
 
     func startIfNeeded() throws {
-        if !engine.isRunning {
-            engine.prepare()
-            try engine.start()
+        var thrownError: Error?
+        audioQueue.sync {
+            if !engine.isRunning {
+                engine.prepare()
+                do {
+                    try engine.start()
+                } catch {
+                    thrownError = error
+                    return
+                }
+            }
+            let activeNode = playerNode(for: activeDeck)
+            if !activeNode.isPlaying {
+                activeNode.play()
+            }
         }
-        let activeNode = playerNode(for: activeDeck)
-        if !activeNode.isPlaying {
-            activeNode.play()
-        }
+        if let thrownError { throw thrownError }
     }
 
     func pause() {
-        deckA.pause()
-        deckB.pause()
+        audioQueue.async {
+            self.deckA.pause()
+            self.deckB.pause()
+        }
     }
 
     func resume() throws {
@@ -80,37 +92,46 @@ final class AudioEngineController {
     }
 
     func stop(deck: DeckID? = nil) {
-        if let deck {
-            playerNode(for: deck).stop()
-        } else {
-            deckA.stop()
-            deckB.stop()
-            engine.stop()
+        audioQueue.async {
+            if let deck {
+                self.playerNode(for: deck).stop()
+            } else {
+                self.deckA.stop()
+                self.deckB.stop()
+                self.engine.stop()
+            }
         }
     }
 
     func applyLoudnessNormalization(loudnessDb: Double?, enabled: Bool, on deck: DeckID) {
-        let node = playerNode(for: deck)
-        guard enabled, let loudnessDb else {
-            node.volume = 1.0
-            return
+        audioQueue.async {
+            let node = self.playerNode(for: deck)
+            guard enabled, let loudnessDb else {
+                node.volume = 1.0
+                return
+            }
+            let clampedDb = min(max(-loudnessDb, -12.0), 6.0)
+            node.volume = Float(pow(10.0, clampedDb / 20.0))
         }
-        // Negative loudnessDb means the track is louder than target LUFS; positive is quieter.
-        let clampedDb = min(max(-loudnessDb, -12.0), 6.0)
-        node.volume = Float(pow(10.0, clampedDb / 20.0))
     }
 
     func setOutputVolume(_ volume: Float) {
-        engine.mainMixerNode.outputVolume = min(max(volume, 0), 1)
+        audioQueue.async {
+            self.engine.mainMixerNode.outputVolume = min(max(volume, 0), 1)
+        }
     }
 
     func setEQEnabled(_ enabled: Bool) {
-        eqNode.bypass = !enabled
+        audioQueue.async {
+            self.eqNode.bypass = !enabled
+        }
     }
 
     func setEQBand(index: Int, gainDb: Float) {
-        guard eqNode.bands.indices.contains(index) else { return }
-        eqNode.bands[index].gain = min(max(gainDb, -12.0), 12.0)
+        audioQueue.async {
+            guard self.eqNode.bands.indices.contains(index) else { return }
+            self.eqNode.bands[index].gain = min(max(gainDb, -12.0), 12.0)
+        }
     }
 
     func scheduleBuffer(
@@ -119,25 +140,32 @@ final class AudioEngineController {
         at time: AVAudioTime? = nil,
         completion: (@Sendable () -> Void)? = nil
     ) {
-        let node = playerNode(for: deck)
-        node.scheduleBuffer(
-            buffer,
-            at: time,
-            options: [],
-            completionCallbackType: .dataPlayedBack
-        ) { _ in
-            completion?()
+        audioQueue.async {
+            let node = self.playerNode(for: deck)
+            node.scheduleBuffer(
+                buffer,
+                at: time,
+                options: [],
+                completionCallbackType: .dataPlayedBack
+            ) { _ in
+                completion?()
+            }
         }
     }
 
     func currentDeckPlayedSeconds(on deck: DeckID) -> Double? {
-        let node = playerNode(for: deck)
-        guard let nodeTime = node.lastRenderTime,
-              nodeTime.isSampleTimeValid,
-              let playerTime = node.playerTime(forNodeTime: nodeTime) else {
-            return nil
+        var result: Double?
+        audioQueue.sync {
+            let node = self.playerNode(for: deck)
+            guard let nodeTime = node.lastRenderTime,
+                  nodeTime.isSampleTimeValid,
+                  let playerTime = node.playerTime(forNodeTime: nodeTime) else {
+                result = nil
+                return
+            }
+            result = Double(playerTime.sampleTime) / playerTime.sampleRate
         }
-        return Double(playerTime.sampleTime) / playerTime.sampleRate
+        return result
     }
 
     private func configureNodes() {

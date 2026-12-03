@@ -1,9 +1,23 @@
 import Foundation
 
 public enum LyricsSource: String, Codable, Sendable {
+    case appleMusic = "Apple Music"
+    case appleMusicLyricsPlus = "Apple Music via LyricsPlus"
+    case lyricsPlus = "LyricsPlus"
     case petitLyrics = "PetitLyrics"
     case innerTube = "YouTube Music"
     case lrclib = "LRCLIB"
+
+    public var attributionText: String {
+        switch self {
+        case .appleMusic:
+            "Lyrics from Apple Music via lrc.red"
+        case .appleMusicLyricsPlus:
+            "Lyrics from Apple Music via LyricsPlus"
+        case .lyricsPlus, .petitLyrics, .innerTube, .lrclib:
+            "Lyrics via \(rawValue)"
+        }
+    }
 }
 
 public struct LyricsResult: Equatable, Sendable {
@@ -21,6 +35,8 @@ public struct LyricsResult: Equatable, Sendable {
 }
 
 public actor LyricsService {
+    private let lrcRed: LRCRedClient
+    private let lyricsPlus: LyricsPlusClient
     private let petitLyrics: PetitLyricsClient
     private let lrclib: LRCLIBClient
     private let backend: any MusicBackend
@@ -28,10 +44,14 @@ public actor LyricsService {
 
     public init(
         backend: any MusicBackend,
+        lrcRed: LRCRedClient = LRCRedClient(),
+        lyricsPlus: LyricsPlusClient = LyricsPlusClient(),
         petitLyrics: PetitLyricsClient = PetitLyricsClient(),
         lrclib: LRCLIBClient = LRCLIBClient()
     ) {
         self.backend = backend
+        self.lrcRed = lrcRed
+        self.lyricsPlus = lyricsPlus
         self.petitLyrics = petitLyrics
         self.lrclib = lrclib
     }
@@ -41,7 +61,33 @@ public actor LyricsService {
             return cached
         }
 
-        // 1. PetitLyrics (word-synced or line-synced)
+        // 1. lrc.red (Apple Music TTML, word/line-synced with multipart & background vocals)
+        let apple = try? await lrcRed.fetchLyrics(for: track)
+        if let apple, apple.isSynced {
+            let result = LyricsResult(
+                source: .appleMusic,
+                lines: apple.lines,
+                isSynced: true,
+                plainText: apple.plainText
+            )
+            cache[track.id] = result
+            return result
+        }
+
+        // 2. LyricsPlus fallback (Apple Music word-synced / multipart)
+        let plus = try? await lyricsPlus.fetchLyrics(for: track)
+        if let plus, plus.isSynced {
+            let result = LyricsResult(
+                source: lyricsPlusSource(for: plus.provider),
+                lines: plus.lines,
+                isSynced: true,
+                plainText: plus.plainText
+            )
+            cache[track.id] = result
+            return result
+        }
+
+        // 3. PetitLyrics (word-synced or line-synced)
         let petit = try? await petitLyrics.fetchLyrics(for: track)
         if let petit, petit.isSynced {
             let result = LyricsResult(
@@ -54,7 +100,7 @@ public actor LyricsService {
             return result
         }
 
-        // 2. LRCLIB synced fallback before plain text
+        // 4. LRCLIB synced fallback before plain text
         let lrc = try? await lrclib.fetchLyrics(for: track)
         if let lrc, lrc.isSynced {
             let result = LyricsResult(
@@ -67,7 +113,7 @@ public actor LyricsService {
             return result
         }
 
-        // 3. InnerTube (Musixmatch-backed plain lyrics)
+        // 5. InnerTube (Musixmatch-backed plain lyrics)
         if let ytmText = try? await backend.fetchInnerTubeLyrics(videoID: track.id)?
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !ytmText.isEmpty {
@@ -84,7 +130,29 @@ public actor LyricsService {
             return result
         }
 
-        // 4. Plain text fallback from earlier lookups
+        // 6. Plain text fallback from earlier lookups
+        if let apple {
+            let result = LyricsResult(
+                source: .appleMusic,
+                lines: apple.lines,
+                isSynced: false,
+                plainText: apple.plainText
+            )
+            cache[track.id] = result
+            return result
+        }
+
+        if let plus {
+            let result = LyricsResult(
+                source: lyricsPlusSource(for: plus.provider),
+                lines: plus.lines,
+                isSynced: false,
+                plainText: plus.plainText
+            )
+            cache[track.id] = result
+            return result
+        }
+
         if let petit {
             let result = LyricsResult(
                 source: .petitLyrics,
@@ -108,5 +176,12 @@ public actor LyricsService {
         }
 
         return nil
+    }
+
+    private func lyricsPlusSource(for provider: String?) -> LyricsSource {
+        guard let provider else { return .appleMusicLyricsPlus }
+        let isAppleBacked = provider.localizedCaseInsensitiveContains("apple")
+            || provider.localizedCaseInsensitiveContains("lrc.red")
+        return isAppleBacked ? .appleMusicLyricsPlus : .lyricsPlus
     }
 }

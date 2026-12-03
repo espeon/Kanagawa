@@ -85,6 +85,27 @@ struct MiniPlayerView: View {
         }
         .padding(.horizontal, isInline ? 8 : 12)
         .padding(.vertical, 6)
+        .overlay(alignment: .bottom) {
+            if !isInline {
+                let duration = max(playbackStore.playbackState.duration, 0)
+                let position = max(playbackStore.playbackState.position, 0)
+                let progress = duration > 0 ? min(max(position / duration, 0), 1) : 0
+
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.primary.opacity(0.12))
+
+                        Capsule()
+                            .fill(Color.accentColor.opacity(0.85))
+                            .frame(width: proxy.size.width * progress)
+                    }
+                }
+                .frame(height: 2)
+                .padding(.horizontal, 14)
+                .allowsHitTesting(false)
+            }
+        }
         .offset(x: swipeOffset * 0.25)
         .contentShape(Rectangle())
         .onTapGesture {
