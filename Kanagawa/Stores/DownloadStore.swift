@@ -242,8 +242,26 @@ final class DownloadStore {
 
     private func reloadFromStore() {
         let items = (try? modelContext.fetch(FetchDescriptor<DownloadedTrackEntity>())) ?? []
-        downloadedTrackIDs = Set(items.map(\.trackID))
-        totalDownloadedBytes = items.reduce(Int64(0)) { $0 + $1.byteSize }
+        let fm = FileManager.default
+        var validItems: [DownloadedTrackEntity] = []
+        var didDeleteStale = false
+
+        for item in items {
+            let fileURL = downloadsDirectory.appendingPathComponent(item.fileName)
+            if fm.fileExists(atPath: fileURL.path) {
+                validItems.append(item)
+            } else {
+                modelContext.delete(item)
+                didDeleteStale = true
+            }
+        }
+
+        if didDeleteStale {
+            try? modelContext.save()
+        }
+
+        downloadedTrackIDs = Set(validItems.map(\.trackID))
+        totalDownloadedBytes = validItems.reduce(Int64(0)) { $0 + $1.byteSize }
     }
 
     private static func sanitizeFileComponent(_ value: String) -> String {

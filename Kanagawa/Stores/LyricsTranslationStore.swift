@@ -207,9 +207,8 @@ final class LyricsTranslationStore {
             return
         }
 
-        let sampleText = sourcePairs.prefix(12).map(\.text).joined(separator: "\n")
-        let detectedSource = Self.detectSourceLanguage(from: sampleText)
-        if let detectedSource, Self.languagesMatch(detectedSource, targetIdentifier: config.targetLanguageCode) {
+        let fullText = sourcePairs.map(\.text).joined(separator: "\n")
+        if Self.isAlreadyInTargetLanguage(fullText, targetIdentifier: config.targetLanguageCode) {
             if lyrics.isSynced {
                 syncedTranslationsByKey[key] = [:]
             } else {
@@ -218,6 +217,10 @@ final class LyricsTranslationStore {
             isTranslating = false
             return
         }
+        let detectedSource = Self.detectSourceLanguage(
+            from: fullText,
+            excludingTarget: config.targetLanguageCode
+        )
 
         lastErrorMessage = nil
         isTranslating = true
@@ -385,15 +388,37 @@ final class LyricsTranslationStore {
         }
     }
 
-    private static func detectSourceLanguage(from sample: String) -> Locale.Language? {
+    private static func isAlreadyInTargetLanguage(_ text: String, targetIdentifier: String) -> Bool {
         let recognizer = NLLanguageRecognizer()
-        recognizer.processString(sample)
+        recognizer.processString(text)
         guard let dominant = recognizer.dominantLanguage, dominant != .undetermined else {
-            return nil
+            return false
+        }
+        let dominantLanguage = Locale.Language(identifier: dominant.rawValue)
+        guard languagesMatch(dominantLanguage, targetIdentifier: targetIdentifier) else {
+            return false
         }
         let confidence = recognizer.languageHypotheses(withMaximum: 1)[dominant] ?? 0
-        guard confidence >= 0.45 else { return nil }
-        return Locale.Language(identifier: dominant.rawValue)
+        return confidence >= 0.90
+    }
+
+    private static func detectSourceLanguage(
+        from text: String,
+        excludingTarget targetIdentifier: String
+    ) -> Locale.Language? {
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(text)
+        let hypotheses = recognizer
+            .languageHypotheses(withMaximum: 3)
+            .sorted { $0.value > $1.value }
+        for (nlLang, confidence) in hypotheses {
+            guard nlLang != .undetermined, confidence >= 0.35 else { continue }
+            let language = Locale.Language(identifier: nlLang.rawValue)
+            if !languagesMatch(language, targetIdentifier: targetIdentifier) {
+                return language
+            }
+        }
+        return nil
     }
 
     private static func languagesMatch(_ source: Locale.Language, targetIdentifier: String) -> Bool {

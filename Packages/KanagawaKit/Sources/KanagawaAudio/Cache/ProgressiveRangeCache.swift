@@ -108,10 +108,12 @@ public actor CachedStreamReader: ByteRangeReader {
         self.chunkSize = max(chunkSize, 64 * 1024)
         self.session = session
 
-        if let metaData = try? Data(contentsOf: metaFileURL),
+        if FileManager.default.fileExists(atPath: dataFileURL.path),
+           let metaData = try? Data(contentsOf: metaFileURL),
            let decoded = try? JSONDecoder().decode(Metadata.self, from: metaData) {
             self.metadata = decoded
         } else {
+            try? FileManager.default.removeItem(at: metaFileURL)
             self.metadata = Metadata(contentLength: nil, rangeMap: SparseRangeMap(), lastAccessedAt: Date())
         }
     }
@@ -137,6 +139,7 @@ public actor CachedStreamReader: ByteRangeReader {
     public func downloadRemaining(
         progress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> (dataFileURL: URL, byteCount: Int64) {
+        reconcileBackingFile()
         if let total = metadata.contentLength, metadata.rangeMap.isComplete(contentLength: total) {
             progress?(1.0)
             return (dataFileURL, total)
@@ -172,6 +175,7 @@ public actor CachedStreamReader: ByteRangeReader {
     }
 
     public func read(offset: Int64, length: Int) async throws -> Data {
+        reconcileBackingFile()
         guard offset >= 0, length > 0 else { return Data() }
         if let total = metadata.contentLength, offset >= total {
             return Data()
@@ -294,10 +298,14 @@ public actor CachedStreamReader: ByteRangeReader {
 
     private func writeToDisk(_ data: Data, at offset: Int64) throws {
         let fm = FileManager.default
-        if !fm.fileExists(atPath: dataFileURL.path) {
-            fm.createFile(atPath: dataFileURL.path, contents: nil)
-        }
         do {
+            let parentDir = dataFileURL.deletingLastPathComponent()
+            if !fm.fileExists(atPath: parentDir.path) {
+                try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+            }
+            if !fm.fileExists(atPath: dataFileURL.path) {
+                fm.createFile(atPath: dataFileURL.path, contents: nil)
+            }
             let handle = try FileHandle(forUpdating: dataFileURL)
             defer { try? handle.close() }
             try handle.seek(toOffset: UInt64(offset))
@@ -318,7 +326,16 @@ public actor CachedStreamReader: ByteRangeReader {
         }
     }
 
+    private func reconcileBackingFile() {
+        guard !metadata.rangeMap.ranges.isEmpty || metadata.contentLength != nil else { return }
+        guard !FileManager.default.fileExists(atPath: dataFileURL.path) else { return }
+        try? FileManager.default.removeItem(at: metaFileURL)
+        metadata = Metadata(contentLength: nil, rangeMap: SparseRangeMap(), lastAccessedAt: Date())
+    }
+
     private func persistMetadata() {
+        let parentDir = metaFileURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
         if let encoded = try? JSONEncoder().encode(metadata) {
             try? encoded.write(to: metaFileURL, options: .atomic)
         }
@@ -345,6 +362,7 @@ public actor ProgressiveRangeCache {
         self.chunkSize = chunkSize
         self.session = session
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        _ = Self.pruneOrphanedMetadata(in: base)
     }
 
     public func reader(for stream: ResolvedStream) async -> CachedStreamReader {
@@ -369,6 +387,9 @@ public actor ProgressiveRangeCache {
     }
 
     public func evictIfNeeded() async {
+        for prunedKey in Self.pruneOrphanedMetadata(in: cacheDirectory) {
+            readers.removeValue(forKey: prunedKey)
+        }
         let fm = FileManager.default
         guard let files = try? fm.contentsOfDirectory(
             at: cacheDirectory,
@@ -460,6 +481,32 @@ public actor ProgressiveRangeCache {
         for url in files {
             try? fm.removeItem(at: url)
         }
+    }
+
+    @discardableResult
+    private static func pruneOrphanedMetadata(in directory: URL) -> [String] {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil,
+            options: .skipsHiddenFiles
+        ) else {
+            return []
+        }
+
+        let suffix = ".meta.json"
+        var prunedKeys: [String] = []
+        for file in files {
+            let name = file.lastPathComponent
+            guard name.hasSuffix(suffix) else { continue }
+            let key = String(name.dropLast(suffix.count))
+            let dataURL = directory.appendingPathComponent("\(key).bin")
+            if !fm.fileExists(atPath: dataURL.path) {
+                try? fm.removeItem(at: file)
+                prunedKeys.append(key)
+            }
+        }
+        return prunedKeys
     }
 
     private static func cacheKey(trackID: String, itag: Int) -> String {

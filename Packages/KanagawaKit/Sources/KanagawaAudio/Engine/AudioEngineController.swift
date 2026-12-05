@@ -11,7 +11,9 @@ public enum DeckID: Hashable, Sendable {
     }
 }
 
-final class AudioEngineController {
+final class AudioEngineController: @unchecked Sendable {
+    static let minimumMaxFramesPerSlice: AUAudioFrameCount = 4096
+
     private let audioQueue = DispatchQueue(label: "com.kanagawa.audioEngineQueue", qos: .userInitiated)
     private let engine = AVAudioEngine()
     private let deckA = AVAudioPlayerNode()
@@ -22,6 +24,8 @@ final class AudioEngineController {
 
     let format: AVAudioFormat
     private(set) var activeDeck: DeckID = .a
+    private var shouldBePlaying = false
+    private var configChangeObserver: (any NSObjectProtocol)?
 
     private static let eqFrequencies: [Float] = [
         32, 64, 125, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000
@@ -46,6 +50,13 @@ final class AudioEngineController {
 
         configureNodes()
         connectGraph()
+        observeConfigurationChanges()
+    }
+
+    deinit {
+        if let configChangeObserver {
+            NotificationCenter.default.removeObserver(configChangeObserver)
+        }
     }
 
     var standbyDeck: DeckID {
@@ -63,7 +74,9 @@ final class AudioEngineController {
     func startIfNeeded() throws {
         var thrownError: Error?
         audioQueue.sync {
+            shouldBePlaying = true
             if !engine.isRunning {
+                configureMaximumFramesPerSlice()
                 engine.prepare()
                 do {
                     try engine.start()
@@ -82,6 +95,7 @@ final class AudioEngineController {
 
     func pause() {
         audioQueue.async {
+            self.shouldBePlaying = false
             self.deckA.pause()
             self.deckB.pause()
             if self.engine.isRunning {
@@ -99,6 +113,7 @@ final class AudioEngineController {
             if let deck {
                 self.playerNode(for: deck).stop()
             } else {
+                self.shouldBePlaying = false
                 self.deckA.stop()
                 self.deckB.stop()
                 self.engine.stop()
@@ -188,6 +203,70 @@ final class AudioEngineController {
         AudioUnitSetParameter(limiterNode.audioUnit, kDynamicsProcessorParam_ReleaseTime, kAudioUnitScope_Global, 0, 0.05, 0)
     }
 
+    func prepareForTesting() {
+        audioQueue.sync {
+            configureMaximumFramesPerSlice()
+            engine.prepare()
+        }
+    }
+
+    var graphMaximumFramesPerSlice: [AUAudioFrameCount] {
+        audioQueue.sync {
+            [
+                engine.mainMixerNode.auAudioUnit.maximumFramesToRender,
+                limiterNode.auAudioUnit.maximumFramesToRender,
+                eqNode.auAudioUnit.maximumFramesToRender,
+                deckMixer.auAudioUnit.maximumFramesToRender
+            ]
+        }
+    }
+
+    private func configureMaximumFramesPerSlice() {
+        let nodes: [AVAudioNode] = [
+            engine.outputNode,
+            engine.mainMixerNode,
+            limiterNode,
+            eqNode,
+            deckMixer,
+            deckA,
+            deckB
+        ]
+        for node in nodes {
+            let au = node.auAudioUnit
+            if au.maximumFramesToRender < Self.minimumMaxFramesPerSlice {
+                au.maximumFramesToRender = Self.minimumMaxFramesPerSlice
+            }
+        }
+    }
+
+    private func observeConfigurationChanges() {
+        configChangeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: nil
+        ) { [weak self] _ in
+            self?.handleConfigurationChange()
+        }
+    }
+
+    private func handleConfigurationChange() {
+        audioQueue.async {
+            if !self.engine.isRunning {
+                self.engine.connect(self.limiterNode, to: self.engine.mainMixerNode, format: self.format)
+                self.engine.connect(self.engine.mainMixerNode, to: self.engine.outputNode, format: nil)
+                self.configureMaximumFramesPerSlice()
+                if self.shouldBePlaying {
+                    self.engine.prepare()
+                    try? self.engine.start()
+                    let activeNode = self.playerNode(for: self.activeDeck)
+                    if !activeNode.isPlaying {
+                        activeNode.play()
+                    }
+                }
+            }
+        }
+    }
+
     private func connectGraph() {
         engine.attach(deckA)
         engine.attach(deckB)
@@ -200,5 +279,7 @@ final class AudioEngineController {
         engine.connect(deckMixer, to: eqNode, format: format)
         engine.connect(eqNode, to: limiterNode, format: format)
         engine.connect(limiterNode, to: engine.mainMixerNode, format: format)
+        engine.connect(engine.mainMixerNode, to: engine.outputNode, format: nil)
+        configureMaximumFramesPerSlice()
     }
 }

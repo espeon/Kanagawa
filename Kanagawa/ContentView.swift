@@ -37,11 +37,18 @@ struct ContentView: View {
                     lyrics: playbackStore.lyricsResult
                 )
             }
-            .translationTask(lyricsTranslationStore.appleSessionConfig) { session in
-                await LyricsTranslationStore.executeAppleTranslation(
-                    session: session,
-                    store: lyricsTranslationStore
-                )
+            .background {
+                if lyricsTranslationStore.config.isEnabled && lyricsTranslationStore.config.provider == .apple {
+                    Color.clear
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
+                        .translationTask(lyricsTranslationStore.appleSessionConfig) { session in
+                            await LyricsTranslationStore.executeAppleTranslation(
+                                session: session,
+                                store: lyricsTranslationStore
+                            )
+                        }
+                }
             }
     }
 }

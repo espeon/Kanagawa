@@ -81,9 +81,13 @@ struct KanagawaApp: App {
                 scrobbleStore: scrobbleStore,
                 lyricsTranslationStore: lyricsTranslationStore
             )
+            #if os(macOS)
+            .frame(minWidth: 820, minHeight: 540)
+            #endif
         }
         #if os(macOS)
         .defaultSize(width: 1120, height: 760)
+        .windowResizability(.contentMinSize)
         .commands {
             CommandMenu("Playback") {
                 Button(playbackStore.isPlaying ? "Pause" : "Play") {

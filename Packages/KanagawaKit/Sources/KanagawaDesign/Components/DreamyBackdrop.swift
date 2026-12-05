@@ -23,7 +23,7 @@ public struct DreamyBackdrop: View {
             Color(white: 0.07)
 
             if !reduceTransparency {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !shouldAnimate)) { context in
+                TimelineView(.animation(minimumInterval: 1.0 / 120.0, paused: !shouldAnimate)) { context in
                     let elapsed = shouldAnimate ? context.date.timeIntervalSince(startDate) : 0.0
 
                     GeometryReader { proxy in
@@ -55,6 +55,8 @@ public struct DreamyBackdrop: View {
 
             if contrast == .increased && !reduceTransparency {
                 Color.black.opacity(0.35)
+            } else {
+                Color.black.opacity(0.15)
             }
         }
         .ignoresSafeArea()

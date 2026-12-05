@@ -266,3 +266,59 @@ private func makeWebMWithVoidAcrossChunkBoundary() -> Data {
         #expect(interruptedIndex == events.count - 1)
     }
 }
+
+@Test func cachedStreamReaderRecoversWhenCacheDirectoryIsDeleted() async throws {
+    let host = "cache-dir-recovery-\(UUID().uuidString).test"
+    let payload = Data((0..<256).map { UInt8($0 & 0xFF) })
+
+    StubRangeURLProtocol.register(host: host) { request in
+        let rangeHeader = request.value(forHTTPHeaderField: "Range") ?? "bytes=0-255"
+        let trimmed = rangeHeader.replacingOccurrences(of: "bytes=", with: "")
+        let parts = trimmed.split(separator: "-")
+        let start = Int(parts[0]) ?? 0
+        let requestedEnd = Int(parts[1]) ?? (payload.count - 1)
+        let clampedEnd = min(requestedEnd, payload.count - 1)
+        let slice = payload.subdata(in: start..<(clampedEnd + 1))
+        return (
+            206,
+            ["Content-Range": "bytes \(start)-\(clampedEnd)/\(payload.count)"],
+            slice
+        )
+    }
+    defer { StubRangeURLProtocol.unregister(host: host) }
+
+    let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let cacheDir = tempRoot.appendingPathComponent("nested/KanagawaAudioCache", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+    let cache = ProgressiveRangeCache(directory: cacheDir, session: makeStubSession())
+    let stream = ResolvedStream(
+        trackID: "wFmC7GPLTEs",
+        url: URL(string: "https://\(host)/audio.webm")!,
+        itag: 774,
+        container: .webmOpus,
+        mimeType: "audio/webm",
+        bitrate: 297_000,
+        clientName: "WEB_REMIX",
+        expiresAt: .distantFuture
+    )
+
+    let reader = await cache.reader(for: stream)
+
+    // Simulate cache directory deletion before initial write.
+    try FileManager.default.removeItem(at: cacheDir)
+    let firstRead = try await reader.read(offset: 0, length: 64)
+    #expect(firstRead == payload.subdata(in: 0..<64))
+
+    let binURL = cacheDir.appendingPathComponent("wFmC7GPLTEs_774.bin")
+    let metaURL = cacheDir.appendingPathComponent("wFmC7GPLTEs_774.meta.json")
+    #expect(FileManager.default.fileExists(atPath: binURL.path))
+    #expect(FileManager.default.fileExists(atPath: metaURL.path))
+
+    // Simulate cache directory deletion while keeping the same CachedStreamReader instance.
+    try FileManager.default.removeItem(at: cacheDir)
+    let secondRead = try await reader.read(offset: 0, length: 64)
+    #expect(secondRead == payload.subdata(in: 0..<64))
+    #expect(FileManager.default.fileExists(atPath: binURL.path))
+    #expect(FileManager.default.fileExists(atPath: metaURL.path))
+}

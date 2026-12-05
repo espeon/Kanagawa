@@ -9,7 +9,6 @@ struct NowPlayingSheet: View {
     @Environment(LyricsTranslationStore.self) private var translationStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     @AppStorage("scrubberStyle") private var scrubberStyleRaw: String = ScrubberStyle.apple.rawValue
     @AppStorage("scrubberEasterEggUnlocked") private var scrubberEasterEggUnlocked = false
@@ -23,9 +22,10 @@ struct NowPlayingSheet: View {
     @State private var dismissDragOffset: CGFloat = 0
     @State private var styleToggleCount = 0
     @State private var isEQPresented = false
-    @State private var isLightBackdrop = false
     @State private var isMacVolumePresented = false
     @State private var hoveredMacControl: String?
+    @State private var isLanguagePopoverPresented = false
+    @State private var suppressNextTranslateTap = false
 
     private func closeSheet() {
         if let onDismiss {
@@ -43,17 +43,7 @@ struct NowPlayingSheet: View {
         reduceMotion ? .easeInOut(duration: 0.2) : KanagawaSprings.state
     }
 
-    private var effectiveLightBackdrop: Bool {
-        isLightBackdrop && !reduceTransparency
-    }
-
-    private var activeColorScheme: ColorScheme {
-        effectiveLightBackdrop ? .light : .dark
-    }
-
-    private var ink: Color {
-        effectiveLightBackdrop ? .black : .white
-    }
+    private let ink: Color = .white
 
     var body: some View {
         let track = playbackStore.currentTrack
@@ -123,8 +113,8 @@ struct NowPlayingSheet: View {
             }
             #endif
         }
-        .environment(\.colorScheme, activeColorScheme)
-        .preferredColorScheme(activeColorScheme)
+        .environment(\.colorScheme, .dark)
+        .preferredColorScheme(.dark)
         .offset(y: max(dismissDragOffset, -24))
         #if os(iOS)
         .simultaneousGesture(dismissDragGesture)
@@ -140,26 +130,8 @@ struct NowPlayingSheet: View {
                     }
             }
         }
-        .task(id: track?.artworkURL) {
-            await refreshBackdropLuminance(for: track?.artworkURL)
-        }
         .onChange(of: playbackStore.activeNowPlayingMode) { oldMode, _ in
             previousMode = oldMode
-        }
-    }
-
-    private func refreshBackdropLuminance(for artworkURL: URL?) async {
-        guard let artworkURL else {
-            withAnimation(modeAnimation) {
-                isLightBackdrop = false
-            }
-            return
-        }
-
-        let analysis = await ArtworkColorExtractor.shared.analyze(url: artworkURL)
-        guard !Task.isCancelled else { return }
-        withAnimation(modeAnimation) {
-            isLightBackdrop = analysis?.isLightBackdrop ?? false
         }
     }
 
@@ -843,13 +815,35 @@ struct NowPlayingSheet: View {
         }
     }
 
+    @ViewBuilder
     private func translationToggleButton(scale: CGFloat = 1.0) -> some View {
         let isActive = translationStore.config.isEnabled
         let side = (scale == 1.0 ? 31 : 25 * scale)
         let hoverKey = "translate"
         let isHovered = scale != 1.0 && hoveredMacControl == hoverKey
 
-        return Menu {
+        let labelView = Group {
+            if translationStore.isTranslating {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(ink)
+            } else {
+                Image(systemName: "translate")
+            }
+        }
+        .font(scale == 1.0 ? .system(size: 14.5, weight: .medium) : .system(size: 12 * scale, weight: .medium))
+        .foregroundStyle(ink.opacity(isActive ? 0.68 : (scale == 1.0 ? 0.42 : 0.48)))
+        .frame(width: side, height: side)
+        .background(
+            isActive
+                ? AnyShapeStyle(ink.opacity(0.13))
+                : (isHovered ? AnyShapeStyle(ink.opacity(0.08)) : AnyShapeStyle(.clear)),
+            in: .circle
+        )
+        .contentShape(.circle)
+
+        #if os(iOS)
+        Menu {
             Section("Target Language") {
                 ForEach(LyricsTranslationStore.supportedLanguages) { lang in
                     Button {
@@ -866,25 +860,7 @@ struct NowPlayingSheet: View {
                 }
             }
         } label: {
-            Group {
-                if translationStore.isTranslating {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(ink)
-                } else {
-                    Image(systemName: "translate")
-                }
-            }
-            .font(scale == 1.0 ? .system(size: 14.5, weight: .medium) : .system(size: 12 * scale, weight: .medium))
-            .foregroundStyle(ink.opacity(isActive ? 0.68 : (scale == 1.0 ? 0.42 : 0.48)))
-            .frame(width: side, height: side)
-            .background(
-                isActive
-                    ? AnyShapeStyle(ink.opacity(0.13))
-                    : (isHovered ? AnyShapeStyle(ink.opacity(0.08)) : AnyShapeStyle(.clear)),
-                in: .circle
-            )
-            .contentShape(.circle)
+            labelView
         } primaryAction: {
             withAnimation(modeAnimation) {
                 translationStore.toggleEnabled()
@@ -895,10 +871,86 @@ struct NowPlayingSheet: View {
         .menuIndicator(.hidden)
         .accessibilityLabel("Translate Lyrics")
         .accessibilityHint("Long press to choose target language")
+        #else
+        Button {
+            if suppressNextTranslateTap {
+                suppressNextTranslateTap = false
+                return
+            }
+            withAnimation(modeAnimation) {
+                translationStore.toggleEnabled()
+            }
+        } label: {
+            labelView
+        }
+        .buttonStyle(.tactile)
+        .accessibilityLabel("Translate Lyrics")
+        .accessibilityHint("Long press or right-click to choose target language")
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.4)
+                .onEnded { _ in
+                    suppressNextTranslateTap = true
+                    isLanguagePopoverPresented = true
+                }
+        )
+        .popover(isPresented: $isLanguagePopoverPresented, arrowEdge: .top) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Target Language")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 4)
+
+                    ForEach(LyricsTranslationStore.supportedLanguages) { lang in
+                        Button {
+                            withAnimation(modeAnimation) {
+                                translationStore.selectTargetLanguage(lang.code)
+                            }
+                            isLanguagePopoverPresented = false
+                        } label: {
+                            HStack {
+                                Text(lang.label)
+                                Spacer()
+                                if lang.code == translationStore.config.targetLanguageCode {
+                                    Image(systemName: "checkmark")
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(8)
+            }
+            .frame(width: 210)
+            .frame(maxHeight: 280)
+        }
+        .contextMenu {
+            Section("Target Language") {
+                ForEach(LyricsTranslationStore.supportedLanguages) { lang in
+                    Button {
+                        withAnimation(modeAnimation) {
+                            translationStore.selectTargetLanguage(lang.code)
+                        }
+                    } label: {
+                        if lang.code == translationStore.config.targetLanguageCode {
+                            Label(lang.label, systemImage: "checkmark")
+                        } else {
+                            Text(lang.label)
+                        }
+                    }
+                }
+            }
+        }
         .onHover { hovering in
             guard scale != 1.0 else { return }
             hoveredMacControl = hovering ? hoverKey : (hoveredMacControl == hoverKey ? nil : hoveredMacControl)
         }
+        #endif
     }
 
     private func modeToggleButton(

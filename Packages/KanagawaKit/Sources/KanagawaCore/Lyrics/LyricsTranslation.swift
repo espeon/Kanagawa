@@ -271,7 +271,7 @@ public struct OpenAICompatibleLyricsTranslator: Sendable {
         model: String
     ) async throws -> String {
         let translated = try await translate(
-            lines: ["こんにちは世界"],
+            lines: ["世界でいちばんおひめさま"],
             targetLanguageName: targetLanguageName,
             trackTitle: nil,
             trackArtist: nil,
