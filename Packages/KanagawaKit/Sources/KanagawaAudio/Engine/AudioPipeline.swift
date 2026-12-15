@@ -767,7 +767,8 @@ public actor AudioPipeline {
         guard let f else { return "unanalyzed" }
         let bpmText = f.bpm > 0 ? "\(Int(f.bpm.rounded())) BPM (conf \(String(format: "%.2f", f.beatConfidence)))" : "no-bpm"
         let keyText = f.key?.camelotCode ?? "?"
-        return "\(bpmText) \(keyText) E=\(String(format: "%.2f", f.energy)) mixIn=\(String(format: "%.1f", f.mixInSeconds))s voc=\(String(format: "%.2f", f.introVocalPresence))"
+        let fadeInPart = f.naturalFadeInSeconds >= 3.0 ? " fadeIn=\(String(format: "%.0f", f.naturalFadeInSeconds))s" : ""
+        return "\(bpmText) \(keyText) E=\(String(format: "%.2f", f.energy)) mixIn=\(String(format: "%.1f", f.mixInSeconds))s voc=\(String(format: "%.2f", f.introVocalPresence))\(fadeInPart)"
     }
 
     private func runAnalysisTask(trackID: String, samples: [Float], sampleRate: Double) {
@@ -921,7 +922,8 @@ public actor AudioPipeline {
                         allowIntroSkip: allowIntroSkip,
                         allowCreativeEffects: allowIntroSkip,
                         crossfadeMode: crossfadeMode,
-                        outgoingVocalPresence: outgoingTailVocalPresence
+                        outgoingVocalPresence: outgoingTailVocalPresence,
+                        outgoingHasNaturalFadeOut: activeOutroDetector.detectedOutroKind == .naturalFadeOut
                     )
                     let defaultFadeStart = currentDuration - previewPlan.durationSeconds
                     let targetFadeStart: TimeInterval = if crossfadeMode == .auto,
@@ -935,7 +937,7 @@ public actor AudioPipeline {
                        currentPosition >= targetFadeStart - 1.5 && remaining > 0.6 {
                         if targetFadeStart < defaultFadeStart - 0.5 {
                             AppLogStore.shared.log(
-                                "Outro trigger \(trackID): fadeAt=\(String(format: "%.1f", targetFadeStart))s (default=\(String(format: "%.1f", defaultFadeStart))s, dur=\(String(format: "%.1f", currentDuration))s)",
+                                "Outro trigger (\(activeOutroDetector.detectedOutroKind.rawValue)) \(trackID): fadeAt=\(String(format: "%.1f", targetFadeStart))s (default=\(String(format: "%.1f", defaultFadeStart))s, dur=\(String(format: "%.1f", currentDuration))s)",
                                 level: .info,
                                 category: "Mix"
                             )
@@ -1017,7 +1019,8 @@ public actor AudioPipeline {
                 allowIntroSkip: allowIntroSkip,
                 allowCreativeEffects: allowIntroSkip,
                 crossfadeMode: crossfadeMode,
-                outgoingVocalPresence: outgoingTailVocalPresence
+                outgoingVocalPresence: outgoingTailVocalPresence,
+                outgoingHasNaturalFadeOut: activeOutroDetector.detectedOutroKind == .naturalFadeOut
             )
 
             let standbyTargetStart: TimeInterval = (
@@ -1241,10 +1244,9 @@ public actor AudioPipeline {
             let elapsedSeconds = Double(elapsedDuration.components.seconds)
                 + Double(elapsedDuration.components.attoseconds) / 1e18
             let progress = Float(min(max(elapsedSeconds / rampDuration, 0), 1))
-            let gains = AudioEngineController.equalPowerGains(progress: progress)
-            engineController.setDeckFadeGain(gains.outgoing, on: outgoingDeck)
-            engineController.setDeckFadeGain(gains.incoming, on: incomingDeck)
             let frame = DJTransitionPlanner.mixFrame(progress: progress, plan: plan)
+            engineController.setDeckFadeGain(frame.outgoingGain, on: outgoingDeck)
+            engineController.setDeckFadeGain(frame.incomingGain, on: incomingDeck)
             applyMixFrame(
                 frame,
                 outgoingDeck: outgoingDeck,

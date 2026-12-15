@@ -29,6 +29,14 @@ Download `Kanagawa-<version>-macOS.dmg` or `Kanagawa-<version>-macOS.zip` from [
 
 Requires **Xcode 26.4+** on macOS 26.4+.
 
+Fetch the `PocketTTS.xcframework` binary dependency before building or running tests (`Packages/KanagawaKit/Binaries/` is gitignored):
+
+```bash
+./Scripts/fetch-pockettts.sh
+# or build it locally from source (requires Rust toolchain + Xcode):
+./Scripts/fetch-pockettts.sh --build
+```
+
 Run the `KanagawaKit` Swift package tests (`KanagawaCore`, `KanagawaAudio`, `KanagawaDesign`):
 
 ```bash

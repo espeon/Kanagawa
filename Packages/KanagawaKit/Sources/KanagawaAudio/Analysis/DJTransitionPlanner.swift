@@ -19,6 +19,8 @@ public struct DJTransitionPlan: Equatable, Sendable {
     public let incomingStartSeconds: TimeInterval
     public let echoDelayTimeSeconds: TimeInterval
     public let vocalClashDetected: Bool
+    public let preserveOutgoingFadeOut: Bool
+    public let preserveIncomingFadeIn: Bool
     public let reason: String
 
     public init(
@@ -31,6 +33,8 @@ public struct DJTransitionPlan: Equatable, Sendable {
         incomingStartSeconds: TimeInterval = 0,
         echoDelayTimeSeconds: TimeInterval = 0,
         vocalClashDetected: Bool = false,
+        preserveOutgoingFadeOut: Bool = false,
+        preserveIncomingFadeIn: Bool = false,
         reason: String = ""
     ) {
         self.mode = mode
@@ -42,11 +46,15 @@ public struct DJTransitionPlan: Equatable, Sendable {
         self.incomingStartSeconds = incomingStartSeconds
         self.echoDelayTimeSeconds = echoDelayTimeSeconds
         self.vocalClashDetected = vocalClashDetected
+        self.preserveOutgoingFadeOut = preserveOutgoingFadeOut
+        self.preserveIncomingFadeIn = preserveIncomingFadeIn
         self.reason = reason
     }
 }
 
 public struct DJTransitionMixFrame: Equatable, Sendable {
+    public let outgoingGain: Float
+    public let incomingGain: Float
     public let outgoingLowDb: Float
     public let incomingLowDb: Float
     public let outgoingMidDb: Float
@@ -95,6 +103,13 @@ public enum DJTransitionPlanner {
     public static func mixFrame(progress: Float, plan: DJTransitionPlan) -> DJTransitionMixFrame {
         let p = min(max(progress, 0), 1)
         let lows = bassSwapGains(progress: p, mode: plan.mode)
+        let angle = p * (.pi / 2.0)
+        let outgoingGain: Float = plan.preserveOutgoingFadeOut
+            ? (p < 0.70 ? 1.0 : 1.0 - smoothstep((p - 0.70) / 0.30))
+            : cos(angle)
+        let incomingGain: Float = plan.preserveIncomingFadeIn
+            ? smoothstep(p / 0.12)
+            : sin(angle)
 
         switch plan.mode {
         case .harmonicBeatBlend:
@@ -103,6 +118,8 @@ public enum DJTransitionPlanner {
             let inMid = -3.5 * (1.0 - smoothstep((p - 0.15) / 0.40))
             let outRate = 1.0 + (plan.outgoingTargetRate - 1.0) * smoothstep(p / 0.45)
             return DJTransitionMixFrame(
+                outgoingGain: outgoingGain,
+                incomingGain: incomingGain,
                 outgoingLowDb: lows.outgoingLowDb,
                 incomingLowDb: lows.incomingLowDb,
                 outgoingMidDb: outMid,
@@ -118,6 +135,8 @@ public enum DJTransitionPlanner {
             let outHPF = logLerp(25, 1_100, t: smoothstep((p - 0.25) / 0.75))
             let inLPF = logLerp(2_000, 18_000, t: smoothstep(p / 0.70))
             return DJTransitionMixFrame(
+                outgoingGain: outgoingGain,
+                incomingGain: incomingGain,
                 outgoingLowDb: lows.outgoingLowDb,
                 incomingLowDb: lows.incomingLowDb,
                 outgoingMidDb: outMid,
@@ -132,6 +151,8 @@ public enum DJTransitionPlanner {
             let outHPF = logLerp(25, 1_400, t: smoothstep((p - 0.20) / 0.80))
             let inLPF = logLerp(1_600, 18_000, t: smoothstep(p / 0.75))
             return DJTransitionMixFrame(
+                outgoingGain: outgoingGain,
+                incomingGain: incomingGain,
                 outgoingLowDb: 0,
                 incomingLowDb: 0,
                 outgoingMidDb: 0,
@@ -146,6 +167,8 @@ public enum DJTransitionPlanner {
             let wet = 26.0 * smoothstep(p / 0.55) * (1.0 - 0.5 * smoothstep((p - 0.65) / 0.35))
             let outHPF = logLerp(25, 900, t: smoothstep((p - 0.30) / 0.70))
             return DJTransitionMixFrame(
+                outgoingGain: outgoingGain,
+                incomingGain: incomingGain,
                 outgoingLowDb: 0,
                 incomingLowDb: 0,
                 outgoingMidDb: 0,
@@ -158,6 +181,8 @@ public enum DJTransitionPlanner {
 
         case .cleanCrossfade:
             return DJTransitionMixFrame(
+                outgoingGain: outgoingGain,
+                incomingGain: incomingGain,
                 outgoingLowDb: 0,
                 incomingLowDb: 0,
                 outgoingMidDb: 0,
@@ -178,7 +203,8 @@ public enum DJTransitionPlanner {
         allowIntroSkip: Bool = false,
         allowCreativeEffects: Bool = false,
         crossfadeMode: CrossfadeMode = .auto,
-        outgoingVocalPresence: Double = 0
+        outgoingVocalPresence: Double = 0,
+        outgoingHasNaturalFadeOut: Bool = false
     ) -> DJTransitionPlan {
         guard baseCrossfadeDuration > 0, crossfadeMode != .off else {
             return DJTransitionPlan(
@@ -207,8 +233,22 @@ public enum DJTransitionPlanner {
 
         let vocalClash = outgoingVocalPresence >= 0.45 && (incoming?.introVocalPresence ?? 0) >= 0.45
         let clashNote = vocalClash ? ", vocal clash avoided" : ""
+        let fadeOutNote = outgoingHasNaturalFadeOut ? ", fadeOut=natural" : ""
         func introNote(_ seconds: TimeInterval) -> String {
             seconds >= 0.5 ? ", mix-in @\(Int(seconds.rounded()))s" : ""
+        }
+        func preserveIn(_ incomingStart: TimeInterval) -> Bool {
+            incomingStart == 0 && (incoming?.naturalFadeInSeconds ?? 0) >= 3.0
+        }
+        func fadeInNote(_ preserve: Bool) -> String {
+            guard preserve, let secs = incoming?.naturalFadeInSeconds else { return "" }
+            return ", fadeIn=\(Int(secs.rounded()))s"
+        }
+        func effectiveDuration(_ raw: TimeInterval, preserveIn: Bool) -> TimeInterval {
+            guard preserveIn, !vocalClash, let secs = incoming?.naturalFadeInSeconds else {
+                return raw
+            }
+            return min(max(secs, raw), 10.0)
         }
 
         var cleanFallbackReason = (outgoing == nil || incoming == nil)
@@ -294,12 +334,14 @@ public enum DJTransitionPlanner {
                 let alignLabel = usedDownbeat ? "bar-aligned" : "beat-aligned"
                 let outKeyLabel = outgoing.key?.camelotCode ?? "?"
                 let inKeyLabel = incoming.key?.camelotCode ?? "?"
+                let keepInFade = preserveIn(incomingStart)
 
                 if resolvedMode == .harmonicBeatBlend {
-                    let duration = vocalClash
+                    let baseDur = vocalClash
                         ? min(baseCrossfadeDuration, 4.0)
                         : min(max(baseCrossfadeDuration, 8.0), 10.0)
-                    let reason = "BPM \(Int(outgoing.bpm.rounded()))->\(Int(incoming.bpm.rounded())) (\(deltaPct)%), keys \(outKeyLabel)->\(inKeyLabel) compatible, \(alignLabel)\(introNote(incomingStart))\(clashNote)"
+                    let duration = effectiveDuration(baseDur, preserveIn: keepInFade)
+                    let reason = "BPM \(Int(outgoing.bpm.rounded()))->\(Int(incoming.bpm.rounded())) (\(deltaPct)%), keys \(outKeyLabel)->\(inKeyLabel) compatible, \(alignLabel)\(introNote(incomingStart))\(fadeOutNote)\(fadeInNote(keepInFade))\(clashNote)"
                     return DJTransitionPlan(
                         mode: .harmonicBeatBlend,
                         durationSeconds: duration,
@@ -309,19 +351,25 @@ public enum DJTransitionPlanner {
                         beatAlignmentDelaySeconds: delay,
                         incomingStartSeconds: incomingStart,
                         vocalClashDetected: vocalClash,
+                        preserveOutgoingFadeOut: outgoingHasNaturalFadeOut,
+                        preserveIncomingFadeIn: keepInFade,
                         reason: reason
                     )
                 } else {
-                    let reason = "BPM \(Int(outgoing.bpm.rounded()))->\(Int(incoming.bpm.rounded())) (\(deltaPct)%), key clash \(outKeyLabel) vs \(inKeyLabel), \(alignLabel)\(introNote(incomingStart))\(clashNote)"
+                    let baseDur = vocalClash ? min(baseCrossfadeDuration, 3.5) : min(baseCrossfadeDuration, 4.5)
+                    let duration = effectiveDuration(baseDur, preserveIn: keepInFade)
+                    let reason = "BPM \(Int(outgoing.bpm.rounded()))->\(Int(incoming.bpm.rounded())) (\(deltaPct)%), key clash \(outKeyLabel) vs \(inKeyLabel), \(alignLabel)\(introNote(incomingStart))\(fadeOutNote)\(fadeInNote(keepInFade))\(clashNote)"
                     return DJTransitionPlan(
                         mode: .tempoCutBlend,
-                        durationSeconds: vocalClash ? min(baseCrossfadeDuration, 3.5) : min(baseCrossfadeDuration, 4.5),
+                        durationSeconds: duration,
                         incomingInitialRate: incomingInitialRate,
                         outgoingTargetRate: 1.0,
                         useBassSwap: true,
                         beatAlignmentDelaySeconds: delay,
                         incomingStartSeconds: incomingStart,
                         vocalClashDetected: vocalClash,
+                        preserveOutgoingFadeOut: outgoingHasNaturalFadeOut,
+                        preserveIncomingFadeIn: keepInFade,
                         reason: reason
                     )
                 }
@@ -335,15 +383,20 @@ public enum DJTransitionPlanner {
                         incoming: incoming,
                         allowIntroSkip: allowIntroSkip
                     )
-                    let reason = "BPM delta \(deltaPct)% (6-14%) -> conservative filter sweep\(introNote(sweepStart))\(clashNote)"
+                    let keepInFade = preserveIn(sweepStart)
+                    let baseDur = vocalClash ? min(baseCrossfadeDuration, 3.5) : min(baseCrossfadeDuration, 5.5)
+                    let duration = effectiveDuration(baseDur, preserveIn: keepInFade)
+                    let reason = "BPM delta \(deltaPct)% (6-14%) -> conservative filter sweep\(introNote(sweepStart))\(fadeOutNote)\(fadeInNote(keepInFade))\(clashNote)"
                     return DJTransitionPlan(
                         mode: .filterSweep,
-                        durationSeconds: vocalClash ? min(baseCrossfadeDuration, 3.5) : min(baseCrossfadeDuration, 5.5),
+                        durationSeconds: duration,
                         incomingInitialRate: 1.0,
                         useBassSwap: false,
                         beatAlignmentDelaySeconds: 0,
                         incomingStartSeconds: sweepStart,
                         vocalClashDetected: vocalClash,
+                        preserveOutgoingFadeOut: outgoingHasNaturalFadeOut,
+                        preserveIncomingFadeIn: keepInFade,
                         reason: reason
                     )
                 } else if outgoing.beatConfidence >= 0.35 {
@@ -353,18 +406,22 @@ public enum DJTransitionPlanner {
                         incoming: incoming,
                         allowIntroSkip: allowIntroSkip
                     )
+                    let keepInFade = preserveIn(echoStart)
+                    let duration = effectiveDuration(min(baseCrossfadeDuration, 4.5), preserveIn: keepInFade)
                     let eighthNote = (60.0 / outgoing.bpm) * 0.5
                     let echoDelay = min(max(eighthNote, 0.22), 0.45)
-                    let reason = "BPM delta \(deltaPct)% (>14%) -> warm 1/8 echo-out (\(Int((echoDelay * 1000).rounded()))ms)\(introNote(echoStart))\(clashNote)"
+                    let reason = "BPM delta \(deltaPct)% (>14%) -> warm 1/8 echo-out (\(Int((echoDelay * 1000).rounded()))ms)\(introNote(echoStart))\(fadeOutNote)\(fadeInNote(keepInFade))\(clashNote)"
                     return DJTransitionPlan(
                         mode: .echoOut,
-                        durationSeconds: min(baseCrossfadeDuration, 4.5),
+                        durationSeconds: duration,
                         incomingInitialRate: 1.0,
                         useBassSwap: false,
                         beatAlignmentDelaySeconds: 0,
                         incomingStartSeconds: echoStart,
                         echoDelayTimeSeconds: echoDelay,
                         vocalClashDetected: vocalClash,
+                        preserveOutgoingFadeOut: outgoingHasNaturalFadeOut,
+                        preserveIncomingFadeIn: keepInFade,
                         reason: reason
                     )
                 }
@@ -379,15 +436,20 @@ public enum DJTransitionPlanner {
             incoming: incoming,
             allowIntroSkip: allowIntroSkip
         )
+        let keepInFade = preserveIn(cleanIncomingStart)
+        let baseCleanDur = vocalClash ? min(baseCrossfadeDuration, 3.5) : min(baseCrossfadeDuration, 4.5)
+        let cleanDuration = effectiveDuration(baseCleanDur, preserveIn: keepInFade)
         return DJTransitionPlan(
             mode: .cleanCrossfade,
-            durationSeconds: vocalClash ? min(baseCrossfadeDuration, 3.5) : min(baseCrossfadeDuration, 4.5),
+            durationSeconds: cleanDuration,
             incomingInitialRate: 1.0,
             useBassSwap: false,
             beatAlignmentDelaySeconds: 0,
             incomingStartSeconds: cleanIncomingStart,
             vocalClashDetected: vocalClash,
-            reason: "\(cleanFallbackReason)\(introNote(cleanIncomingStart))\(clashNote)"
+            preserveOutgoingFadeOut: outgoingHasNaturalFadeOut,
+            preserveIncomingFadeIn: keepInFade,
+            reason: "\(cleanFallbackReason)\(introNote(cleanIncomingStart))\(fadeOutNote)\(fadeInNote(keepInFade))\(clashNote)"
         )
     }
 

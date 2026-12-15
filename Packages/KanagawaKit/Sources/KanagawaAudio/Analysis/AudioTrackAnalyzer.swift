@@ -3,20 +3,38 @@ import AVFAudio
 import Foundation
 import KanagawaCore
 
-/// Detects quiet fade-outs and beatless drum exits in the closing window of a track so crossfades start before dead air.
+public enum DetectedOutroKind: String, Equatable, Sendable {
+    case none
+    case quiet
+    case beatless
+    case naturalFadeOut
+}
+
+/// Detects quiet fade-outs, slope fade-outs, and beatless drum exits in the closing window of a track so crossfades avoid dead air or double-fading.
 public struct OutroSilenceDetector: Sendable, Equatable {
+    private struct RMSSecondBucket: Equatable, Sendable {
+        let sec: Int
+        var sum: Float
+        var count: Int
+        var average: Float { count > 0 ? sum / Float(count) : -120 }
+    }
+
     public let windowFromEndSeconds: TimeInterval
     public let thresholdDB: Float
     public let resetLoudThresholdDB: Float
     public let minSustainedSeconds: TimeInterval
 
     public private(set) var detectedOutroStart: TimeInterval?
+    public private(set) var detectedOutroKind: DetectedOutroKind = .none
     private var quietRunStart: TimeInterval?
     private var quietRunDuration: TimeInterval = 0
     private var beatlessRunStart: TimeInterval?
     private var beatlessRunDuration: TimeInterval = 0
     private var bodyLowBandPulse: Float = 0
     private var bodyPulseSamples: Int = 0
+    private var bodyRMSDB: Float = -18.0
+    private var bodyRMSSamples: Int = 0
+    private var closingRMSBuckets: [RMSSecondBucket] = []
 
     public init(
         windowFromEndSeconds: TimeInterval = 20.0,
@@ -41,17 +59,65 @@ public struct OutroSilenceDetector: Sendable, Equatable {
             return
         }
 
-        // Accumulate baseline kick/low-band pulse from the steady mid-body of longer tracks.
-        if trackDuration >= 45.0,
-           let pulse = lowBandPulse,
+        // Accumulate baseline body loudness and kick pulse from the steady mid-body of longer tracks.
+        if trackDuration >= 40.0,
            ptsSeconds >= 15.0,
            ptsSeconds < trackDuration - 32.0 {
-            if bodyPulseSamples == 0 {
-                bodyLowBandPulse = pulse
+            if bodyRMSSamples == 0 {
+                bodyRMSDB = rmsDB
             } else {
-                bodyLowBandPulse = bodyLowBandPulse * 0.92 + pulse * 0.08
+                bodyRMSDB = bodyRMSDB * 0.92 + rmsDB * 0.08
             }
-            bodyPulseSamples += 1
+            bodyRMSSamples += 1
+
+            if let pulse = lowBandPulse {
+                if bodyPulseSamples == 0 {
+                    bodyLowBandPulse = pulse
+                } else {
+                    bodyLowBandPulse = bodyLowBandPulse * 0.92 + pulse * 0.08
+                }
+                bodyPulseSamples += 1
+            }
+        }
+
+        // Slope-based natural fade-out detection in the closing 26s.
+        if trackDuration >= 40.0,
+           ptsSeconds >= trackDuration - 26.0,
+           bodyRMSSamples >= 10 {
+            if detectedOutroKind == .naturalFadeOut, rmsDB >= bodyRMSDB - 2.5 {
+                detectedOutroStart = nil
+                detectedOutroKind = .none
+                closingRMSBuckets.removeAll()
+            }
+
+            let bucketSec = Int(floor(ptsSeconds))
+            if let lastIdx = closingRMSBuckets.indices.last, closingRMSBuckets[lastIdx].sec == bucketSec {
+                closingRMSBuckets[lastIdx].sum += rmsDB
+                closingRMSBuckets[lastIdx].count += 1
+            } else {
+                if closingRMSBuckets.count >= 3, detectedOutroStart == nil {
+                    let tail = closingRMSBuckets.suffix(3)
+                    let i0 = tail.startIndex
+                    let i1 = tail.index(after: i0)
+                    let i2 = tail.index(after: i1)
+                    let b0 = tail[i0]
+                    let b1 = tail[i1]
+                    let b2 = tail[i2]
+                    if b1.sec == b0.sec + 1,
+                       b2.sec == b1.sec + 1,
+                       b0.average <= bodyRMSDB - 3.5,
+                       b1.average <= b0.average - 0.8,
+                       b2.average <= b1.average - 0.8,
+                       (b0.average - b2.average) >= 2.4 {
+                        detectedOutroStart = Double(b0.sec)
+                        detectedOutroKind = .naturalFadeOut
+                    }
+                }
+                closingRMSBuckets.append(RMSSecondBucket(sec: bucketSec, sum: rmsDB, count: 1))
+                if closingRMSBuckets.count > 6 {
+                    closingRMSBuckets.removeFirst(closingRMSBuckets.count - 6)
+                }
+            }
         }
 
         // Check beatless outro (drums dropping out) in the closing 28s.
@@ -67,14 +133,16 @@ public struct OutroSilenceDetector: Sendable, Equatable {
                 beatlessRunDuration += bufferDuration
                 if beatlessRunDuration >= 2.5, detectedOutroStart == nil {
                     detectedOutroStart = beatlessRunStart
+                    detectedOutroKind = .beatless
                 }
             } else {
                 beatlessRunStart = nil
                 beatlessRunDuration = 0
-                if detectedOutroStart != nil,
+                if detectedOutroKind == .beatless,
                    pulse >= bodyLowBandPulse * 0.50,
                    quietRunDuration == 0 {
                     detectedOutroStart = nil
+                    detectedOutroKind = .none
                 }
             }
         }
@@ -90,12 +158,14 @@ public struct OutroSilenceDetector: Sendable, Equatable {
             quietRunDuration += bufferDuration
             if quietRunDuration >= minSustainedSeconds, detectedOutroStart == nil {
                 detectedOutroStart = quietRunStart
+                detectedOutroKind = .quiet
             }
         } else {
             quietRunStart = nil
             quietRunDuration = 0
-            if detectedOutroStart != nil, rmsDB >= resetLoudThresholdDB, beatlessRunDuration == 0 {
+            if detectedOutroKind == .quiet, rmsDB >= resetLoudThresholdDB, beatlessRunDuration == 0 {
                 detectedOutroStart = nil
+                detectedOutroKind = .none
             }
         }
     }
@@ -406,11 +476,20 @@ public enum AudioTrackAnalyzer {
         }
 
         let frameRate = sampleRate / Double(hopSize)
-        let rawEntrySecond = detectMixInSeconds(
+        let naturalFadeInSeconds = detectNaturalFadeInSeconds(
             frameRMSDB: frameRMSDB,
-            frameLowFlux: frameLowFlux,
-            frameRate: frameRate
+            frameRate: frameRate,
+            leadingSilenceSeconds: leadingSilence
         )
+        let rawEntrySecond: Int = if naturalFadeInSeconds >= 3.0 {
+            0
+        } else {
+            detectMixInSeconds(
+                frameRMSDB: frameRMSDB,
+                frameLowFlux: frameLowFlux,
+                frameRate: frameRate
+            )
+        }
         let bodyStartFrame = rawEntrySecond >= 6
             ? min(max(0, frameCount - 16), Int((Double(rawEntrySecond) * frameRate).rounded()))
             : 0
@@ -501,8 +580,72 @@ public enum AudioTrackAnalyzer {
             analyzedDurationSeconds: analyzedDuration,
             energy: energy,
             downbeatOffsetSeconds: downbeatOffsetSeconds,
-            introVocalPresence: introVocalPresence
+            introVocalPresence: introVocalPresence,
+            naturalFadeInSeconds: naturalFadeInSeconds
         )
+    }
+
+    static func detectNaturalFadeInSeconds(
+        frameRMSDB: [Float],
+        frameRate: Double,
+        leadingSilenceSeconds: Double
+    ) -> Double {
+        guard frameRate > 0 else { return 0 }
+        let totalSeconds = Int(floor(Double(frameRMSDB.count) / frameRate))
+        guard totalSeconds >= 16 else { return 0 }
+
+        var bucketRMSDB = [Float](repeating: -120, count: totalSeconds)
+        for s in 0..<totalSeconds {
+            let lo = min(frameRMSDB.count, Int(Double(s) * frameRate))
+            let hi = min(frameRMSDB.count, Int(Double(s + 1) * frameRate))
+            let count = max(1, hi - lo)
+            var rmsSum: Float = 0
+            for idx in lo..<hi {
+                rmsSum += frameRMSDB[idx]
+            }
+            bucketRMSDB[s] = rmsSum / Float(count)
+        }
+
+        let bodyStart = max(12, totalSeconds / 2)
+        let bodySorted = Array(bucketRMSDB[bodyStart...]).sorted()
+        guard !bodySorted.isEmpty else { return 0 }
+        let bodyRMSDB = bodySorted[bodySorted.count / 2]
+
+        let startSec = min(totalSeconds - 1, max(0, Int(floor(leadingSilenceSeconds))))
+        guard startSec + 13 < totalSeconds else { return 0 }
+        guard bucketRMSDB[startSec] <= bodyRMSDB - 9.0 else { return 0 }
+
+        let maxSearch = min(startSec + 12, totalSeconds - 1)
+        guard let reach = ((startSec + 3)...maxSearch).first(where: { bucketRMSDB[$0] >= bodyRMSDB - 3.5 }) else {
+            return 0
+        }
+
+        let span = reach - startSec
+        let totalRise = bucketRMSDB[reach] - bucketRMSDB[startSec]
+        guard totalRise >= 6.0, totalRise / Float(span) >= 0.9 else {
+            return 0
+        }
+
+        var risingSteps = 0
+        var maxStep: Float = 0
+        for s in startSec..<reach {
+            let stepDelta = bucketRMSDB[s + 1] - bucketRMSDB[s]
+            if stepDelta < -1.2 {
+                return 0
+            }
+            if stepDelta >= 0.4 {
+                risingSteps += 1
+            }
+            if stepDelta > maxStep {
+                maxStep = stepDelta
+            }
+        }
+
+        guard Double(risingSteps) / Double(span) >= 0.65,
+              maxStep <= totalRise * 0.65 else {
+            return 0
+        }
+        return Double(span)
     }
 
     private static func estimateDownbeatOffset(

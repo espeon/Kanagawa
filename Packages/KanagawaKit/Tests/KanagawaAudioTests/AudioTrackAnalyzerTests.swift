@@ -836,4 +836,90 @@ import Testing
     #expect(decoded.energy == 0.5)
     #expect(decoded.downbeatOffsetSeconds == 0)
     #expect(decoded.introVocalPresence == 0)
+    #expect(decoded.naturalFadeInSeconds == 0)
+}
+
+@Test func naturalFadeInAndFadeOutDetectionAvoidsDoubleFading() {
+    // 1. Smooth 6s natural fade-in (-30 dB -> -8 dB) is preserved (mixInSeconds == 0).
+    let sampleRate = 24_000.0
+    let totalDuration = 24.0
+    let totalSamples = Int(sampleRate * totalDuration)
+    var fadeInTrack = [Float](repeating: 0, count: totalSamples)
+    for i in 0..<totalSamples {
+        let t = Double(i) / sampleRate
+        let db = t < 6.0 ? (-30.0 + 22.0 * (t / 6.0)) : -8.0
+        let amp = pow(10.0, db / 20.0)
+        fadeInTrack[i] = Float(amp * sin(2.0 * Double.pi * 220.0 * t))
+    }
+    let fadeInFeatures = AudioTrackAnalyzer.analyze(
+        monoSamples: fadeInTrack,
+        sampleRate: sampleRate,
+        trackID: "natural-fade-in"
+    )
+    #expect(fadeInFeatures.naturalFadeInSeconds >= 4.0 && fadeInFeatures.naturalFadeInSeconds <= 8.0)
+    #expect(fadeInFeatures.mixInSeconds == 0)
+
+    // 2. Slope-based natural fade-out triggers well before -28 dB and resets on loud chorus return.
+    var outroDetector = OutroSilenceDetector()
+    let dur: TimeInterval = 180.0
+    for sec in stride(from: 20.0, through: 100.0, by: 5.0) {
+        outroDetector.observe(ptsSeconds: sec, bufferDuration: 1.0, rmsDB: -12.0, trackDuration: dur)
+    }
+    #expect(outroDetector.detectedOutroKind == .none)
+
+    outroDetector.observe(ptsSeconds: 160.0, bufferDuration: 1.0, rmsDB: -16.0, trackDuration: dur)
+    outroDetector.observe(ptsSeconds: 161.0, bufferDuration: 1.0, rmsDB: -18.5, trackDuration: dur)
+    outroDetector.observe(ptsSeconds: 162.0, bufferDuration: 1.0, rmsDB: -21.0, trackDuration: dur)
+    outroDetector.observe(ptsSeconds: 163.0, bufferDuration: 1.0, rmsDB: -23.5, trackDuration: dur)
+    #expect(outroDetector.detectedOutroKind == .naturalFadeOut)
+    #expect(outroDetector.detectedOutroStart == 160.0)
+
+    outroDetector.observe(ptsSeconds: 164.0, bufferDuration: 1.0, rmsDB: -12.0, trackDuration: dur)
+    #expect(outroDetector.detectedOutroStart == nil)
+    #expect(outroDetector.detectedOutroKind == .none)
+
+    // 3. Planner preserves both fades without double-dipping gain.
+    let aMin = MusicalKey(pitchClass: 9, isMinor: true)
+    let outFeatures = TrackAudioFeatures(
+        trackID: "out_fade",
+        bpm: 120,
+        beatConfidence: 0.75,
+        beatOffsetSeconds: 0,
+        key: aMin,
+        leadingSilenceSeconds: 0
+    )
+    let inFeatures = TrackAudioFeatures(
+        trackID: "in_fade",
+        bpm: 120,
+        beatConfidence: 0.75,
+        beatOffsetSeconds: 0,
+        key: aMin,
+        leadingSilenceSeconds: 0,
+        naturalFadeInSeconds: 6.0
+    )
+    let plan = DJTransitionPlanner.plan(
+        outgoing: outFeatures,
+        incoming: inFeatures,
+        outgoingPosition: 160,
+        baseCrossfadeDuration: 6,
+        allowIntroSkip: true,
+        allowCreativeEffects: true,
+        outgoingHasNaturalFadeOut: true
+    )
+    #expect(plan.preserveOutgoingFadeOut)
+    #expect(plan.preserveIncomingFadeIn)
+    #expect(plan.reason.contains("fadeOut=natural"))
+    #expect(plan.reason.contains("fadeIn=6s"))
+
+    let frameAt15 = DJTransitionPlanner.mixFrame(progress: 0.15, plan: plan)
+    #expect(frameAt15.incomingGain == 1.0)
+    #expect(frameAt15.outgoingGain == 1.0)
+
+    let frameAtMid = DJTransitionPlanner.mixFrame(progress: 0.5, plan: plan)
+    #expect(frameAtMid.outgoingGain == 1.0)
+    #expect(frameAtMid.incomingGain == 1.0)
+
+    let frameAtEnd = DJTransitionPlanner.mixFrame(progress: 1.0, plan: plan)
+    #expect(frameAtEnd.outgoingGain == 0.0)
+    #expect(frameAtEnd.incomingGain == 1.0)
 }

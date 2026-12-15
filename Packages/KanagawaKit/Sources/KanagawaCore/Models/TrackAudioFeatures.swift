@@ -73,6 +73,7 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
     public let energy: Double
     public let downbeatOffsetSeconds: Double
     public let introVocalPresence: Double
+    public let naturalFadeInSeconds: Double
     public let analyzedAt: Date
 
     public init(
@@ -87,6 +88,7 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
         energy: Double = 0.5,
         downbeatOffsetSeconds: Double = 0,
         introVocalPresence: Double = 0,
+        naturalFadeInSeconds: Double = 0,
         analyzedAt: Date = Date()
     ) {
         self.trackID = trackID
@@ -100,6 +102,7 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
         self.energy = energy
         self.downbeatOffsetSeconds = downbeatOffsetSeconds
         self.introVocalPresence = introVocalPresence
+        self.naturalFadeInSeconds = naturalFadeInSeconds
         self.analyzedAt = analyzedAt
     }
 
@@ -116,6 +119,7 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
         self.energy = try container.decodeIfPresent(Double.self, forKey: .energy) ?? 0.5
         self.downbeatOffsetSeconds = try container.decodeIfPresent(Double.self, forKey: .downbeatOffsetSeconds) ?? 0
         self.introVocalPresence = try container.decodeIfPresent(Double.self, forKey: .introVocalPresence) ?? 0
+        self.naturalFadeInSeconds = try container.decodeIfPresent(Double.self, forKey: .naturalFadeInSeconds) ?? 0
         self.analyzedAt = try container.decode(Date.self, forKey: .analyzedAt)
     }
 }
