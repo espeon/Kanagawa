@@ -1,5 +1,21 @@
 import Foundation
 
+public enum CrossfadeMode: String, CaseIterable, Codable, Identifiable, Sendable {
+    case off
+    case timed
+    case auto
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .off: "No"
+        case .timed: "Timed"
+        case .auto: "Auto"
+        }
+    }
+}
+
 /// Musical key detected from audio chromagram profiles, with Camelot wheel mapping.
 public struct MusicalKey: Codable, Equatable, Hashable, Sendable {
     /// Pitch class in `0..<12` where `0 = C, 1 = C#, ..., 9 = A, 11 = B`.
@@ -54,6 +70,9 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
     public let leadingSilenceSeconds: Double
     public let mixInSeconds: Double
     public let analyzedDurationSeconds: Double
+    public let energy: Double
+    public let downbeatOffsetSeconds: Double
+    public let introVocalPresence: Double
     public let analyzedAt: Date
 
     public init(
@@ -65,6 +84,9 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
         leadingSilenceSeconds: Double,
         mixInSeconds: Double = 0,
         analyzedDurationSeconds: Double = 0,
+        energy: Double = 0.5,
+        downbeatOffsetSeconds: Double = 0,
+        introVocalPresence: Double = 0,
         analyzedAt: Date = Date()
     ) {
         self.trackID = trackID
@@ -75,6 +97,9 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
         self.leadingSilenceSeconds = leadingSilenceSeconds
         self.mixInSeconds = mixInSeconds
         self.analyzedDurationSeconds = analyzedDurationSeconds
+        self.energy = energy
+        self.downbeatOffsetSeconds = downbeatOffsetSeconds
+        self.introVocalPresence = introVocalPresence
         self.analyzedAt = analyzedAt
     }
 
@@ -88,6 +113,9 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
         self.leadingSilenceSeconds = try container.decode(Double.self, forKey: .leadingSilenceSeconds)
         self.mixInSeconds = try container.decodeIfPresent(Double.self, forKey: .mixInSeconds) ?? 0
         self.analyzedDurationSeconds = try container.decodeIfPresent(Double.self, forKey: .analyzedDurationSeconds) ?? 0
+        self.energy = try container.decodeIfPresent(Double.self, forKey: .energy) ?? 0.5
+        self.downbeatOffsetSeconds = try container.decodeIfPresent(Double.self, forKey: .downbeatOffsetSeconds) ?? 0
+        self.introVocalPresence = try container.decodeIfPresent(Double.self, forKey: .introVocalPresence) ?? 0
         self.analyzedAt = try container.decode(Date.self, forKey: .analyzedAt)
     }
 }

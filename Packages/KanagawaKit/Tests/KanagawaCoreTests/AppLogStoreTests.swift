@@ -32,6 +32,11 @@ import Testing
     #expect(exported.contains("[WARNING] [Auth]"))
     #expect(exported.contains("[ERROR] [Audio] final error"))
 
+    let authOnly = store.exportText(minimumLevel: .debug, category: "Auth")
+    #expect(authOnly.contains("[Auth]"))
+    #expect(!authOnly.contains("[Audio]"))
+    #expect(!authOnly.contains("[Net]"))
+
     store.clear()
     #expect(store.entries().isEmpty)
 }

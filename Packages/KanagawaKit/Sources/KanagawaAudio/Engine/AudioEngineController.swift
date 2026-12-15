@@ -20,8 +20,10 @@ final class AudioEngineController: @unchecked Sendable {
     private let deckB = AVAudioPlayerNode()
     private let timePitchA = AVAudioUnitTimePitch()
     private let timePitchB = AVAudioUnitTimePitch()
-    private let deckEQA = AVAudioUnitEQ(numberOfBands: 1)
-    private let deckEQB = AVAudioUnitEQ(numberOfBands: 1)
+    private let deckEQA = AVAudioUnitEQ(numberOfBands: 4)
+    private let deckEQB = AVAudioUnitEQ(numberOfBands: 4)
+    private let deckDelayA = AVAudioUnitDelay()
+    private let deckDelayB = AVAudioUnitDelay()
     private let deckMixer = AVAudioMixerNode()
     private let eqNode = AVAudioUnitEQ(numberOfBands: 10)
     private let voiceNode = AVAudioPlayerNode()
@@ -91,6 +93,10 @@ final class AudioEngineController: @unchecked Sendable {
         deck == .a ? deckEQA : deckEQB
     }
 
+    private func deckDelayNode(for deck: DeckID) -> AVAudioUnitDelay {
+        deck == .a ? deckDelayA : deckDelayB
+    }
+
     static func equalPowerGains(progress: Float) -> (outgoing: Float, incoming: Float) {
         let t = min(max(progress, 0), 1)
         let angle = t * (.pi / 2.0)
@@ -144,6 +150,52 @@ final class AudioEngineController: @unchecked Sendable {
         }
     }
 
+    func setDeckMidGain(_ gainDb: Float, on deck: DeckID) {
+        audioQueue.async {
+            self.deckEQNode(for: deck).bands[1].gain = min(max(gainDb, -12.0), 0.0)
+        }
+    }
+
+    func setDeckHighPass(frequencyHz: Float?, on deck: DeckID) {
+        audioQueue.async {
+            let band = self.deckEQNode(for: deck).bands[2]
+            if let frequencyHz {
+                band.frequency = min(max(frequencyHz, 20.0), 4_000.0)
+                band.bypass = false
+            } else {
+                band.bypass = true
+            }
+        }
+    }
+
+    func setDeckLowPass(frequencyHz: Float?, on deck: DeckID) {
+        audioQueue.async {
+            let band = self.deckEQNode(for: deck).bands[3]
+            if let frequencyHz {
+                band.frequency = min(max(frequencyHz, 400.0), 20_000.0)
+                band.bypass = false
+            } else {
+                band.bypass = true
+            }
+        }
+    }
+
+    func setDeckEchoDelay(delayTime: TimeInterval, wetDryMix: Float, on deck: DeckID) {
+        audioQueue.async {
+            let delay = self.deckDelayNode(for: deck)
+            if wetDryMix <= 0.1 {
+                delay.wetDryMix = 0
+                delay.bypass = true
+            } else {
+                delay.delayTime = min(max(delayTime, 0.1), 1.0)
+                delay.feedback = 34.0
+                delay.lowPassCutoff = 2_800.0
+                delay.wetDryMix = min(max(wetDryMix, 0.0), 40.0)
+                delay.bypass = false
+            }
+        }
+    }
+
     func resetDeckMixControls(on deck: DeckID) {
         audioQueue.async {
             self.resetDeckMixControlsLocked(deck)
@@ -152,7 +204,15 @@ final class AudioEngineController: @unchecked Sendable {
 
     private func resetDeckMixControlsLocked(_ deck: DeckID) {
         timePitchNode(for: deck).rate = 1.0
-        deckEQNode(for: deck).bands[0].gain = 0.0
+        let eq = deckEQNode(for: deck)
+        eq.bands[0].gain = 0.0
+        eq.bands[1].gain = 0.0
+        eq.bands[2].bypass = true
+        eq.bands[3].bypass = true
+        let delay = deckDelayNode(for: deck)
+        delay.wetDryMix = 0
+        delay.bypass = true
+        delay.reset()
         deckFadeGain[deck] = 1.0
         updateDeckVolumeLocked(deck)
     }
@@ -482,6 +542,30 @@ final class AudioEngineController: @unchecked Sendable {
             lowBand.frequency = 140.0
             lowBand.gain = 0.0
             lowBand.bypass = false
+
+            let midBand = deckEQ.bands[1]
+            midBand.filterType = .parametric
+            midBand.frequency = 1_200.0
+            midBand.bandwidth = 1.0
+            midBand.gain = 0.0
+            midBand.bypass = false
+
+            let hpfBand = deckEQ.bands[2]
+            hpfBand.filterType = .highPass
+            hpfBand.frequency = 25.0
+            hpfBand.bypass = true
+
+            let lpfBand = deckEQ.bands[3]
+            lpfBand.filterType = .lowPass
+            lpfBand.frequency = 18_000.0
+            lpfBand.bypass = true
+        }
+        for delay in [deckDelayA, deckDelayB] {
+            delay.delayTime = 0.35
+            delay.feedback = 34.0
+            delay.lowPassCutoff = 2_800.0
+            delay.wetDryMix = 0.0
+            delay.bypass = true
         }
 
         eqNode.bypass = true
@@ -525,6 +609,8 @@ final class AudioEngineController: @unchecked Sendable {
                 deckMixer.auAudioUnit.maximumFramesToRender,
                 deckEQA.auAudioUnit.maximumFramesToRender,
                 deckEQB.auAudioUnit.maximumFramesToRender,
+                deckDelayA.auAudioUnit.maximumFramesToRender,
+                deckDelayB.auAudioUnit.maximumFramesToRender,
                 timePitchA.auAudioUnit.maximumFramesToRender,
                 timePitchB.auAudioUnit.maximumFramesToRender
             ]
@@ -543,6 +629,8 @@ final class AudioEngineController: @unchecked Sendable {
             deckMixer,
             deckEQA,
             deckEQB,
+            deckDelayA,
+            deckDelayB,
             timePitchA,
             timePitchB,
             deckA,
@@ -594,6 +682,8 @@ final class AudioEngineController: @unchecked Sendable {
         engine.attach(timePitchB)
         engine.attach(deckEQA)
         engine.attach(deckEQB)
+        engine.attach(deckDelayA)
+        engine.attach(deckDelayB)
         engine.attach(deckMixer)
         engine.attach(eqNode)
         engine.attach(voiceNode)
@@ -603,10 +693,12 @@ final class AudioEngineController: @unchecked Sendable {
 
         engine.connect(deckA, to: timePitchA, format: format)
         engine.connect(timePitchA, to: deckEQA, format: format)
-        engine.connect(deckEQA, to: deckMixer, format: format)
+        engine.connect(deckEQA, to: deckDelayA, format: format)
+        engine.connect(deckDelayA, to: deckMixer, format: format)
         engine.connect(deckB, to: timePitchB, format: format)
         engine.connect(timePitchB, to: deckEQB, format: format)
-        engine.connect(deckEQB, to: deckMixer, format: format)
+        engine.connect(deckEQB, to: deckDelayB, format: format)
+        engine.connect(deckDelayB, to: deckMixer, format: format)
         engine.connect(deckMixer, to: eqNode, format: format)
         engine.connect(eqNode, to: voiceMixer, format: format)
         engine.connect(voiceNode, to: voiceCompressorNode, format: format)

@@ -59,9 +59,9 @@ final class PlaybackStore {
             }
         }
     }
-    var crossfadeEnabled: Bool {
+    var crossfadeMode: CrossfadeMode {
         didSet {
-            UserDefaults.standard.set(crossfadeEnabled, forKey: Self.crossfadeEnabledDefaultsKey)
+            UserDefaults.standard.set(crossfadeMode.rawValue, forKey: Self.crossfadeModeDefaultsKey)
             syncPipelineCrossfadeDuration()
         }
     }
@@ -119,6 +119,7 @@ final class PlaybackStore {
     private static let eqDefaultsKey = "kanagawa.eqConfiguration"
     private static let persistedPlaybackKey = "kanagawa.persistedPlayback"
     private static let crossfadeEnabledDefaultsKey = "kanagawa.crossfadeEnabled"
+    private static let crossfadeModeDefaultsKey = "kanagawa.crossfadeMode"
     private static let crossfadeDurationDefaultsKey = "kanagawa.crossfadeDurationSeconds"
     private static let crossfadeSkipSameAlbumDefaultsKey = "kanagawa.crossfadeSkipSameAlbum"
 
@@ -158,7 +159,14 @@ final class PlaybackStore {
             self.eqConfiguration = .default
         }
         let defaults = UserDefaults.standard
-        self.crossfadeEnabled = defaults.bool(forKey: Self.crossfadeEnabledDefaultsKey)
+        if let rawMode = defaults.string(forKey: Self.crossfadeModeDefaultsKey),
+           let parsedMode = CrossfadeMode(rawValue: rawMode) {
+            self.crossfadeMode = parsedMode
+        } else if defaults.bool(forKey: Self.crossfadeEnabledDefaultsKey) {
+            self.crossfadeMode = .auto
+        } else {
+            self.crossfadeMode = .off
+        }
         if defaults.object(forKey: Self.crossfadeDurationDefaultsKey) != nil {
             self.crossfadeDurationSeconds = min(max(defaults.double(forKey: Self.crossfadeDurationDefaultsKey), 1.0), 12.0)
         } else {
@@ -484,16 +492,18 @@ final class PlaybackStore {
     }
 
     private func syncPipelineCrossfadeDuration() {
+        let effectiveMode: CrossfadeMode = isDJModeActive ? .auto : crossfadeMode
         let effective = DJTransitionPlanner.effectiveCrossfadeDuration(
-            crossfadeEnabled: crossfadeEnabled,
+            mode: effectiveMode,
             configuredDuration: crossfadeDurationSeconds,
             skipSameAlbum: skipCrossfadeForSameAlbum,
             isDJModeActive: isDJModeActive,
             currentTrack: queueState.currentTrack,
             nextTrack: queueState.nextItem?.track
         )
-        let allowIntroSkip = isDJModeActive
+        let allowIntroSkip = effectiveMode == .auto
         Task { [pipeline] in
+            await pipeline.setCrossfadeMode(effectiveMode)
             await pipeline.setAllowIntroSkip(allowIntroSkip)
             await pipeline.setCrossfadeDuration(effective)
         }

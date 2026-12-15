@@ -158,8 +158,14 @@ public final class AppLogStore: Sendable {
         }
     }
 
-    public func exportText(header: String? = nil, minimumLevel: AppLogLevel = .debug) -> String {
-        let filtered = entries().filter { $0.level >= minimumLevel }
+    public func exportText(
+        header: String? = nil,
+        minimumLevel: AppLogLevel = .debug,
+        category: String? = nil
+    ) -> String {
+        let filtered = entries().filter { entry in
+            entry.level >= minimumLevel && (category == nil || entry.category == category)
+        }
         var lines: [String] = []
         if let header, !header.isEmpty {
             lines.append(header)
@@ -169,13 +175,17 @@ public final class AppLogStore: Sendable {
         return lines.joined(separator: "\n")
     }
 
-    public func writeExportFile(header: String? = nil, minimumLevel: AppLogLevel = .debug) throws -> URL {
+    public func writeExportFile(
+        header: String? = nil,
+        minimumLevel: AppLogLevel = .debug,
+        category: String? = nil
+    ) throws -> URL {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         let filename = "kanagawa-logs-\(formatter.string(from: Date())).txt"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
-        let text = exportText(header: header, minimumLevel: minimumLevel)
+        let text = exportText(header: header, minimumLevel: minimumLevel, category: category)
         try Data(text.utf8).write(to: url, options: .atomic)
         return url
     }

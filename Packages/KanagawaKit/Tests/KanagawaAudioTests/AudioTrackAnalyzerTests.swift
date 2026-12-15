@@ -560,3 +560,280 @@ import Testing
     #expect(decoded.mixInSeconds == 0)
     #expect(decoded.analyzedDurationSeconds == 0)
 }
+
+@Test func djTransitionPlannerRespectsCrossfadeModes() {
+    let aMin = MusicalKey(pitchClass: 9, isMinor: true)
+    let eMin = MusicalKey(pitchClass: 4, isMinor: true)
+
+    let outgoing = TrackAudioFeatures(
+        trackID: "out",
+        bpm: 124,
+        beatConfidence: 0.7,
+        beatOffsetSeconds: 0.1,
+        key: aMin,
+        leadingSilenceSeconds: 0.05
+    )
+    let incoming = TrackAudioFeatures(
+        trackID: "in",
+        bpm: 126,
+        beatConfidence: 0.7,
+        beatOffsetSeconds: 0.2,
+        key: eMin,
+        leadingSilenceSeconds: 0.05,
+        mixInSeconds: 14.0,
+        analyzedDurationSeconds: 60.0
+    )
+
+    let offPlan = DJTransitionPlanner.plan(
+        outgoing: outgoing,
+        incoming: incoming,
+        outgoingPosition: 180,
+        baseCrossfadeDuration: 7.0,
+        allowIntroSkip: true,
+        allowCreativeEffects: true,
+        crossfadeMode: .off
+    )
+    #expect(offPlan.durationSeconds == 0)
+
+    let timedPlan = DJTransitionPlanner.plan(
+        outgoing: outgoing,
+        incoming: incoming,
+        outgoingPosition: 180,
+        baseCrossfadeDuration: 7.0,
+        allowIntroSkip: true,
+        allowCreativeEffects: true,
+        crossfadeMode: .timed
+    )
+    #expect(timedPlan.mode == .cleanCrossfade)
+    #expect(timedPlan.durationSeconds == 7.0)
+    #expect(timedPlan.incomingInitialRate == 1.0)
+    #expect(!timedPlan.useBassSwap)
+    #expect(timedPlan.beatAlignmentDelaySeconds == 0)
+    #expect(timedPlan.incomingStartSeconds == 0)
+
+    let autoPlan = DJTransitionPlanner.plan(
+        outgoing: outgoing,
+        incoming: incoming,
+        outgoingPosition: 180,
+        baseCrossfadeDuration: 7.0,
+        allowIntroSkip: true,
+        allowCreativeEffects: true,
+        crossfadeMode: .auto
+    )
+    #expect(autoPlan.mode == .harmonicBeatBlend)
+    #expect(autoPlan.useBassSwap)
+    #expect(autoPlan.incomingStartSeconds == 14.0)
+    #expect(abs(autoPlan.incomingInitialRate - 1.0) > 0.001)
+}
+
+@Test func djTransitionPlannerConservativeCreativeModesAndMixFramesWork() {
+    let aMin = MusicalKey(pitchClass: 9, isMinor: true)
+    let eMin = MusicalKey(pitchClass: 4, isMinor: true)
+
+    // 1. Harmonic blend with creative mode splits the difference between decks.
+    let out120 = TrackAudioFeatures(
+        trackID: "out120",
+        bpm: 120,
+        beatConfidence: 0.75,
+        beatOffsetSeconds: 0,
+        key: aMin,
+        leadingSilenceSeconds: 0
+    )
+    let in126 = TrackAudioFeatures(
+        trackID: "in126",
+        bpm: 126,
+        beatConfidence: 0.75,
+        beatOffsetSeconds: 0,
+        key: eMin,
+        leadingSilenceSeconds: 0
+    )
+    let splitPlan = DJTransitionPlanner.plan(
+        outgoing: out120,
+        incoming: in126,
+        outgoingPosition: 120,
+        baseCrossfadeDuration: 8,
+        allowCreativeEffects: true
+    )
+    #expect(splitPlan.mode == .harmonicBeatBlend)
+    #expect(!splitPlan.reason.isEmpty)
+    #expect(splitPlan.outgoingTargetRate > 1.0 && splitPlan.outgoingTargetRate <= 1.03)
+    #expect(splitPlan.incomingInitialRate < 1.0 && splitPlan.incomingInitialRate > Float(120.0 / 126.0))
+    let lockedOutBPM = 120.0 * Double(splitPlan.outgoingTargetRate)
+    let lockedInBPM = 126.0 * Double(splitPlan.incomingInitialRate)
+    #expect(abs(lockedOutBPM - lockedInBPM) < 0.25)
+
+    let midBlendFrame = DJTransitionPlanner.mixFrame(progress: 0.65, plan: splitPlan)
+    #expect(midBlendFrame.outgoingMidDb < 0 && midBlendFrame.outgoingMidDb >= -3.5)
+    #expect(midBlendFrame.outgoingDelayWetMix == 0)
+    #expect(midBlendFrame.outgoingHighPassHz == nil)
+
+    // 2. Moderate BPM delta (~10%) picks conservative filterSweep when creative effects enabled.
+    let in132 = TrackAudioFeatures(
+        trackID: "in132",
+        bpm: 132,
+        beatConfidence: 0.75,
+        beatOffsetSeconds: 0,
+        key: eMin,
+        leadingSilenceSeconds: 0
+    )
+    let sweepPlan = DJTransitionPlanner.plan(
+        outgoing: out120,
+        incoming: in132,
+        outgoingPosition: 120,
+        baseCrossfadeDuration: 8,
+        allowCreativeEffects: true
+    )
+    #expect(sweepPlan.mode == .filterSweep)
+    #expect(sweepPlan.reason.contains("filter sweep"))
+    let sweepMid = DJTransitionPlanner.mixFrame(progress: 0.6, plan: sweepPlan)
+    #expect((sweepMid.outgoingHighPassHz ?? 0) > 100 && (sweepMid.outgoingHighPassHz ?? 9999) <= 1400)
+    #expect((sweepMid.incomingLowPassHz ?? 0) >= 1600 && (sweepMid.incomingLowPassHz ?? 0) <= 18000)
+
+    // 3. Large BPM jump (>14%) with confident outgoing beat picks conservative echoOut.
+    let in90 = TrackAudioFeatures(
+        trackID: "in90",
+        bpm: 90,
+        beatConfidence: 0.75,
+        beatOffsetSeconds: 0,
+        key: eMin,
+        leadingSilenceSeconds: 0
+    )
+    let echoPlan = DJTransitionPlanner.plan(
+        outgoing: out120,
+        incoming: in90,
+        outgoingPosition: 120,
+        baseCrossfadeDuration: 8,
+        allowCreativeEffects: true
+    )
+    #expect(echoPlan.mode == .echoOut)
+    #expect(echoPlan.reason.contains("echo-out"))
+    #expect(echoPlan.echoDelayTimeSeconds >= 0.22 && echoPlan.echoDelayTimeSeconds <= 0.45)
+    let echoMid = DJTransitionPlanner.mixFrame(progress: 0.55, plan: echoPlan)
+    #expect(echoMid.outgoingDelayWetMix > 0 && echoMid.outgoingDelayWetMix <= 26.0)
+    #expect((echoMid.outgoingHighPassHz ?? 0) > 25 && (echoMid.outgoingHighPassHz ?? 9999) <= 900)
+
+    // 4. Creative effects disabled leaves both as plain cleanCrossfade.
+    #expect(
+        DJTransitionPlanner.plan(
+            outgoing: out120,
+            incoming: in132,
+            outgoingPosition: 120,
+            baseCrossfadeDuration: 8,
+            allowCreativeEffects: false
+        ).mode == .cleanCrossfade
+    )
+    #expect(
+        DJTransitionPlanner.plan(
+            outgoing: out120,
+            incoming: in90,
+            outgoingPosition: 120,
+            baseCrossfadeDuration: 8,
+            allowCreativeEffects: false
+        ).mode == .cleanCrossfade
+    )
+}
+
+@Test func outroDetectorBeatlessDropVocalClashDownbeatAndEnergyArcWork() throws {
+    // 1. Beatless outro detector triggers when kick pulse drops in last 28s, resets if drums return.
+    var detector = OutroSilenceDetector()
+    let dur: TimeInterval = 180
+    for sec in stride(from: 20.0, through: 100.0, by: 5.0) {
+        detector.observe(ptsSeconds: sec, bufferDuration: 1.0, rmsDB: -14.0, trackDuration: dur, lowBandPulse: 0.12)
+    }
+    #expect(detector.detectedOutroStart == nil)
+
+    detector.observe(ptsSeconds: 156.0, bufferDuration: 1.5, rmsDB: -16.0, trackDuration: dur, lowBandPulse: 0.01)
+    #expect(detector.detectedOutroStart == nil)
+    detector.observe(ptsSeconds: 157.5, bufferDuration: 1.5, rmsDB: -16.0, trackDuration: dur, lowBandPulse: 0.01)
+    #expect(detector.detectedOutroStart == 156.0)
+
+    // False break: drums return strong -> resets.
+    detector.observe(ptsSeconds: 159.0, bufferDuration: 1.0, rmsDB: -14.0, trackDuration: dur, lowBandPulse: 0.10)
+    #expect(detector.detectedOutroStart == nil)
+
+    // 2. Vocal-clash avoidance shortens harmonic blend & deepens outgoing mid pocket to -5.5 dB.
+    let aMin = MusicalKey(pitchClass: 9, isMinor: true)
+    let out120 = TrackAudioFeatures(
+        trackID: "out_vocal",
+        bpm: 120,
+        beatConfidence: 0.8,
+        beatOffsetSeconds: 0,
+        key: aMin,
+        leadingSilenceSeconds: 0,
+        downbeatOffsetSeconds: 0.2
+    )
+    let inVocal = TrackAudioFeatures(
+        trackID: "in_vocal",
+        bpm: 120,
+        beatConfidence: 0.8,
+        beatOffsetSeconds: 0,
+        key: aMin,
+        leadingSilenceSeconds: 0,
+        downbeatOffsetSeconds: 0,
+        introVocalPresence: 0.72
+    )
+    let clashPlan = DJTransitionPlanner.plan(
+        outgoing: out120,
+        incoming: inVocal,
+        outgoingPosition: 101.2, // bar downbeats at 100.2, 102.2 -> delay = 1.0s
+        baseCrossfadeDuration: 8.0,
+        allowCreativeEffects: true,
+        outgoingVocalPresence: 0.65
+    )
+    #expect(clashPlan.mode == .harmonicBeatBlend)
+    #expect(clashPlan.vocalClashDetected)
+    #expect(clashPlan.durationSeconds <= 4.0)
+    #expect(abs(clashPlan.beatAlignmentDelaySeconds - 1.0) < 0.05)
+    #expect(!clashPlan.reason.isEmpty)
+    #expect(clashPlan.reason.contains("vocal clash avoided"))
+
+    let clashEndFrame = DJTransitionPlanner.mixFrame(progress: 1.0, plan: clashPlan)
+    #expect(abs(clashEndFrame.outgoingMidDb - (-5.5)) < 0.05)
+
+    // 3. Energy arc breaks ties smoothly when BPM and key are identical.
+    let anchor = TrackAudioFeatures(
+        trackID: "anchor",
+        bpm: 124,
+        beatConfidence: 0.8,
+        beatOffsetSeconds: 0,
+        key: aMin,
+        leadingSilenceSeconds: 0,
+        energy: 0.35
+    )
+    let chillLift = Track(id: "lift", title: "Lift", artist: "A")
+    let bangerJump = Track(id: "jump", title: "Jump", artist: "B")
+    let ordered = DJTransitionPlanner.orderHarmonically(
+        tracks: [bangerJump, chillLift],
+        anchor: anchor,
+        featuresByID: [
+            "lift": TrackAudioFeatures(
+                trackID: "lift",
+                bpm: 124,
+                beatConfidence: 0.8,
+                beatOffsetSeconds: 0,
+                key: aMin,
+                leadingSilenceSeconds: 0,
+                energy: 0.45
+            ),
+            "jump": TrackAudioFeatures(
+                trackID: "jump",
+                bpm: 124,
+                beatConfidence: 0.8,
+                beatOffsetSeconds: 0,
+                key: aMin,
+                leadingSilenceSeconds: 0,
+                energy: 0.92
+            )
+        ]
+    )
+    #expect(ordered.map(\.id) == ["lift", "jump"])
+
+    // 4. Legacy JSON without new fields decodes with sensible defaults.
+    let legacyJSON = """
+    {"trackID":"legacy2","bpm":120,"beatConfidence":0.8,"beatOffsetSeconds":0,"leadingSilenceSeconds":0,"analyzedAt":0}
+    """.data(using: .utf8)!
+    let decoded = try JSONDecoder().decode(TrackAudioFeatures.self, from: legacyJSON)
+    #expect(decoded.energy == 0.5)
+    #expect(decoded.downbeatOffsetSeconds == 0)
+    #expect(decoded.introVocalPresence == 0)
+}

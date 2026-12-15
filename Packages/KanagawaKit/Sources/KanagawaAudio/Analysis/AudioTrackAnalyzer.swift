@@ -3,7 +3,7 @@ import AVFAudio
 import Foundation
 import KanagawaCore
 
-/// Detects a sustained quiet outro tail in the closing window of a track so crossfades start before dead air.
+/// Detects quiet fade-outs and beatless drum exits in the closing window of a track so crossfades start before dead air.
 public struct OutroSilenceDetector: Sendable, Equatable {
     public let windowFromEndSeconds: TimeInterval
     public let thresholdDB: Float
@@ -13,6 +13,10 @@ public struct OutroSilenceDetector: Sendable, Equatable {
     public private(set) var detectedOutroStart: TimeInterval?
     private var quietRunStart: TimeInterval?
     private var quietRunDuration: TimeInterval = 0
+    private var beatlessRunStart: TimeInterval?
+    private var beatlessRunDuration: TimeInterval = 0
+    private var bodyLowBandPulse: Float = 0
+    private var bodyPulseSamples: Int = 0
 
     public init(
         windowFromEndSeconds: TimeInterval = 20.0,
@@ -30,11 +34,52 @@ public struct OutroSilenceDetector: Sendable, Equatable {
         ptsSeconds: TimeInterval,
         bufferDuration: TimeInterval,
         rmsDB: Float,
-        trackDuration: TimeInterval
+        trackDuration: TimeInterval,
+        lowBandPulse: Float? = nil
     ) {
-        guard trackDuration >= 25.0,
-              bufferDuration > 0,
-              ptsSeconds >= trackDuration - windowFromEndSeconds else {
+        guard trackDuration >= 25.0, bufferDuration > 0 else {
+            return
+        }
+
+        // Accumulate baseline kick/low-band pulse from the steady mid-body of longer tracks.
+        if trackDuration >= 45.0,
+           let pulse = lowBandPulse,
+           ptsSeconds >= 15.0,
+           ptsSeconds < trackDuration - 32.0 {
+            if bodyPulseSamples == 0 {
+                bodyLowBandPulse = pulse
+            } else {
+                bodyLowBandPulse = bodyLowBandPulse * 0.92 + pulse * 0.08
+            }
+            bodyPulseSamples += 1
+        }
+
+        // Check beatless outro (drums dropping out) in the closing 28s.
+        if trackDuration >= 45.0,
+           ptsSeconds >= trackDuration - 28.0,
+           let pulse = lowBandPulse,
+           bodyPulseSamples >= 10,
+           bodyLowBandPulse > 0.008 {
+            if pulse <= bodyLowBandPulse * 0.22 {
+                if beatlessRunStart == nil {
+                    beatlessRunStart = ptsSeconds
+                }
+                beatlessRunDuration += bufferDuration
+                if beatlessRunDuration >= 2.5, detectedOutroStart == nil {
+                    detectedOutroStart = beatlessRunStart
+                }
+            } else {
+                beatlessRunStart = nil
+                beatlessRunDuration = 0
+                if detectedOutroStart != nil,
+                   pulse >= bodyLowBandPulse * 0.50,
+                   quietRunDuration == 0 {
+                    detectedOutroStart = nil
+                }
+            }
+        }
+
+        guard ptsSeconds >= trackDuration - windowFromEndSeconds else {
             return
         }
 
@@ -49,7 +94,7 @@ public struct OutroSilenceDetector: Sendable, Equatable {
         } else {
             quietRunStart = nil
             quietRunDuration = 0
-            if detectedOutroStart != nil, rmsDB >= resetLoudThresholdDB {
+            if detectedOutroStart != nil, rmsDB >= resetLoudThresholdDB, beatlessRunDuration == 0 {
                 detectedOutroStart = nil
             }
         }
@@ -90,6 +135,55 @@ public enum AudioTrackAnalyzer {
 
     public static func isSilentBuffer(_ buffer: AVAudioPCMBuffer, thresholdDB: Float = -45.0) -> Bool {
         rmsDB(of: buffer) < thresholdDB
+    }
+
+    /// Lightweight low-band (< 160 Hz) RMS energy of a live PCM buffer for beatless-outro detection.
+    public static func lowBandPulse(of buffer: AVAudioPCMBuffer) -> Float {
+        let mono = extractMonoSamples(from: buffer, decimationFactor: 2)
+        let rate = buffer.format.sampleRate / 2.0
+        guard !mono.isEmpty, rate > 0 else { return 0 }
+        let dt = 1.0 / rate
+        let rc = 1.0 / (2.0 * Double.pi * 160.0)
+        let alpha = Float(dt / (rc + dt))
+        var lp: Float = 0
+        var sumSq: Double = 0
+        for s in mono {
+            lp += alpha * (s - lp)
+            sumSq += Double(lp * lp)
+        }
+        return Float(sqrt(sumSq / Double(mono.count)))
+    }
+
+    /// Lightweight vocal-presence heuristic (300–3,400 Hz energy ratio, 0...1) on a live PCM buffer.
+    public static func vocalPresence(of buffer: AVAudioPCMBuffer) -> Double {
+        guard rmsDB(of: buffer) >= -36.0 else { return 0 }
+        let mono = extractMonoSamples(from: buffer, decimationFactor: 2)
+        let rate = buffer.format.sampleRate / 2.0
+        guard mono.count >= 64, rate > 0 else { return 0 }
+
+        let dt = 1.0 / rate
+        let hpRC = 1.0 / (2.0 * Double.pi * 300.0)
+        let hpAlpha = Float(hpRC / (hpRC + dt))
+        let lpRC = 1.0 / (2.0 * Double.pi * 3_400.0)
+        let lpAlpha = Float(dt / (lpRC + dt))
+
+        var hpPrevOut: Float = 0
+        var hpPrevIn: Float = 0
+        var lpPrev: Float = 0
+        var totalEnergy: Double = 0
+        var vocalEnergy: Double = 0
+
+        for x in mono {
+            let hp = hpAlpha * (hpPrevOut + x - hpPrevIn)
+            hpPrevIn = x
+            hpPrevOut = hp
+            lpPrev += lpAlpha * (hp - lpPrev)
+            totalEnergy += Double(x * x)
+            vocalEnergy += Double(lpPrev * lpPrev)
+        }
+        guard totalEnergy > 1e-8 else { return 0 }
+        let ratio = vocalEnergy / totalEnergy
+        return min(max((ratio - 0.18) / 0.55, 0.0), 1.0)
     }
 
     public static func extractMonoSamples(from buffer: AVAudioPCMBuffer, decimationFactor: Int = 2) -> [Float] {
@@ -193,6 +287,10 @@ public enum AudioTrackAnalyzer {
         frameRMSDB.reserveCapacity(frameCount)
         var frameLowFlux = [Double]()
         frameLowFlux.reserveCapacity(frameCount)
+        var frameVocalScore = [Double]()
+        frameVocalScore.reserveCapacity(frameCount)
+        var frameHighRatio = [Double]()
+        frameHighRatio.reserveCapacity(frameCount)
         var frameChroma = [Double](repeating: 0, count: frameCount * 12)
 
         let binHz = sampleRate / Double(fftSize)
@@ -200,6 +298,12 @@ public enum AudioTrackAnalyzer {
         let maxBin = min(halfN - 1, Int(floor(2000.0 / binHz)))
         let lowMinBin = max(1, Int(ceil(40.0 / binHz)))
         let lowMaxBin = min(halfN - 1, Int(floor(180.0 / binHz)))
+        let vocalMinBin = max(1, Int(ceil(300.0 / binHz)))
+        let vocalMaxBin = min(halfN - 1, Int(floor(3_400.0 / binHz)))
+        let midFullMinBin = max(1, Int(ceil(60.0 / binHz)))
+        let midFullMaxBin = min(halfN - 1, Int(floor(8_000.0 / binHz)))
+        let highMinBin = max(1, Int(ceil(2_000.0 / binHz)))
+        let highMaxBin = min(halfN - 1, Int(floor(8_000.0 / binHz)))
 
         var binPitchClasses = [Int](repeating: 0, count: halfN)
         if minBin <= maxBin {
@@ -257,6 +361,42 @@ public enum AudioTrackAnalyzer {
             flux.append(frameFlux)
             frameLowFlux.append(lowBandFlux)
 
+            var fullEnergy: Double = 0
+            if midFullMinBin <= midFullMaxBin {
+                for bin in midFullMinBin...midFullMaxBin {
+                    let m = Double(magnitudes[bin])
+                    fullEnergy += m * m
+                }
+            }
+            var vocalEnergy: Double = 0
+            var vocalMagSum: Double = 0
+            var vocalMagMax: Double = 0
+            if rmsDB >= -36.0, vocalMinBin <= vocalMaxBin, fullEnergy > 1e-8 {
+                for bin in vocalMinBin...vocalMaxBin {
+                    let m = Double(magnitudes[bin])
+                    vocalEnergy += m * m
+                    vocalMagSum += m
+                    if m > vocalMagMax { vocalMagMax = m }
+                }
+                let vocalRatio = vocalEnergy / fullEnergy
+                let vocalMean = vocalMagSum / Double(max(1, vocalMaxBin - vocalMinBin + 1))
+                let peakiness = vocalMean > 1e-8 ? min(1.0, (vocalMagMax / vocalMean) / 6.0) : 0
+                frameVocalScore.append(min(max((vocalRatio * peakiness - 0.08) / 0.45, 0), 1))
+            } else {
+                frameVocalScore.append(0)
+            }
+
+            var highEnergy: Double = 0
+            if highMinBin <= highMaxBin, fullEnergy > 1e-8 {
+                for bin in highMinBin...highMaxBin {
+                    let m = Double(magnitudes[bin])
+                    highEnergy += m * m
+                }
+                frameHighRatio.append(highEnergy / fullEnergy)
+            } else {
+                frameHighRatio.append(0)
+            }
+
             if minBin <= maxBin {
                 let rowOffset = frameIndex * 12
                 for bin in minBin...maxBin {
@@ -299,19 +439,56 @@ public enum AudioTrackAnalyzer {
             beatOffsetSeconds = bodyBeatOffset
         }
 
+        let downbeatOffsetSeconds = estimateDownbeatOffset(
+            bpm: bpm,
+            confidence: confidence,
+            beatOffsetSeconds: beatOffsetSeconds,
+            flux: flux,
+            frameLowFlux: frameLowFlux,
+            bodyStartFrame: bodyStartFrame,
+            frameRate: frameRate
+        )
+
         let mixInSeconds: Double
         if rawEntrySecond >= 6 {
             if bpm > 0 && confidence >= 0.25 {
                 let period = 60.0 / bpm
+                let barPeriod = period * 4.0
                 let rawTarget = Double(rawEntrySecond)
-                let snapped = beatOffsetSeconds + ((rawTarget - beatOffsetSeconds) / period).rounded() * period
-                mixInSeconds = min(55.0, max(6.0, snapped))
+                let snappedDownbeat = downbeatOffsetSeconds + ((rawTarget - downbeatOffsetSeconds) / barPeriod).rounded() * barPeriod
+                if abs(snappedDownbeat - rawTarget) <= 1.5 {
+                    mixInSeconds = min(55.0, max(6.0, snappedDownbeat))
+                } else {
+                    let snappedBeat = beatOffsetSeconds + ((rawTarget - beatOffsetSeconds) / period).rounded() * period
+                    mixInSeconds = min(55.0, max(6.0, snappedBeat))
+                }
             } else {
                 mixInSeconds = min(55.0, Double(rawEntrySecond))
             }
         } else {
             mixInSeconds = 0
         }
+
+        let vocalWindowStart = min(frameCount - 1, Int((mixInSeconds * frameRate).rounded()))
+        let vocalWindowEnd = min(frameCount, vocalWindowStart + Int((8.0 * frameRate).rounded()))
+        let introVocalPresence: Double
+        if vocalWindowStart < vocalWindowEnd {
+            let sortedVocals = frameVocalScore[vocalWindowStart..<vocalWindowEnd].sorted()
+            let idx = min(sortedVocals.count - 1, Int(floor(Double(sortedVocals.count - 1) * 0.75)))
+            introVocalPresence = sortedVocals[idx]
+        } else {
+            introVocalPresence = 0
+        }
+
+        let bodyRMSSlice = frameRMSDB[bodyStartFrame..<frameCount].sorted()
+        let bodyRMSMedian = bodyRMSSlice.isEmpty ? Float(-24.0) : bodyRMSSlice[bodyRMSSlice.count / 2]
+        let bodyFluxMean = flux[bodyStartFrame..<frameCount].reduce(0, +) / Double(max(1, frameCount - bodyStartFrame))
+        let bodyHighMean = frameHighRatio[bodyStartFrame..<frameCount].reduce(0, +) / Double(max(1, frameCount - bodyStartFrame))
+
+        let rmsNorm = min(max((Double(bodyRMSMedian) + 26.0) / 18.0, 0.0), 1.0)
+        let fluxNorm = min(max(bodyFluxMean / 35.0, 0.0), 1.0)
+        let brightNorm = min(max(bodyHighMean * 2.5, 0.0), 1.0)
+        let energy = min(max(rmsNorm * 0.50 + fluxNorm * 0.30 + brightNorm * 0.20, 0.0), 1.0)
 
         return TrackAudioFeatures(
             trackID: trackID,
@@ -321,8 +498,62 @@ public enum AudioTrackAnalyzer {
             key: key,
             leadingSilenceSeconds: leadingSilence,
             mixInSeconds: mixInSeconds,
-            analyzedDurationSeconds: analyzedDuration
+            analyzedDurationSeconds: analyzedDuration,
+            energy: energy,
+            downbeatOffsetSeconds: downbeatOffsetSeconds,
+            introVocalPresence: introVocalPresence
         )
+    }
+
+    private static func estimateDownbeatOffset(
+        bpm: Double,
+        confidence: Double,
+        beatOffsetSeconds: Double,
+        flux: [Double],
+        frameLowFlux: [Double],
+        bodyStartFrame: Int,
+        frameRate: Double
+    ) -> Double {
+        guard bpm > 0, confidence >= 0.25, frameRate > 0, flux.count == frameLowFlux.count else {
+            return beatOffsetSeconds
+        }
+        let period = 60.0 / bpm
+        let barPeriod = period * 4.0
+        let bodyStartTime = Double(bodyStartFrame) / frameRate
+        let totalTime = Double(flux.count) / frameRate
+        guard totalTime - bodyStartTime >= barPeriod else {
+            return beatOffsetSeconds
+        }
+
+        var slotScores = [Double](repeating: 0, count: 4)
+        for slot in 0..<4 {
+            var t = beatOffsetSeconds + Double(slot) * period
+            while t < bodyStartTime {
+                t += barPeriod
+            }
+            var slotSum = 0.0
+            var count = 0
+            while t < totalTime {
+                let centerFrame = Int((t * frameRate).rounded())
+                let lo = max(bodyStartFrame, centerFrame - 1)
+                let hi = min(flux.count - 1, centerFrame + 1)
+                var peak = 0.0
+                if lo <= hi {
+                    for f in lo...hi {
+                        peak = max(peak, flux[f] + frameLowFlux[f] * 1.5)
+                    }
+                }
+                slotSum += peak
+                count += 1
+                t += barPeriod
+            }
+            slotScores[slot] = count > 0 ? slotSum / Double(count) : 0
+        }
+
+        let bestSlot = (0..<4).max { slotScores[$0] < slotScores[$1] } ?? 0
+        let rawDownbeat = beatOffsetSeconds + Double(bestSlot) * period
+        return ((rawDownbeat.truncatingRemainder(dividingBy: barPeriod)) + barPeriod)
+            .truncatingRemainder(dividingBy: barPeriod)
     }
 
     static func detectMixInSeconds(

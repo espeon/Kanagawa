@@ -388,6 +388,8 @@ public struct DJAgent: Sendable {
                 if let key = f.key {
                     tags.append(key.camelotCode)
                 }
+                let energyLabel = f.energy < 0.35 ? "low energy" : (f.energy >= 0.68 ? "high energy" : "mid energy")
+                tags.append(energyLabel)
                 if !tags.isEmpty {
                     audioPart = " | \(tags.joined(separator: " · "))"
                 }
@@ -437,6 +439,7 @@ public struct DJAgent: Sendable {
         - When Transition mode is continuation, keep the set either on the current theme/vibe or a smooth adjacent pivot (never jarring genre whiplash like metal -> pop/holiday) unless Active user direction explicitly asks for a sudden change.
         - Stay grounded in the listener's demonstrated taste (their personalized For You mixes, Albums for You, Daily Discover, recent plays, and liked songs). Never pick generic global chart hits, seasonal/holiday novelty tracks, or mainstream filler that doesn't fit the rest of the listener's personalized candidates unless explicitly requested.
         - Aim for artist variety (generally at most 1-2 tracks by the same artist, or up to 3 in a 10-12 track set) while keeping a cohesive vibe.
+        - Shape a natural energy arc across the set (ease in, build, peak, and breathe) instead of jumping erratically between mellow and intense tracks.
         - Skip covers, remixes, mashups, karaoke, tribute versions, UGC/unofficial reuploads, "slowed + reverb" / "sped up" / "nightcore" / "type beat" / "1 hour" edits, and AI-generated / Suno-style slop unless the user explicitly asked for them. Avoid obviously fake, gimmicky, or SEO-stuffed artist names and prefer authentic artists and official album/single releases.
         - Keep intro_script punchy and brief (under 25 words): mention the vibe or highlight 1-2 artists, and do NOT recite the full tracklist or read every song title aloud. You may optionally use inline expression tags like [chuckle] sparingly.
         """

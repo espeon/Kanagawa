@@ -45,6 +45,7 @@ public actor AudioPipeline {
     private var progressTask: Task<Void, Never>?
 
     private var crossfadeDuration: TimeInterval = 0
+    private var crossfadeMode: CrossfadeMode = .auto
     private var allowIntroSkip = false
     private var queuedNextStream: ResolvedStream?
     private var crossfadeTask: Task<Void, Never>?
@@ -67,6 +68,7 @@ public actor AudioPipeline {
     private var activeAnalysis: PCMAnalysisAccumulator?
     private var standbyAnalysis: PCMAnalysisAccumulator?
     private var activeOutroDetector = OutroSilenceDetector()
+    private var outgoingTailVocalPresence: Double = 0
     private var preAnalysisTask: Task<Void, Never>?
     private var rateEaseTask: Task<Void, Never>?
 
@@ -179,6 +181,7 @@ public actor AudioPipeline {
         engineController.setDeckFadeGain(1.0, on: engineController.activeDeck)
 
         activeOutroDetector = OutroSilenceDetector()
+        outgoingTailVocalPresence = 0
         activeAnalysis = await featuresCache.features(for: trackID) == nil
             ? PCMAnalysisAccumulator(trackID: trackID, sampleRate: 24_000)
             : nil
@@ -221,6 +224,13 @@ public actor AudioPipeline {
     public func setCrossfadeDuration(_ seconds: TimeInterval) {
         crossfadeDuration = min(max(seconds, 0), 12)
         if crossfadeDuration <= 0, isCrossfading {
+            cancelCrossfade()
+        }
+    }
+
+    public func setCrossfadeMode(_ mode: CrossfadeMode) {
+        crossfadeMode = mode
+        if mode == .off, isCrossfading {
             cancelCrossfade()
         }
     }
@@ -291,6 +301,7 @@ public actor AudioPipeline {
         inFlightDuration = 0
         remainingCodecDelaySamples = 0
         activeOutroDetector = OutroSilenceDetector()
+        outgoingTailVocalPresence = 0
 
         engineController.stop(deck: engineController.activeDeck)
         currentDecoder?.reset()
@@ -320,6 +331,7 @@ public actor AudioPipeline {
         currentDuration = 0
         activeAnalysis = nil
         activeOutroDetector = OutroSilenceDetector()
+        outgoingTailVocalPresence = 0
         isPaused = false
         engineController.stop()
     }
@@ -581,8 +593,13 @@ public actor AudioPipeline {
                         ptsSeconds: packet.ptsSeconds,
                         bufferDuration: bufferDuration,
                         rmsDB: AudioTrackAnalyzer.rmsDB(of: pcm),
-                        trackDuration: currentDuration
+                        trackDuration: currentDuration,
+                        lowBandPulse: AudioTrackAnalyzer.lowBandPulse(of: pcm)
                     )
+                    if currentDuration - packet.ptsSeconds <= 15.0 {
+                        let chunkVocal = AudioTrackAnalyzer.vocalPresence(of: pcm)
+                        outgoingTailVocalPresence = outgoingTailVocalPresence * 0.75 + chunkVocal * 0.25
+                    }
                 }
 
                 let isFirstActiveBuffer = stillActive && !hasStartedPlayback
@@ -746,6 +763,13 @@ public actor AudioPipeline {
         )
     }
 
+    private static func describeFeatures(_ f: TrackAudioFeatures?) -> String {
+        guard let f else { return "unanalyzed" }
+        let bpmText = f.bpm > 0 ? "\(Int(f.bpm.rounded())) BPM (conf \(String(format: "%.2f", f.beatConfidence)))" : "no-bpm"
+        let keyText = f.key?.camelotCode ?? "?"
+        return "\(bpmText) \(keyText) E=\(String(format: "%.2f", f.energy)) mixIn=\(String(format: "%.1f", f.mixInSeconds))s voc=\(String(format: "%.2f", f.introVocalPresence))"
+    }
+
     private func runAnalysisTask(trackID: String, samples: [Float], sampleRate: Double) {
         let cache = featuresCache
         Task.detached(priority: .utility) {
@@ -755,6 +779,11 @@ public actor AudioPipeline {
                 trackID: trackID
             )
             await cache.store(features)
+            AppLogStore.shared.log(
+                "Analyzed \(features.trackID): \(Self.describeFeatures(features)) (window=\(String(format: "%.0f", features.analyzedDurationSeconds))s)",
+                level: .info,
+                category: "Mix"
+            )
         }
     }
 
@@ -838,6 +867,11 @@ public actor AudioPipeline {
                 trackID: stream.trackID
             )
             await featuresCache.store(features)
+            AppLogStore.shared.log(
+                "Analyzed \(features.trackID): \(Self.describeFeatures(features)) (window=\(String(format: "%.0f", features.analyzedDurationSeconds))s)",
+                level: .info,
+                category: "Mix"
+            )
             return features
         } catch {
             // Best-effort background pre-analysis; live playback still succeeds without it.
@@ -884,17 +918,28 @@ public actor AudioPipeline {
                         incoming: inFeatures,
                         outgoingPosition: currentPosition,
                         baseCrossfadeDuration: crossfadeDuration,
-                        allowIntroSkip: allowIntroSkip
+                        allowIntroSkip: allowIntroSkip,
+                        allowCreativeEffects: allowIntroSkip,
+                        crossfadeMode: crossfadeMode,
+                        outgoingVocalPresence: outgoingTailVocalPresence
                     )
                     let defaultFadeStart = currentDuration - previewPlan.durationSeconds
-                    let targetFadeStart: TimeInterval = if let outroStart = activeOutroDetector.detectedOutroStart {
-                        min(defaultFadeStart, max(currentDuration - 18.0, outroStart))
+                    let targetFadeStart: TimeInterval = if crossfadeMode == .auto,
+                                                           let outroStart = activeOutroDetector.detectedOutroStart {
+                        min(defaultFadeStart, max(currentDuration - 24.0, outroStart))
                     } else {
                         defaultFadeStart
                     }
                     let remaining = currentDuration - currentPosition
                     if previewPlan.durationSeconds > 0,
                        currentPosition >= targetFadeStart - 1.5 && remaining > 0.6 {
+                        if targetFadeStart < defaultFadeStart - 0.5 {
+                            AppLogStore.shared.log(
+                                "Outro trigger \(trackID): fadeAt=\(String(format: "%.1f", targetFadeStart))s (default=\(String(format: "%.1f", defaultFadeStart))s, dur=\(String(format: "%.1f", currentDuration))s)",
+                                level: .info,
+                                category: "Mix"
+                            )
+                        }
                         crossfadeTask = Task { [weak self] in
                             await self?.performCrossfade(
                                 fromTrackID: trackID,
@@ -969,7 +1014,10 @@ public actor AudioPipeline {
                 incoming: incomingFeatures,
                 outgoingPosition: currentPosition,
                 baseCrossfadeDuration: crossfadeDuration,
-                allowIntroSkip: allowIntroSkip
+                allowIntroSkip: allowIntroSkip,
+                allowCreativeEffects: allowIntroSkip,
+                crossfadeMode: crossfadeMode,
+                outgoingVocalPresence: outgoingTailVocalPresence
             )
 
             let standbyTargetStart: TimeInterval = (
@@ -992,9 +1040,13 @@ public actor AudioPipeline {
             )
             engineController.setDeckFadeGain(0.0, on: incomingDeck)
             engineController.setDeckPlaybackRate(plan.incomingInitialRate, on: incomingDeck)
-            engineController.setDeckLowShelfGain(plan.useBassSwap ? -18.0 : 0.0, on: incomingDeck)
             engineController.setDeckFadeGain(1.0, on: outgoingDeck)
-            engineController.setDeckLowShelfGain(0.0, on: outgoingDeck)
+            applyMixFrame(
+                DJTransitionPlanner.mixFrame(progress: 0, plan: plan),
+                outgoingDeck: outgoingDeck,
+                incomingDeck: incomingDeck,
+                echoDelayTime: plan.echoDelayTimeSeconds
+            )
 
             standbyFeederTask = Task { [weak self] in
                 await self?.runFeederLoop(
@@ -1098,6 +1150,7 @@ public actor AudioPipeline {
             pendingSeekTarget = 0
             remainingCodecDelaySamples = 0
             activeOutroDetector = OutroSilenceDetector()
+            outgoingTailVocalPresence = 0
             activeAnalysis = promotedAnalysis
 
             standbyFeederTask = nil
@@ -1114,9 +1167,9 @@ public actor AudioPipeline {
             isCrossfading = false
 
             AppLogStore.shared.log(
-                "Crossfade \(plan.mode.rawValue) \(fromTrackID) -> \(nextStream.trackID) dur=\(String(format: "%.1f", rampDuration))s rate=\(String(format: "%.3f", plan.incomingInitialRate)) mixIn=\(String(format: "%.1f", promotedStartPTS))s",
-                level: .debug,
-                category: "AudioPipeline"
+                "Transition \(plan.mode.rawValue) [\(fromTrackID) -> \(nextStream.trackID)] dur=\(String(format: "%.1f", rampDuration))s outRate=\(String(format: "%.3f", plan.outgoingTargetRate)) inRate=\(String(format: "%.3f", plan.incomingInitialRate)) align=\(String(format: "%.2f", plan.beatAlignmentDelaySeconds))s mixIn=\(String(format: "%.1f", promotedStartPTS))s clash=\(plan.vocalClashDetected) (outVoc=\(String(format: "%.2f", outgoingTailVocalPresence))) echo=\(String(format: "%.2f", plan.echoDelayTimeSeconds))s | \(plan.reason) | out=(\(Self.describeFeatures(outgoingFeatures))) -> in=(\(Self.describeFeatures(incomingFeatures)))",
+                level: .info,
+                category: "Mix"
             )
 
             fadeOutTask = Task { [weak self] in
@@ -1191,10 +1244,15 @@ public actor AudioPipeline {
             let gains = AudioEngineController.equalPowerGains(progress: progress)
             engineController.setDeckFadeGain(gains.outgoing, on: outgoingDeck)
             engineController.setDeckFadeGain(gains.incoming, on: incomingDeck)
-            if plan.useBassSwap {
-                let eqGains = DJTransitionPlanner.bassSwapGains(progress: progress, mode: plan.mode)
-                engineController.setDeckLowShelfGain(eqGains.outgoingLowDb, on: outgoingDeck)
-                engineController.setDeckLowShelfGain(eqGains.incomingLowDb, on: incomingDeck)
+            let frame = DJTransitionPlanner.mixFrame(progress: progress, plan: plan)
+            applyMixFrame(
+                frame,
+                outgoingDeck: outgoingDeck,
+                incomingDeck: incomingDeck,
+                echoDelayTime: plan.echoDelayTimeSeconds
+            )
+            if abs(plan.outgoingTargetRate - 1.0) > 0.001 {
+                engineController.setDeckPlaybackRate(frame.outgoingRate, on: outgoingDeck)
             }
         }
 
@@ -1215,12 +1273,35 @@ public actor AudioPipeline {
         engineController.stop(deck: outgoingDeck)
         engineController.setDeckFadeGain(1.0, on: incomingDeck)
         engineController.setDeckLowShelfGain(0.0, on: incomingDeck)
+        engineController.setDeckMidGain(0.0, on: incomingDeck)
+        engineController.setDeckHighPass(frequencyHz: nil, on: incomingDeck)
+        engineController.setDeckLowPass(frequencyHz: nil, on: incomingDeck)
+        engineController.setDeckEchoDelay(delayTime: 0, wetDryMix: 0, on: incomingDeck)
 
         if abs(plan.incomingInitialRate - 1.0) > 0.002 {
             easeDeckRateToUnity(deck: incomingDeck, from: plan.incomingInitialRate, generation: activeGeneration)
         } else {
             engineController.setDeckPlaybackRate(1.0, on: incomingDeck)
         }
+    }
+
+    private func applyMixFrame(
+        _ frame: DJTransitionMixFrame,
+        outgoingDeck: DeckID,
+        incomingDeck: DeckID,
+        echoDelayTime: TimeInterval
+    ) {
+        engineController.setDeckLowShelfGain(frame.outgoingLowDb, on: outgoingDeck)
+        engineController.setDeckLowShelfGain(frame.incomingLowDb, on: incomingDeck)
+        engineController.setDeckMidGain(frame.outgoingMidDb, on: outgoingDeck)
+        engineController.setDeckMidGain(frame.incomingMidDb, on: incomingDeck)
+        engineController.setDeckHighPass(frequencyHz: frame.outgoingHighPassHz, on: outgoingDeck)
+        engineController.setDeckLowPass(frequencyHz: frame.incomingLowPassHz, on: incomingDeck)
+        engineController.setDeckEchoDelay(
+            delayTime: echoDelayTime,
+            wetDryMix: frame.outgoingDelayWetMix,
+            on: outgoingDeck
+        )
     }
 
     private func updateMeasuredPosition() {

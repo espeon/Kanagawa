@@ -290,6 +290,11 @@ final class DJStore {
             currentTheme = plan.theme
             currentSetTrackIDs = tracks.map(\.id)
             recordTheme(plan.theme)
+            AppLogStore.shared.log(
+                "Planned set '\(plan.theme)' (\(tracks.count) tracks): \(tracks.map { "\($0.title) — \($0.artist)" }.joined(separator: " | "))",
+                level: .info,
+                category: "DJ"
+            )
 
             let allowSetIntros = voiceConfig.breakSpeechMode.allowsSetIntros
             let audio: Data? = allowSetIntros ? await synthesizeVoiceQuietly(text: plan.introScript) : nil
@@ -396,6 +401,11 @@ final class DJStore {
         if sessionSkippedTracks.count > 8 {
             sessionSkippedTracks.removeFirst(sessionSkippedTracks.count - 8)
         }
+        AppLogStore.shared.log(
+            "Feedback quick-skip at \(Int(position.rounded()))s: \(track.title) — \(track.artist)",
+            level: .info,
+            category: "DJ"
+        )
     }
 
     func handleTrackRated(_ track: Track, rating: TrackRating) {
@@ -409,6 +419,11 @@ final class DJStore {
             if sessionLikedTracks.count > 8 {
                 sessionLikedTracks.removeFirst(sessionLikedTracks.count - 8)
             }
+            AppLogStore.shared.log(
+                "Feedback liked: \(track.title) — \(track.artist)",
+                level: .info,
+                category: "DJ"
+            )
         case .disliked:
             sessionLikedTracks.removeAll { $0.id == track.id }
             sessionDislikedTracks.removeAll { $0.id == track.id }
@@ -416,6 +431,11 @@ final class DJStore {
             if sessionDislikedTracks.count > 8 {
                 sessionDislikedTracks.removeFirst(sessionDislikedTracks.count - 8)
             }
+            AppLogStore.shared.log(
+                "Feedback disliked: \(track.title) — \(track.artist)",
+                level: .info,
+                category: "DJ"
+            )
         case .indifferent:
             break
         }
@@ -580,8 +600,18 @@ final class DJStore {
             if script.isEmpty {
                 tracksSinceLastTalk = 0
                 nextInterludeAfterTracks = Int.random(in: 4...5)
+                AppLogStore.shared.log(
+                    "Interlude skipped before '\(upcomingTrack.title)' (letting music breathe)",
+                    level: .info,
+                    category: "DJ"
+                )
                 return
             }
+            AppLogStore.shared.log(
+                "Interlude queued before '\(upcomingTrack.title)': \"\(script)\"",
+                level: .info,
+                category: "DJ"
+            )
             let audio = await synthesizeVoiceQuietly(text: script)
             guard !Task.isCancelled else { return }
             prefetchedInterludeByTrackID.removeAll()
@@ -659,6 +689,11 @@ final class DJStore {
             prefetchedIntroByFirstTrackID.removeAll()
             prefetchedIntroByFirstTrackID[first.id] = (plan: plan, trackIDs: tracks.map(\.id), audio: nil)
             playbackStore.appendToQueue(tracks)
+            AppLogStore.shared.log(
+                "Prefetched set '\(plan.theme)' (\(tracks.count) tracks): \(tracks.map { "\($0.title) — \($0.artist)" }.joined(separator: " | "))",
+                level: .info,
+                category: "DJ"
+            )
 
             guard voiceConfig.breakSpeechMode.allowsSetIntros else { return }
             let audio = await synthesizeVoiceQuietly(text: plan.introScript)
@@ -991,6 +1026,8 @@ final class DJStore {
             return await gatherCandidates(bucket: nextBucketIndex())
         }
 
+        AppLogStore.shared.log("Seed strategy: \(strategy.label)", level: .info, category: "DJ")
+
         var collected: [Track] = []
         var sources: [String: String] = [:]
         var seen = Set<String>()
@@ -1153,6 +1190,11 @@ final class DJStore {
                self.playbackStore.reorderUpcomingPrefix(with: reordered) {
                 let prefixCount = max(0, self.currentSetTrackIDs.count - 1)
                 self.currentSetTrackIDs = [anchorTrack.id] + self.playbackStore.queueState.upNext.prefix(prefixCount).map(\.track.id)
+                AppLogStore.shared.log(
+                    "Reordered next \(reordered.count) tracks for flow: \(window.map(\.title).joined(separator: " -> ")) => \(reordered.map(\.title).joined(separator: " -> "))",
+                    level: .info,
+                    category: "DJ"
+                )
             }
         }
     }

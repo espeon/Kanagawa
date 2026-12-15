@@ -53,10 +53,20 @@ struct LogsView: View {
     @State private var entries: [AppLogEntry] = []
     @State private var searchText = ""
     @State private var filterLevel: LogFilterLevel = .all
+    @State private var selectedCategory: String?
     @State private var copiedFeedback = false
     @State private var shareFileURL: URL?
     @State private var isExporting = false
     @State private var exportDocument = PlainTextLogDocument(text: "")
+
+    private static let priorityCategories = ["Mix", "DJ", "Playback", "AudioPipeline", "SwiftyTube"]
+
+    private var availableCategories: [String] {
+        let present = Set(entries.map(\.category))
+        let prioritized = Self.priorityCategories.filter { present.contains($0) }
+        let rest = present.subtracting(prioritized).sorted()
+        return prioritized + rest
+    }
 
     private var filteredEntries: [AppLogEntry] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -64,6 +74,7 @@ struct LogsView: View {
             .reversed()
             .filter { entry in
                 guard entry.level >= filterLevel.appLogLevel else { return false }
+                if let selectedCategory, entry.category != selectedCategory { return false }
                 guard !query.isEmpty else { return true }
                 return entry.message.localizedCaseInsensitiveContains(query)
                     || entry.category.localizedCaseInsensitiveContains(query)
@@ -86,21 +97,31 @@ struct LogsView: View {
     }
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
+            if availableCategories.count > 1 {
+                categoryFilterBar
+                Divider()
+            }
+
             if filteredEntries.isEmpty {
                 ContentUnavailableView(
                     entries.isEmpty ? "No Logs Yet" : "No Matching Logs",
                     systemImage: "doc.text.magnifyingglass",
                     description: Text(
                         entries.isEmpty
-                            ? "Playback, stream resolution, and network diagnostics will appear here."
-                            : "Try clearing the search query or lowering the level filter."
+                            ? "Playback, mix decisions, stream resolution, and network diagnostics will appear here."
+                            : "Try clearing the search query or adjusting the category/level filter."
                     )
                 )
             } else {
                 List(filteredEntries) { entry in
                     logRow(entry)
                         .listRowInsets(EdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14))
+                        .contextMenu {
+                            Button("Copy Entry", systemImage: "doc.on.doc") {
+                                copyToPasteboard(entry.formattedLine)
+                            }
+                        }
                 }
                 #if os(iOS)
                 .listStyle(.plain)
@@ -149,7 +170,8 @@ struct LogsView: View {
                         exportDocument = PlainTextLogDocument(
                             text: AppLogStore.shared.exportText(
                                 header: exportHeader,
-                                minimumLevel: filterLevel.appLogLevel
+                                minimumLevel: filterLevel.appLogLevel,
+                                category: selectedCategory
                             )
                         )
                         isExporting = true
@@ -172,7 +194,21 @@ struct LogsView: View {
         .onAppear {
             reload()
         }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { break }
+                let latest = AppLogStore.shared.entries()
+                if latest.count != entries.count || latest.last?.id != entries.last?.id {
+                    entries = latest
+                    refreshShareFile()
+                }
+            }
+        }
         .onChange(of: filterLevel) { _, _ in
+            refreshShareFile()
+        }
+        .onChange(of: selectedCategory) { _, _ in
             refreshShareFile()
         }
         #if os(macOS)
@@ -211,8 +247,43 @@ struct LogsView: View {
         }
     }
 
+    private var categoryFilterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                categoryChip(title: "All", count: entries.count, category: nil)
+                ForEach(availableCategories, id: \.self) { category in
+                    let count = entries.filter { $0.category == category }.count
+                    categoryChip(title: category, count: count, category: category)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+        }
+    }
+
+    private func categoryChip(title: String, count: Int, category: String?) -> some View {
+        let isSelected = (selectedCategory == category)
+        return Button {
+            selectedCategory = category
+        } label: {
+            Text("\(title) (\(count))")
+                .font(.caption.weight(isSelected ? .semibold : .medium))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                .background(
+                    isSelected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.12),
+                    in: .capsule
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
     private func reload() {
         entries = AppLogStore.shared.entries()
+        if let selectedCategory, !entries.contains(where: { $0.category == selectedCategory }) {
+            self.selectedCategory = nil
+        }
         refreshShareFile()
     }
 
@@ -223,15 +294,12 @@ struct LogsView: View {
         }
         shareFileURL = try? AppLogStore.shared.writeExportFile(
             header: exportHeader,
-            minimumLevel: filterLevel.appLogLevel
+            minimumLevel: filterLevel.appLogLevel,
+            category: selectedCategory
         )
     }
 
-    private func copyLogs() {
-        let text = AppLogStore.shared.exportText(
-            header: exportHeader,
-            minimumLevel: filterLevel.appLogLevel
-        )
+    private func copyToPasteboard(_ text: String) {
         #if os(iOS)
         UIPasteboard.general.string = text
         #elseif os(macOS)
@@ -239,6 +307,15 @@ struct LogsView: View {
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
         #endif
+    }
+
+    private func copyLogs() {
+        let text = AppLogStore.shared.exportText(
+            header: exportHeader,
+            minimumLevel: filterLevel.appLogLevel,
+            category: selectedCategory
+        )
+        copyToPasteboard(text)
 
         copiedFeedback = true
         Task {

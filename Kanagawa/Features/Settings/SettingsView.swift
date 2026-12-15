@@ -30,9 +30,6 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        @Bindable var store = playbackStore
-        @Bindable var downloads = downloadStore
-
         NavigationStack {
             Form {
                 Section("Account") {
@@ -123,6 +120,42 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("Audio & Storage") {
+                    NavigationLink {
+                        PlaybackSettingsView(developerModeEnabled: developerModeEnabled)
+                    } label: {
+                        LabeledContent {
+                            Text(playbackSummaryText)
+                        } label: {
+                            Label("Playback", systemImage: "waveform")
+                        }
+                    }
+
+                    NavigationLink {
+                        EQSheetView()
+                    } label: {
+                        LabeledContent {
+                            Text(
+                                playbackStore.eqConfiguration.isEnabled
+                                    ? playbackStore.eqConfiguration.preset.displayName
+                                    : "Off"
+                            )
+                        } label: {
+                            Label("Equalizer", systemImage: "slider.vertical.3")
+                        }
+                    }
+
+                    NavigationLink {
+                        StorageSettingsView(cacheBytes: $cacheBytes)
+                    } label: {
+                        LabeledContent {
+                            Text(storageSummaryText)
+                        } label: {
+                            Label("Storage & Downloads", systemImage: "internaldrive")
+                        }
+                    }
+                }
+
                 Section(developerModeEnabled ? "AI & Services" : "Services") {
                     if developerModeEnabled {
                         NavigationLink {
@@ -157,92 +190,6 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("Playback & Audio") {
-                    Toggle("Loudness Normalization", isOn: $store.loudnessNormalizationEnabled)
-
-                    Toggle("Crossfade", isOn: $store.crossfadeEnabled)
-
-                    if store.crossfadeEnabled || developerModeEnabled {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text("Crossfade Duration")
-                                Spacer()
-                                Text("\(Int(store.crossfadeDurationSeconds.rounded()))s")
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
-                            }
-                            Slider(value: $store.crossfadeDurationSeconds, in: 1...12, step: 1)
-                        }
-                    }
-
-                    if store.crossfadeEnabled {
-                        Toggle(isOn: $store.skipCrossfadeForSameAlbum) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Gapless Albums")
-                                Text("Skip crossfade between consecutive tracks on the same album")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-
-                    NavigationLink {
-                        EQSheetView()
-                    } label: {
-                        LabeledContent("Equalizer") {
-                            Text(
-                                playbackStore.eqConfiguration.isEnabled
-                                    ? playbackStore.eqConfiguration.preset.displayName
-                                    : "Off"
-                            )
-                        }
-                    }
-
-                    if let stream = playbackStore.activeStream {
-                        LabeledContent("Active Stream") {
-                            Text("\(stream.container.displayName) • itag \(stream.itag)")
-                        }
-                        LabeledContent("Bitrate & Client") {
-                            Text("\(stream.bitrate / 1000) kbps • \(stream.clientName)")
-                        }
-                        if let lufs = stream.loudnessDb {
-                            LabeledContent("Track Loudness") {
-                                Text("\(String(format: "%.1f", lufs)) LUFS")
-                            }
-                        }
-                    }
-                }
-
-                Section("Storage & Downloads") {
-                    LabeledContent("Offline Downloads") {
-                        Text(ByteCountFormatter.string(fromByteCount: downloadStore.totalDownloadedBytes, countStyle: .file))
-                    }
-
-                    Picker("Storage Cap", selection: $downloads.storageCapMB) {
-                        Text("512 MB").tag(512)
-                        Text("1 GB").tag(1024)
-                        Text("2 GB").tag(2048)
-                        Text("5 GB").tag(5120)
-                        Text("Unlimited").tag(0)
-                    }
-
-                    LabeledContent("Stream Cache") {
-                        Text(ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file))
-                    }
-
-                    Button("Clear Stream Cache") {
-                        Task {
-                            await downloadStore.clearStreamCache()
-                            cacheBytes = await downloadStore.streamCacheBytes()
-                        }
-                    }
-
-                    Button("Remove All Downloads", role: .destructive) {
-                        downloadStore.removeAllDownloads()
-                    }
-                    .disabled(downloadStore.downloadedTrackIDs.isEmpty)
-                }
-
                 if developerModeEnabled || scrubberEasterEggUnlocked {
                     Section("Developer Mode") {
                         Toggle("Developer Mode", isOn: $developerModeEnabled)
@@ -256,7 +203,7 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("Diagnostics & About") {
+                Section("About") {
                     NavigationLink {
                         LogsView()
                     } label: {
@@ -313,6 +260,22 @@ struct SettingsView: View {
         #if os(macOS)
         .frame(minWidth: 460, minHeight: 520)
         #endif
+    }
+
+    private var playbackSummaryText: String {
+        switch playbackStore.crossfadeMode {
+        case .off:
+            return "Standard"
+        case .timed:
+            return "Crossfade \(Int(playbackStore.crossfadeDurationSeconds.rounded()))s"
+        case .auto:
+            return "Auto Crossfade"
+        }
+    }
+
+    private var storageSummaryText: String {
+        let total = downloadStore.totalDownloadedBytes + cacheBytes
+        return ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
     }
 
     private var scrobbleSummaryText: String {
@@ -387,6 +350,123 @@ struct SettingsView: View {
             scrubberStyleRaw = ScrubberStyle.squiggly.rawValue
             versionTapCount = 0
             unlockHapticTrigger += 1
+        }
+    }
+}
+
+private struct PlaybackSettingsView: View {
+    @Environment(PlaybackStore.self) private var playbackStore
+    let developerModeEnabled: Bool
+
+    var body: some View {
+        @Bindable var store = playbackStore
+
+        Form {
+            Section("Crossfade") {
+                Picker("Crossfade", selection: $store.crossfadeMode) {
+                    Text("No").tag(CrossfadeMode.off)
+                    Text("Timed").tag(CrossfadeMode.timed)
+                    Label("Auto", systemImage: "sparkles").tag(CrossfadeMode.auto)
+                }
+                .pickerStyle(.menu)
+
+                if store.crossfadeMode == .timed || developerModeEnabled {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Duration")
+                            Spacer()
+                            Text("\(Int(store.crossfadeDurationSeconds.rounded()))s")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Slider(value: $store.crossfadeDurationSeconds, in: 1...12, step: 1)
+                    }
+                }
+
+                if store.crossfadeMode != .off {
+                    Toggle("Gapless Albums", isOn: $store.skipCrossfadeForSameAlbum)
+                }
+            }
+
+            Section("Audio") {
+                Toggle("Loudness Normalization", isOn: $store.loudnessNormalizationEnabled)
+            }
+
+            if let stream = playbackStore.activeStream {
+                Section("Active Stream") {
+                    LabeledContent("Format") {
+                        Text("\(stream.container.displayName) • itag \(stream.itag)")
+                    }
+                    LabeledContent("Bitrate & Client") {
+                        Text("\(stream.bitrate / 1000) kbps • \(stream.clientName)")
+                    }
+                    if let lufs = stream.loudnessDb {
+                        LabeledContent("Track Loudness") {
+                            Text("\(String(format: "%.1f", lufs)) LUFS")
+                        }
+                    }
+                }
+            }
+        }
+        #if os(macOS)
+        .formStyle(.grouped)
+        #endif
+        .navigationTitle("Playback")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+}
+
+private struct StorageSettingsView: View {
+    @Environment(DownloadStore.self) private var downloadStore
+    @Binding var cacheBytes: Int64
+
+    var body: some View {
+        @Bindable var downloads = downloadStore
+
+        Form {
+            Section("Downloads") {
+                LabeledContent("Offline Downloads") {
+                    Text(ByteCountFormatter.string(fromByteCount: downloadStore.totalDownloadedBytes, countStyle: .file))
+                }
+
+                Picker("Storage Cap", selection: $downloads.storageCapMB) {
+                    Text("512 MB").tag(512)
+                    Text("1 GB").tag(1024)
+                    Text("2 GB").tag(2048)
+                    Text("5 GB").tag(5120)
+                    Text("Unlimited").tag(0)
+                }
+
+                Button("Remove All Downloads", role: .destructive) {
+                    downloadStore.removeAllDownloads()
+                }
+                .disabled(downloadStore.downloadedTrackIDs.isEmpty)
+            }
+
+            Section("Cache") {
+                LabeledContent("Stream Cache") {
+                    Text(ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file))
+                }
+
+                Button("Clear Stream Cache") {
+                    Task {
+                        await downloadStore.clearStreamCache()
+                        cacheBytes = await downloadStore.streamCacheBytes()
+                    }
+                }
+            }
+        }
+        #if os(macOS)
+        .formStyle(.grouped)
+        #endif
+        .navigationTitle("Storage & Downloads")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .task {
+            cacheBytes = await downloadStore.streamCacheBytes()
         }
     }
 }
