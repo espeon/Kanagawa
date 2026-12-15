@@ -362,11 +362,18 @@ struct SearchView: View {
                         playbackStore.play(track: track)
                     }
                     .contextMenu {
+                        let isDisliked = libraryStore.isTrackDisliked(track.id)
                         Button(
                             isSaved ? "Remove from Library" : "Add to Library",
                             systemImage: isSaved ? "heart.fill" : "heart"
                         ) {
                             libraryStore.toggleSaveTrack(track)
+                        }
+                        Button(
+                            isDisliked ? "Remove Dislike" : "Dislike",
+                            systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+                        ) {
+                            libraryStore.toggleDislikeTrack(track)
                         }
                         Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
                             playbackStore.enqueueNext(track)
@@ -422,6 +429,7 @@ struct SearchView: View {
             .buttonStyle(.tactile)
 
         case let .artist(artist):
+            let isArtistSaved = libraryStore.isArtistSaved(artist.id)
             NavigationLink(value: artist) {
                 VStack(alignment: .center, spacing: 7) {
                     macGridArtwork(url: artist.artworkURL, isCircle: true)
@@ -439,6 +447,14 @@ struct SearchView: View {
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(.tactile)
+            .contextMenu {
+                Button(
+                    isArtistSaved ? "Remove Artist from Library" : "Like Artist",
+                    systemImage: isArtistSaved ? "heart.fill" : "heart"
+                ) {
+                    libraryStore.toggleSaveArtist(artist)
+                }
+            }
 
         case let .playlist(playlist):
             NavigationLink(value: playlist) {
@@ -532,11 +548,18 @@ struct SearchView: View {
                 playbackStore.play(track: track, fromQueue: songs, startingAt: startIndex)
             }
             .contextMenu {
+                let isDisliked = libraryStore.isTrackDisliked(track.id)
                 Button(
                     isSaved ? "Remove from Library" : "Add to Library",
                     systemImage: isSaved ? "heart.fill" : "heart"
                 ) {
                     libraryStore.toggleSaveTrack(track)
+                }
+                Button(
+                    isDisliked ? "Remove Dislike" : "Dislike",
+                    systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+                ) {
+                    libraryStore.toggleDislikeTrack(track)
                 }
                 Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
                     playbackStore.enqueueNext(track)
@@ -571,6 +594,7 @@ struct SearchView: View {
             }
 
         case let .artist(artist):
+            let isArtistSaved = libraryStore.isArtistSaved(artist.id)
             NavigationLink(value: artist) {
                 HStack(spacing: 12) {
                     thumbnail(url: artist.artworkURL, isCircle: true)
@@ -585,6 +609,14 @@ struct SearchView: View {
                                 .lineLimit(1)
                         }
                     }
+                }
+            }
+            .contextMenu {
+                Button(
+                    isArtistSaved ? "Remove Artist from Library" : "Like Artist",
+                    systemImage: isArtistSaved ? "heart.fill" : "heart"
+                ) {
+                    libraryStore.toggleSaveArtist(artist)
                 }
             }
 

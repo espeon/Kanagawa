@@ -289,19 +289,32 @@ public actor SwiftyTubeAdapter: MusicBackend {
         async let likedTracksTask = fetchLikedSongs()
         async let savedAlbumsTask = fetchSavedAlbums()
         async let savedPlaylistsTask = fetchSavedPlaylists()
+        async let savedArtistsTask = fetchSavedArtists()
 
         return LibrarySnapshot(
             likedTracks: await likedTracksTask,
             savedAlbums: await savedAlbumsTask,
-            savedPlaylists: await savedPlaylistsTask
+            savedPlaylists: await savedPlaylistsTask,
+            savedArtists: await savedArtistsTask
         )
     }
 
     public func setTrackLiked(videoID: String, liked: Bool) async throws {
+        try await setTrackRating(videoID: videoID, rating: liked ? .liked : .indifferent)
+    }
+
+    public func setTrackRating(videoID: String, rating: TrackRating) async throws {
         let state = await authStore.currentState()
         guard state.isSignedIn else { return }
 
-        try await client.setMusicTrackLiked(videoID: videoID, liked: liked)
+        try await client.setMusicTrackRating(videoID: videoID, rating: rating)
+    }
+
+    public func setArtistSubscribed(channelID: String, subscribed: Bool) async throws {
+        let state = await authStore.currentState()
+        guard state.isSignedIn else { return }
+
+        try await client.setMusicArtistSubscribed(channelID: channelID, subscribed: subscribed)
     }
 
     public func fetchSearchSuggestions(query: String) async throws -> [String] {
@@ -336,6 +349,10 @@ public actor SwiftyTubeAdapter: MusicBackend {
 
     private func fetchSavedPlaylists() async -> [PlaylistSummary] {
         (try? await client.fetchMusicSavedPlaylists()) ?? []
+    }
+
+    private func fetchSavedArtists() async -> [ArtistSummary] {
+        (try? await client.fetchMusicSavedArtists()) ?? []
     }
 
     public static func fallbackChain(isAuthenticated: Bool) -> [FallbackClient] {
@@ -1052,6 +1069,8 @@ public actor SwiftyTubeAdapter: MusicBackend {
         var name = "Artist"
         var description: String?
         var artworkURL: URL?
+        var subscriptionChannelID: String?
+        var isSubscribed: Bool?
 
         var immersive: [[String: Any]] = []
         collectRenderers(named: "musicImmersiveHeaderRenderer", in: json, into: &immersive)
@@ -1070,6 +1089,11 @@ public actor SwiftyTubeAdapter: MusicBackend {
             if let rawThumb = extractThumbnailURL(from: header),
                let upgraded = ArtworkURLs.artwork(rawThumb, at: ArtworkURLs.headerPx) {
                 artworkURL = URL(string: upgraded)
+            }
+            let subRenderer = extractSubscribeButtonRenderer(from: header)
+            if let subRenderer {
+                isSubscribed = subRenderer["subscribed"] as? Bool
+                subscriptionChannelID = extractSubscribeChannelID(from: subRenderer)
             }
         }
 
@@ -1175,6 +1199,8 @@ public actor SwiftyTubeAdapter: MusicBackend {
             name: name,
             description: description,
             artworkURL: artworkURL,
+            subscriptionChannelID: subscriptionChannelID,
+            isSubscribed: isSubscribed,
             topSongs: topSongs,
             albums: albums,
             albumsLink: albumsLink,
@@ -1183,6 +1209,38 @@ public actor SwiftyTubeAdapter: MusicBackend {
             featuredPlaylists: featuredPlaylists,
             relatedArtists: relatedArtists
         )
+    }
+
+    private static func extractSubscribeButtonRenderer(from header: [String: Any]) -> [String: Any]? {
+        if let subButton = header["subscriptionButton"] as? [String: Any],
+           let renderer = subButton["subscribeButtonRenderer"] as? [String: Any] {
+            return renderer
+        }
+        var renderers: [[String: Any]] = []
+        collectRenderers(named: "subscribeButtonRenderer", in: header, into: &renderers)
+        return renderers.first
+    }
+
+    private static func extractSubscribeChannelID(from subRenderer: [String: Any]) -> String? {
+        if let channelID = subRenderer["channelId"] as? String, !channelID.isEmpty {
+            return channelID
+        }
+        for key in ["onSubscribeEndpoints", "onUnsubscribeEndpoints"] {
+            guard let endpoints = subRenderer[key] as? [[String: Any]] else { continue }
+            for entry in endpoints {
+                if let sub = entry["subscribeEndpoint"] as? [String: Any],
+                   let ids = sub["channelIds"] as? [String],
+                   let first = ids.first, !first.isEmpty {
+                    return first
+                }
+                if let unsub = entry["unsubscribeEndpoint"] as? [String: Any],
+                   let ids = unsub["channelIds"] as? [String],
+                   let first = ids.first, !first.isEmpty {
+                    return first
+                }
+            }
+        }
+        return nil
     }
 
     static func parseUpNextTracks(from json: [String: Any], excluding videoID: String) -> [Track] {
@@ -1928,11 +1986,34 @@ private extension InnerTubeClient {
             }
     }
 
-    func setMusicTrackLiked(videoID: String, liked: Bool) async throws {
-        if liked {
+    func fetchMusicSavedArtists() async throws -> [ArtistSummary] {
+        let response = try await browse(browseId: "FEmusic_library_corpus_artists")
+        return LibraryBrowseParser.parseArtists(from: response).map { parsed in
+            ArtistSummary(
+                id: parsed.browseId,
+                name: parsed.name,
+                subtitle: nil,
+                artworkURL: parsed.thumbnailUrl.flatMap(URL.init(string:))
+            )
+        }
+    }
+
+    func setMusicTrackRating(videoID: String, rating: TrackRating) async throws {
+        switch rating {
+        case .liked:
             _ = try await like(videoId: videoID)
-        } else {
+        case .indifferent:
             _ = try await unlike(videoId: videoID)
+        case .disliked:
+            _ = try await dislike(videoId: videoID)
+        }
+    }
+
+    func setMusicArtistSubscribed(channelID: String, subscribed: Bool) async throws {
+        if subscribed {
+            _ = try await subscribe(channelId: channelID)
+        } else {
+            _ = try await unsubscribe(channelId: channelID)
         }
     }
 

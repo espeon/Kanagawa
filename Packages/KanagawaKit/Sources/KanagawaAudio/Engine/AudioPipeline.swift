@@ -7,6 +7,8 @@ public enum AudioPipelineEvent: Sendable {
     case started(trackID: String, duration: TimeInterval)
     case progress(trackID: String, position: TimeInterval, duration: TimeInterval)
     case paused(trackID: String, position: TimeInterval)
+    case crossfadeStarting(fromTrackID: String, toTrackID: String, fadeDuration: TimeInterval)
+    case crossfadeTransitioned(fromTrackID: String, toTrackID: String, startPosition: TimeInterval, duration: TimeInterval)
     case trackFinished(trackID: String)
     case streamInterrupted(trackID: String, position: TimeInterval, httpStatus: Int?, message: String)
     case failed(trackID: String, message: String)
@@ -17,7 +19,14 @@ public actor AudioPipeline {
     private let eventContinuation: AsyncStream<AudioPipelineEvent>.Continuation
 
     private let cache: ProgressiveRangeCache
+    private let featuresCache: TrackAudioFeaturesCache
     private let engineController = AudioEngineController()
+
+    private struct PCMAnalysisAccumulator {
+        let trackID: String
+        var sampleRate: Double
+        var samples: [Float] = []
+    }
 
     private var currentStream: ResolvedStream?
     private var currentDemuxer: (any AudioPacketDemuxer)?
@@ -35,8 +44,38 @@ public actor AudioPipeline {
     private var feederTask: Task<Void, Never>?
     private var progressTask: Task<Void, Never>?
 
-    public init(cache: ProgressiveRangeCache = ProgressiveRangeCache()) {
+    private var crossfadeDuration: TimeInterval = 0
+    private var allowIntroSkip = false
+    private var queuedNextStream: ResolvedStream?
+    private var crossfadeTask: Task<Void, Never>?
+    private var fadeOutTask: Task<Void, Never>?
+    private var fadeOutFeederTask: Task<Void, Never>?
+    private var fadeOutDemuxer: (any AudioPacketDemuxer)?
+    private var fadeOutDecoder: (any AudioPacketDecoder)?
+    private var fadeOutInFlightDuration: TimeInterval = 0
+    private var fadeOutGeneration = UUID()
+    private var standbyFeederTask: Task<Void, Never>?
+    private var standbyDemuxer: (any AudioPacketDemuxer)?
+    private var standbyDecoder: (any AudioPacketDecoder)?
+    private var standbyStreamTrackID: String?
+    private var standbyInFlightDuration: TimeInterval = 0
+    private var standbyGeneration = UUID()
+    private var standbyFirstScheduledPTS: TimeInterval = 0
+    private var standbyFirstBufferReady = false
+    private var standbyFailedOrEnded = false
+    private var isCrossfading = false
+    private var activeAnalysis: PCMAnalysisAccumulator?
+    private var standbyAnalysis: PCMAnalysisAccumulator?
+    private var activeOutroDetector = OutroSilenceDetector()
+    private var preAnalysisTask: Task<Void, Never>?
+    private var rateEaseTask: Task<Void, Never>?
+
+    public init(
+        cache: ProgressiveRangeCache = ProgressiveRangeCache(),
+        featuresCache: TrackAudioFeaturesCache = .shared
+    ) {
         self.cache = cache
+        self.featuresCache = featuresCache
         let (stream, continuation) = AsyncStream.makeStream(of: AudioPipelineEvent.self)
         self.events = stream
         self.eventContinuation = continuation
@@ -45,6 +84,12 @@ public actor AudioPipeline {
     deinit {
         feederTask?.cancel()
         progressTask?.cancel()
+        crossfadeTask?.cancel()
+        fadeOutTask?.cancel()
+        fadeOutFeederTask?.cancel()
+        standbyFeederTask?.cancel()
+        preAnalysisTask?.cancel()
+        rateEaseTask?.cancel()
         eventContinuation.finish()
     }
 
@@ -131,18 +176,24 @@ public actor AudioPipeline {
             enabled: loudnessNormalizationEnabled,
             on: engineController.activeDeck
         )
+        engineController.setDeckFadeGain(1.0, on: engineController.activeDeck)
+
+        activeOutroDetector = OutroSilenceDetector()
+        activeAnalysis = await featuresCache.features(for: trackID) == nil
+            ? PCMAnalysisAccumulator(trackID: trackID, sampleRate: 24_000)
+            : nil
 
         eventContinuation.yield(.buffering(trackID: trackID, position: seekAnchorSeconds))
 
         do {
-            let demuxer = makeDemuxer(for: container, reader: reader)
+            let demuxer = Self.makeDemuxer(for: container, reader: reader)
             let header = try await demuxer.parseHeader()
             guard playbackGeneration == generation else { return }
 
             if let headerDuration = header.durationSeconds, headerDuration > 0 {
                 currentDuration = headerDuration
             }
-            let decoder = try makeDecoder(for: header)
+            let decoder = try Self.makeDecoder(for: header)
 
             if seekAnchorSeconds > 0 {
                 try await demuxer.seek(toTime: seekAnchorSeconds)
@@ -164,6 +215,28 @@ public actor AudioPipeline {
     public func preloadNext(stream: ResolvedStream) async {
         let reader = await cache.reader(for: stream)
         _ = try? await reader.read(offset: 0, length: 256 * 1024)
+        await preAnalyzeIfNeeded(stream: stream)
+    }
+
+    public func setCrossfadeDuration(_ seconds: TimeInterval) {
+        crossfadeDuration = min(max(seconds, 0), 12)
+        if crossfadeDuration <= 0, isCrossfading {
+            cancelCrossfade()
+        }
+    }
+
+    public func setAllowIntroSkip(_ enabled: Bool) {
+        allowIntroSkip = enabled
+    }
+
+    public func setNextStreamForCrossfade(_ stream: ResolvedStream?) async {
+        queuedNextStream = stream
+        if isCrossfading, stream?.trackID != standbyStreamTrackID {
+            cancelCrossfade()
+        }
+        if let stream, stream.clientName == "Offline" {
+            await preAnalyzeIfNeeded(stream: stream)
+        }
     }
 
     public func pause() {
@@ -197,7 +270,7 @@ public actor AudioPipeline {
         }
         isPaused = false
         do {
-            try engineController.resume()
+            try engineController.resume(includeStandby: isCrossfading || fadeOutTask != nil)
             eventContinuation.yield(.progress(trackID: stream.trackID, position: currentPosition, duration: currentDuration))
         } catch {
             eventContinuation.yield(.failed(trackID: stream.trackID, message: error.localizedDescription))
@@ -217,6 +290,7 @@ public actor AudioPipeline {
         currentPosition = clamped
         inFlightDuration = 0
         remainingCodecDelaySamples = 0
+        activeOutroDetector = OutroSilenceDetector()
 
         engineController.stop(deck: engineController.activeDeck)
         currentDecoder?.reset()
@@ -244,6 +318,8 @@ public actor AudioPipeline {
         seekAnchorSeconds = 0
         currentPosition = 0
         currentDuration = 0
+        activeAnalysis = nil
+        activeOutroDetector = OutroSilenceDetector()
         isPaused = false
         engineController.stop()
     }
@@ -272,9 +348,17 @@ public actor AudioPipeline {
         }
     }
 
+    public nonisolated func playDJVoice(data: Data, duckMusic: Bool = true) async throws {
+        try await engineController.playVoiceAudio(data: data, duckMusic: duckMusic)
+    }
+
+    public nonisolated func stopDJVoice() {
+        engineController.stopVoiceAudio()
+    }
+
     // MARK: - Private Pipeline Mechanics
 
-    private func makeDemuxer(for container: AudioContainer, reader: any ByteRangeReader) -> any AudioPacketDemuxer {
+    private static func makeDemuxer(for container: AudioContainer, reader: any ByteRangeReader) -> any AudioPacketDemuxer {
         switch container {
         case .webmOpus:
             WebMOpusDemuxer(reader: reader)
@@ -283,7 +367,7 @@ public actor AudioPipeline {
         }
     }
 
-    private func makeDecoder(for header: DemuxerHeader) throws -> any AudioPacketDecoder {
+    private static func makeDecoder(for header: DemuxerHeader) throws -> any AudioPacketDecoder {
         switch header.container {
         case .webmOpus:
             try OpusPacketDecoder(sampleRate: header.sampleRate, channelCount: header.channelCount)
@@ -297,58 +381,159 @@ public actor AudioPipeline {
     }
 
     private func cancelTasks() {
+        rateEaseTask?.cancel()
+        rateEaseTask = nil
+        preAnalysisTask?.cancel()
+        preAnalysisTask = nil
+        cancelFadeOut()
+        cancelCrossfade()
         feederTask?.cancel()
         feederTask = nil
         progressTask?.cancel()
         progressTask = nil
     }
 
+    private func cancelFadeOut() {
+        let wasFadingOut = (fadeOutTask != nil)
+        fadeOutTask?.cancel()
+        fadeOutTask = nil
+        fadeOutFeederTask?.cancel()
+        fadeOutFeederTask = nil
+        fadeOutGeneration = UUID()
+        fadeOutDemuxer = nil
+        fadeOutDecoder = nil
+        fadeOutInFlightDuration = 0
+        if wasFadingOut {
+            engineController.stop(deck: engineController.standbyDeck)
+            engineController.resetDeckMixControls(on: engineController.activeDeck)
+        }
+    }
+
+    private func cancelCrossfade() {
+        crossfadeTask?.cancel()
+        crossfadeTask = nil
+        standbyFeederTask?.cancel()
+        standbyFeederTask = nil
+        standbyGeneration = UUID()
+        standbyDemuxer = nil
+        standbyDecoder = nil
+        standbyStreamTrackID = nil
+        standbyInFlightDuration = 0
+        standbyFirstScheduledPTS = 0
+        standbyFirstBufferReady = false
+        standbyFailedOrEnded = false
+        standbyAnalysis = nil
+        if isCrossfading {
+            engineController.stop(deck: engineController.standbyDeck)
+            engineController.resetDeckMixControls(on: engineController.activeDeck)
+        }
+        isCrossfading = false
+    }
+
     private func startLoops(trackID: String, generation: UUID) {
+        let deck = engineController.activeDeck
         feederTask = Task { [weak self] in
-            await self?.runFeederLoop(trackID: trackID, generation: generation)
+            await self?.runFeederLoop(trackID: trackID, generation: generation, deck: deck, startsAsStandby: false)
         }
         progressTask = Task { [weak self] in
             await self?.runProgressLoop(trackID: trackID, generation: generation)
         }
     }
 
-    private func runFeederLoop(trackID: String, generation: UUID) async {
+    private func runFeederLoop(
+        trackID: String,
+        generation: UUID,
+        deck: DeckID,
+        startsAsStandby: Bool,
+        standbySeekTarget: TimeInterval = 0
+    ) async {
         let targetLookaheadSeconds: TimeInterval = 7.0
+        let maxSilenceSkipSeconds: TimeInterval = 4.0
+        let analysisWindowSeconds: TimeInterval = 18.0
         var reachedEOF = false
+        var skippedSilenceSeconds: TimeInterval = 0
+        var hasDeliveredStandbyBuffer = false
+        var localCodecDelay = startsAsStandby ? 0 : remainingCodecDelaySamples
 
-        while !Task.isCancelled && playbackGeneration == generation {
-            if isPaused || inFlightDuration >= targetLookaheadSeconds {
+        while !Task.isCancelled {
+            let isActiveGen = (playbackGeneration == generation)
+            let isFadeOutGen = (fadeOutGeneration == generation)
+            let isStandbyGen = (standbyGeneration == generation)
+            guard isActiveGen || isFadeOutGen || isStandbyGen else { return }
+
+            let currentInFlight = if isActiveGen {
+                inFlightDuration
+            } else if isFadeOutGen {
+                fadeOutInFlightDuration
+            } else {
+                standbyInFlightDuration
+            }
+            if isPaused || currentInFlight >= targetLookaheadSeconds {
                 try? await Task.sleep(for: .milliseconds(50))
                 continue
             }
 
             if reachedEOF {
-                if inFlightDuration <= 0.02 {
-                    eventContinuation.yield(.trackFinished(trackID: trackID))
+                if isActiveGen {
+                    if !isCrossfading && inFlightDuration <= 0.02 {
+                        flushPendingAnalysis(isActiveGen: true, minDurationSeconds: 6.0)
+                        eventContinuation.yield(.trackFinished(trackID: trackID))
+                        return
+                    }
+                } else if isFadeOutGen {
+                    return
+                } else if !hasDeliveredStandbyBuffer {
+                    standbyFailedOrEnded = true
                     return
                 }
                 try? await Task.sleep(for: .milliseconds(50))
                 continue
             }
 
-            guard let demuxer = currentDemuxer, let decoder = currentDecoder else { return }
+            let demuxer: (any AudioPacketDemuxer)? = if isActiveGen {
+                currentDemuxer
+            } else if isFadeOutGen {
+                fadeOutDemuxer
+            } else {
+                standbyDemuxer
+            }
+            let decoder: (any AudioPacketDecoder)? = if isActiveGen {
+                currentDecoder
+            } else if isFadeOutGen {
+                fadeOutDecoder
+            } else {
+                standbyDecoder
+            }
+            guard let demuxer, let decoder else {
+                return
+            }
 
             do {
                 guard let packet = try await demuxer.nextPacket() else {
                     reachedEOF = true
                     continue
                 }
-                guard !Task.isCancelled, playbackGeneration == generation else { return }
+                guard !Task.isCancelled else { return }
+                let stillActive = (playbackGeneration == generation)
+                let stillFadeOut = (fadeOutGeneration == generation)
+                let stillStandby = (standbyGeneration == generation)
+                guard stillActive || stillFadeOut || stillStandby else { return }
 
                 let rawPCM = try decoder.decode(packet)
 
                 // Trim keyframes/cue packets that precede the exact seek target while keeping decoder state warm.
-                if !hasStartedPlayback, pendingSeekTarget > 0, packet.ptsSeconds + packet.durationSeconds < pendingSeekTarget {
+                if stillActive && !hasStartedPlayback && pendingSeekTarget > 0 && packet.ptsSeconds + packet.durationSeconds < pendingSeekTarget {
                     continue
                 }
 
-                let leadingTrim = min(remainingCodecDelaySamples, Int(rawPCM.frameLength))
-                remainingCodecDelaySamples -= leadingTrim
+                let leadingTrim: Int
+                if stillActive {
+                    leadingTrim = min(remainingCodecDelaySamples, Int(rawPCM.frameLength))
+                    remainingCodecDelaySamples -= leadingTrim
+                } else {
+                    leadingTrim = min(localCodecDelay, Int(rawPCM.frameLength))
+                    localCodecDelay -= leadingTrim
+                }
 
                 let trailingTrim = min(
                     packet.discardPaddingSamplesAt48kHz,
@@ -364,16 +549,49 @@ public actor AudioPipeline {
                 }
 
                 let bufferDuration = Double(pcm.frameLength) / pcm.format.sampleRate
-                inFlightDuration += bufferDuration
 
-                let isFirstBuffer = !hasStartedPlayback
-                if isFirstBuffer {
+                if stillStandby && !stillActive && !hasDeliveredStandbyBuffer {
+                    if standbySeekTarget > 0 && packet.ptsSeconds + packet.durationSeconds < standbySeekTarget {
+                        continue
+                    }
+                    if standbySeekTarget == 0,
+                       skippedSilenceSeconds < maxSilenceSkipSeconds,
+                       AudioTrackAnalyzer.isSilentBuffer(pcm) {
+                        skippedSilenceSeconds += bufferDuration
+                        continue
+                    }
+                    hasDeliveredStandbyBuffer = true
+                    standbyFirstScheduledPTS = packet.ptsSeconds
+                    standbyFirstBufferReady = true
+                }
+
+                if stillActive {
+                    inFlightDuration += bufferDuration
+                } else if stillFadeOut {
+                    fadeOutInFlightDuration += bufferDuration
+                } else {
+                    standbyInFlightDuration += bufferDuration
+                }
+
+                if stillActive || stillStandby {
+                    accumulateAnalysisSamples(from: pcm, trackID: trackID, isActiveGen: stillActive, maxSeconds: analysisWindowSeconds)
+                }
+                if stillActive && currentDuration >= 25.0 {
+                    activeOutroDetector.observe(
+                        ptsSeconds: packet.ptsSeconds,
+                        bufferDuration: bufferDuration,
+                        rmsDB: AudioTrackAnalyzer.rmsDB(of: pcm),
+                        trackDuration: currentDuration
+                    )
+                }
+
+                let isFirstActiveBuffer = stillActive && !hasStartedPlayback
+                if isFirstActiveBuffer {
                     seekAnchorSeconds = packet.ptsSeconds
                     currentPosition = packet.ptsSeconds
                     pendingSeekTarget = 0
                 }
 
-                let deck = engineController.activeDeck
                 engineController.scheduleBuffer(pcm, on: deck) { [weak self] in
                     Task {
                         await self?.handleBufferCompleted(
@@ -383,7 +601,7 @@ public actor AudioPipeline {
                     }
                 }
 
-                if isFirstBuffer {
+                if isFirstActiveBuffer {
                     hasStartedPlayback = true
                     if !isPaused {
                         try engineController.startIfNeeded()
@@ -392,7 +610,26 @@ public actor AudioPipeline {
                     eventContinuation.yield(.progress(trackID: trackID, position: currentPosition, duration: currentDuration))
                 }
             } catch {
-                guard !Task.isCancelled, playbackGeneration == generation else { return }
+                guard !Task.isCancelled else { return }
+                let stillActive = (playbackGeneration == generation)
+                let stillFadeOut = (fadeOutGeneration == generation)
+                let stillStandby = (standbyGeneration == generation)
+                guard stillActive || stillFadeOut || stillStandby else { return }
+
+                if stillFadeOut && !stillActive {
+                    return
+                }
+
+                if stillStandby && !stillActive {
+                    standbyFailedOrEnded = true
+                    AppLogStore.shared.log(
+                        "Standby crossfade feeder failed track=\(trackID) err=\(error.localizedDescription)",
+                        level: .warning,
+                        category: "AudioPipeline"
+                    )
+                    return
+                }
+
                 updateMeasuredPosition()
                 progressTask?.cancel()
                 progressTask = nil
@@ -400,6 +637,7 @@ public actor AudioPipeline {
                 engineController.stop(deck: engineController.activeDeck)
                 hasStartedPlayback = false
                 inFlightDuration = 0
+                activeAnalysis = nil
                 isPaused = false
 
                 if case let RangeCacheError.httpStatus(code) = error {
@@ -444,8 +682,186 @@ public actor AudioPipeline {
     }
 
     private func handleBufferCompleted(generation: UUID, duration: TimeInterval) {
-        guard playbackGeneration == generation else { return }
-        inFlightDuration = max(0, inFlightDuration - duration)
+        if playbackGeneration == generation {
+            inFlightDuration = max(0, inFlightDuration - duration)
+        } else if fadeOutGeneration == generation {
+            fadeOutInFlightDuration = max(0, fadeOutInFlightDuration - duration)
+        } else if standbyGeneration == generation {
+            standbyInFlightDuration = max(0, standbyInFlightDuration - duration)
+        }
+    }
+
+    private func accumulateAnalysisSamples(
+        from pcm: AVAudioPCMBuffer,
+        trackID: String,
+        isActiveGen: Bool,
+        maxSeconds: TimeInterval
+    ) {
+        let accumulator = isActiveGen ? activeAnalysis : standbyAnalysis
+        guard var currentAcc = accumulator, currentAcc.trackID == trackID else { return }
+
+        let targetRate = pcm.format.sampleRate / 2.0
+        if targetRate > 0 {
+            currentAcc.sampleRate = targetRate
+        }
+        let maxSamples = Int(maxSeconds * currentAcc.sampleRate)
+        if currentAcc.samples.count < maxSamples {
+            let chunk = AudioTrackAnalyzer.extractMonoSamples(from: pcm, decimationFactor: 2)
+            currentAcc.samples.append(contentsOf: chunk)
+        }
+
+        if currentAcc.samples.count >= maxSamples {
+            let samplesToAnalyze = currentAcc.samples
+            let sampleRate = currentAcc.sampleRate
+            if isActiveGen {
+                activeAnalysis = nil
+            } else {
+                standbyAnalysis = nil
+            }
+            runAnalysisTask(trackID: trackID, samples: samplesToAnalyze, sampleRate: sampleRate)
+        } else {
+            if isActiveGen {
+                activeAnalysis = currentAcc
+            } else {
+                standbyAnalysis = currentAcc
+            }
+        }
+    }
+
+    private func flushPendingAnalysis(isActiveGen: Bool, minDurationSeconds: TimeInterval) {
+        let accumulator = isActiveGen ? activeAnalysis : standbyAnalysis
+        if isActiveGen {
+            activeAnalysis = nil
+        } else {
+            standbyAnalysis = nil
+        }
+        guard let accumulator,
+              Double(accumulator.samples.count) >= minDurationSeconds * accumulator.sampleRate else {
+            return
+        }
+        runAnalysisTask(
+            trackID: accumulator.trackID,
+            samples: accumulator.samples,
+            sampleRate: accumulator.sampleRate
+        )
+    }
+
+    private func runAnalysisTask(trackID: String, samples: [Float], sampleRate: Double) {
+        let cache = featuresCache
+        Task.detached(priority: .utility) {
+            let features = AudioTrackAnalyzer.analyze(
+                monoSamples: samples,
+                sampleRate: sampleRate,
+                trackID: trackID
+            )
+            await cache.store(features)
+        }
+    }
+
+    /// Returns cached or freshly analyzed tempo/key features using the first `targetDuration` seconds of the stream.
+    public func analyzeStreamFeatures(
+        _ stream: ResolvedStream,
+        targetDuration: TimeInterval = 18.0
+    ) async -> TrackAudioFeatures? {
+        if let cached = await featuresCache.features(for: stream.trackID),
+           (!allowIntroSkip || cached.analyzedDurationSeconds >= 45.0 || targetDuration < 45.0) {
+            return cached
+        }
+        return await Self.decodeAndAnalyzeFeatures(
+            stream: stream,
+            cache: cache,
+            featuresCache: featuresCache,
+            targetDuration: targetDuration
+        )
+    }
+
+    private func preAnalyzeIfNeeded(stream: ResolvedStream) async {
+        guard crossfadeDuration > 0 else { return }
+        if let cached = await featuresCache.features(for: stream.trackID),
+           (!allowIntroSkip || cached.analyzedDurationSeconds >= 45.0) {
+            return
+        }
+        preAnalysisTask?.cancel()
+        let cache = self.cache
+        let featuresCache = self.featuresCache
+        let targetDuration: TimeInterval = allowIntroSkip ? 60.0 : 12.0
+        preAnalysisTask = Task.detached(priority: .utility) {
+            _ = await Self.decodeAndAnalyzeFeatures(
+                stream: stream,
+                cache: cache,
+                featuresCache: featuresCache,
+                targetDuration: targetDuration
+            )
+        }
+    }
+
+    private static func decodeAndAnalyzeFeatures(
+        stream: ResolvedStream,
+        cache: ProgressiveRangeCache,
+        featuresCache: TrackAudioFeaturesCache,
+        targetDuration: TimeInterval = 12.0
+    ) async -> TrackAudioFeatures? {
+        do {
+            let reader: any ByteRangeReader = if stream.clientName == "Offline" {
+                LocalFileByteRangeReader(fileURL: stream.url)
+            } else {
+                await cache.reader(for: stream)
+            }
+            guard !Task.isCancelled else { return nil }
+
+            let demuxer = makeDemuxer(for: stream.container, reader: reader)
+            let header = try await demuxer.parseHeader()
+            guard !Task.isCancelled else { return nil }
+
+            let decoder = try makeDecoder(for: header)
+            var samples = [Float]()
+            var analysisRate = 24_000.0
+
+            while !Task.isCancelled {
+                guard let packet = try await demuxer.nextPacket() else { break }
+                let pcm = try decoder.decode(packet)
+                guard pcm.frameLength > 0 else { continue }
+                let rate = pcm.format.sampleRate / 2.0
+                if rate > 0 {
+                    analysisRate = rate
+                }
+                samples.append(contentsOf: AudioTrackAnalyzer.extractMonoSamples(from: pcm, decimationFactor: 2))
+                if Double(samples.count) >= targetDuration * analysisRate {
+                    break
+                }
+            }
+
+            guard !Task.isCancelled, Double(samples.count) >= 4.0 * analysisRate else { return nil }
+            let features = AudioTrackAnalyzer.analyze(
+                monoSamples: samples,
+                sampleRate: analysisRate,
+                trackID: stream.trackID
+            )
+            await featuresCache.store(features)
+            return features
+        } catch {
+            // Best-effort background pre-analysis; live playback still succeeds without it.
+            return nil
+        }
+    }
+
+    private func easeDeckRateToUnity(deck: DeckID, from startRate: Float, generation: UUID) {
+        rateEaseTask?.cancel()
+        rateEaseTask = Task { [weak self] in
+            await self?.runRateEaseLoop(deck: deck, from: startRate, generation: generation)
+        }
+    }
+
+    private func runRateEaseLoop(deck: DeckID, from startRate: Float, generation: UUID) async {
+        let steps = 60
+        for step in 1...steps {
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled, playbackGeneration == generation else { return }
+            let t = Float(step) / Float(steps)
+            let rate = startRate + (1.0 - startRate) * t
+            engineController.setDeckPlaybackRate(rate, on: deck)
+        }
+        engineController.setDeckPlaybackRate(1.0, on: deck)
     }
 
     private func runProgressLoop(trackID: String, generation: UUID) async {
@@ -453,8 +869,357 @@ public actor AudioPipeline {
             if !isPaused && hasStartedPlayback {
                 updateMeasuredPosition()
                 eventContinuation.yield(.progress(trackID: trackID, position: currentPosition, duration: currentDuration))
+
+                if crossfadeDuration > 0,
+                   !isCrossfading,
+                   crossfadeTask == nil,
+                   fadeOutTask == nil,
+                   let nextStream = queuedNextStream,
+                   nextStream.trackID != trackID,
+                   currentDuration >= max(20.0, crossfadeDuration * 2.5) {
+                    let outFeatures = await featuresCache.features(for: trackID)
+                    let inFeatures = await featuresCache.features(for: nextStream.trackID)
+                    let previewPlan = DJTransitionPlanner.plan(
+                        outgoing: outFeatures,
+                        incoming: inFeatures,
+                        outgoingPosition: currentPosition,
+                        baseCrossfadeDuration: crossfadeDuration,
+                        allowIntroSkip: allowIntroSkip
+                    )
+                    let defaultFadeStart = currentDuration - previewPlan.durationSeconds
+                    let targetFadeStart: TimeInterval = if let outroStart = activeOutroDetector.detectedOutroStart {
+                        min(defaultFadeStart, max(currentDuration - 18.0, outroStart))
+                    } else {
+                        defaultFadeStart
+                    }
+                    let remaining = currentDuration - currentPosition
+                    if previewPlan.durationSeconds > 0,
+                       currentPosition >= targetFadeStart - 1.5 && remaining > 0.6 {
+                        crossfadeTask = Task { [weak self] in
+                            await self?.performCrossfade(
+                                fromTrackID: trackID,
+                                to: nextStream,
+                                generation: generation,
+                                targetFadeStart: targetFadeStart
+                            )
+                        }
+                    }
+                }
             }
             try? await Task.sleep(for: .milliseconds(250))
+        }
+    }
+
+    private func performCrossfade(
+        fromTrackID: String,
+        to nextStream: ResolvedStream,
+        generation: UUID,
+        targetFadeStart: TimeInterval? = nil
+    ) async {
+        guard !Task.isCancelled, playbackGeneration == generation, !isCrossfading else { return }
+        isCrossfading = true
+
+        let standbyGen = UUID()
+        standbyGeneration = standbyGen
+        standbyStreamTrackID = nextStream.trackID
+        standbyInFlightDuration = 0
+        standbyFirstScheduledPTS = 0
+        standbyFirstBufferReady = false
+        standbyFailedOrEnded = false
+
+        let outgoingDeck = engineController.activeDeck
+        let incomingDeck = engineController.standbyDeck
+
+        do {
+            let reader: any ByteRangeReader = if nextStream.clientName == "Offline" {
+                LocalFileByteRangeReader(fileURL: nextStream.url)
+            } else {
+                await cache.reader(for: nextStream)
+            }
+            guard !Task.isCancelled, playbackGeneration == generation, standbyGeneration == standbyGen else {
+                cancelCrossfade()
+                return
+            }
+
+            let nextDemuxer = Self.makeDemuxer(for: nextStream.container, reader: reader)
+            let header = try await nextDemuxer.parseHeader()
+            guard !Task.isCancelled, playbackGeneration == generation, standbyGeneration == standbyGen else {
+                cancelCrossfade()
+                return
+            }
+
+            let incomingDuration: TimeInterval = if let hdrDur = header.durationSeconds, hdrDur > 0 {
+                hdrDur
+            } else {
+                nextStream.duration ?? 0
+            }
+            let nextDecoder = try Self.makeDecoder(for: header)
+            standbyDemuxer = nextDemuxer
+            standbyDecoder = nextDecoder
+
+            let outgoingFeatures = await featuresCache.features(for: fromTrackID)
+            let incomingFeatures = await featuresCache.features(for: nextStream.trackID)
+            standbyAnalysis = incomingFeatures == nil
+                ? PCMAnalysisAccumulator(trackID: nextStream.trackID, sampleRate: 24_000)
+                : nil
+
+            updateMeasuredPosition()
+            let plan = DJTransitionPlanner.plan(
+                outgoing: outgoingFeatures,
+                incoming: incomingFeatures,
+                outgoingPosition: currentPosition,
+                baseCrossfadeDuration: crossfadeDuration,
+                allowIntroSkip: allowIntroSkip
+            )
+
+            let standbyTargetStart: TimeInterval = (
+                plan.incomingStartSeconds > 0.5
+                    && (incomingDuration <= 0 || plan.incomingStartSeconds < incomingDuration - 20.0)
+            ) ? plan.incomingStartSeconds : 0
+            if standbyTargetStart > 0 {
+                try await nextDemuxer.seek(toTime: standbyTargetStart)
+                guard !Task.isCancelled, playbackGeneration == generation, standbyGeneration == standbyGen else {
+                    cancelCrossfade()
+                    return
+                }
+            }
+
+            engineController.stop(deck: incomingDeck)
+            engineController.applyLoudnessNormalization(
+                loudnessDb: nextStream.loudnessDb,
+                enabled: loudnessNormalizationEnabled,
+                on: incomingDeck
+            )
+            engineController.setDeckFadeGain(0.0, on: incomingDeck)
+            engineController.setDeckPlaybackRate(plan.incomingInitialRate, on: incomingDeck)
+            engineController.setDeckLowShelfGain(plan.useBassSwap ? -18.0 : 0.0, on: incomingDeck)
+            engineController.setDeckFadeGain(1.0, on: outgoingDeck)
+            engineController.setDeckLowShelfGain(0.0, on: outgoingDeck)
+
+            standbyFeederTask = Task { [weak self] in
+                await self?.runFeederLoop(
+                    trackID: nextStream.trackID,
+                    generation: standbyGen,
+                    deck: incomingDeck,
+                    startsAsStandby: true,
+                    standbySeekTarget: standbyTargetStart
+                )
+            }
+
+            // Wait up to 3s for first non-silent buffer to be scheduled on incoming deck.
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !standbyFirstBufferReady && !standbyFailedOrEnded && ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(25))
+                if Task.isCancelled || playbackGeneration != generation || standbyGeneration != standbyGen {
+                    cancelCrossfade()
+                    return
+                }
+            }
+
+            guard standbyFirstBufferReady, !standbyFailedOrEnded else {
+                queuedNextStream = nil
+                cancelCrossfade()
+                return
+            }
+
+            eventContinuation.yield(
+                .crossfadeStarting(
+                    fromTrackID: fromTrackID,
+                    toTrackID: nextStream.trackID,
+                    fadeDuration: plan.durationSeconds
+                )
+            )
+
+            updateMeasuredPosition()
+            let effectiveTargetStart = targetFadeStart ?? (currentDuration - plan.durationSeconds)
+            let waitLead = min(1.5, effectiveTargetStart - currentPosition)
+            if waitLead > 0.05 {
+                try? await Task.sleep(for: .milliseconds(Int((waitLead * 1000).rounded())))
+                guard !Task.isCancelled, playbackGeneration == generation, standbyGeneration == standbyGen else {
+                    cancelCrossfade()
+                    return
+                }
+            }
+
+            updateMeasuredPosition()
+            let remainingForBeat = max(0, currentDuration - currentPosition)
+            if plan.beatAlignmentDelaySeconds > 0.015 && remainingForBeat > 1.5 + plan.beatAlignmentDelaySeconds {
+                try? await Task.sleep(for: .milliseconds(Int((plan.beatAlignmentDelaySeconds * 1000).rounded())))
+                guard !Task.isCancelled, playbackGeneration == generation, standbyGeneration == standbyGen else {
+                    cancelCrossfade()
+                    return
+                }
+            }
+
+            updateMeasuredPosition()
+            let remainingBeforeStart = max(0, currentDuration - currentPosition)
+            let rampDuration = max(1.0, min(plan.durationSeconds, max(1.0, remainingBeforeStart - 0.25)))
+
+            try engineController.startDeckIfNeeded(incomingDeck)
+
+            // Promote the incoming deck right as the crossfade starts so the UI, lyrics, and scrubber
+            // switch immediately while the outgoing deck fades out cleanly in the background.
+            cancelFadeOut()
+            let outgoingFeeder = feederTask
+            let outgoingDemuxer = currentDemuxer
+            let outgoingDecoder = currentDecoder
+            let outgoingInFlight = inFlightDuration
+            flushPendingAnalysis(isActiveGen: true, minDurationSeconds: 6.0)
+
+            let promotedFeeder = standbyFeederTask
+            let promotedDemuxer = standbyDemuxer
+            let promotedDecoder = standbyDecoder
+            let promotedInFlight = standbyInFlightDuration
+            let promotedStartPTS = standbyFirstScheduledPTS
+            let promotedAnalysis = standbyAnalysis
+
+            progressTask?.cancel()
+            progressTask = nil
+
+            fadeOutGeneration = generation
+            fadeOutFeederTask = outgoingFeeder
+            fadeOutDemuxer = outgoingDemuxer
+            fadeOutDecoder = outgoingDecoder
+            fadeOutInFlightDuration = outgoingInFlight
+
+            engineController.setActiveDeck(incomingDeck)
+            playbackGeneration = standbyGen
+            standbyGeneration = UUID()
+
+            currentStream = nextStream
+            currentDemuxer = promotedDemuxer
+            currentDecoder = promotedDecoder
+            feederTask = promotedFeeder
+            inFlightDuration = promotedInFlight
+            currentDuration = incomingDuration
+            seekAnchorSeconds = promotedStartPTS
+            currentPosition = promotedStartPTS
+            hasStartedPlayback = true
+            pendingSeekTarget = 0
+            remainingCodecDelaySamples = 0
+            activeOutroDetector = OutroSilenceDetector()
+            activeAnalysis = promotedAnalysis
+
+            standbyFeederTask = nil
+            standbyDemuxer = nil
+            standbyDecoder = nil
+            standbyStreamTrackID = nil
+            standbyInFlightDuration = 0
+            standbyFirstScheduledPTS = 0
+            standbyFirstBufferReady = false
+            standbyFailedOrEnded = false
+            standbyAnalysis = nil
+            queuedNextStream = nil
+            crossfadeTask = nil
+            isCrossfading = false
+
+            AppLogStore.shared.log(
+                "Crossfade \(plan.mode.rawValue) \(fromTrackID) -> \(nextStream.trackID) dur=\(String(format: "%.1f", rampDuration))s rate=\(String(format: "%.3f", plan.incomingInitialRate)) mixIn=\(String(format: "%.1f", promotedStartPTS))s",
+                level: .debug,
+                category: "AudioPipeline"
+            )
+
+            fadeOutTask = Task { [weak self] in
+                await self?.runCrossfadeRampLoop(
+                    outgoingDeck: outgoingDeck,
+                    incomingDeck: incomingDeck,
+                    fadeOutGeneration: generation,
+                    activeGeneration: standbyGen,
+                    duration: rampDuration,
+                    plan: plan
+                )
+            }
+
+            progressTask = Task { [weak self] in
+                await self?.runProgressLoop(trackID: nextStream.trackID, generation: standbyGen)
+            }
+
+            eventContinuation.yield(
+                .crossfadeTransitioned(
+                    fromTrackID: fromTrackID,
+                    toTrackID: nextStream.trackID,
+                    startPosition: currentPosition,
+                    duration: incomingDuration
+                )
+            )
+            eventContinuation.yield(
+                .progress(
+                    trackID: nextStream.trackID,
+                    position: currentPosition,
+                    duration: incomingDuration
+                )
+            )
+        } catch {
+            AppLogStore.shared.log(
+                "Crossfade setup failed next=\(nextStream.trackID) err=\(error.localizedDescription)",
+                level: .warning,
+                category: "AudioPipeline"
+            )
+            queuedNextStream = nil
+            cancelCrossfade()
+        }
+    }
+
+    private func runCrossfadeRampLoop(
+        outgoingDeck: DeckID,
+        incomingDeck: DeckID,
+        fadeOutGeneration targetFadeOutGen: UUID,
+        activeGeneration: UUID,
+        duration rampDuration: TimeInterval,
+        plan: DJTransitionPlan
+    ) async {
+        let clock = ContinuousClock()
+        var elapsedDuration: Duration = .zero
+        var lastTick = clock.now
+        let targetDuration = Duration.seconds(rampDuration)
+
+        while elapsedDuration < targetDuration {
+            try? await Task.sleep(for: .milliseconds(25))
+            guard !Task.isCancelled,
+                  fadeOutGeneration == targetFadeOutGen,
+                  playbackGeneration == activeGeneration else {
+                return
+            }
+            let now = clock.now
+            if !isPaused {
+                elapsedDuration += (now - lastTick)
+            }
+            lastTick = now
+            let elapsedSeconds = Double(elapsedDuration.components.seconds)
+                + Double(elapsedDuration.components.attoseconds) / 1e18
+            let progress = Float(min(max(elapsedSeconds / rampDuration, 0), 1))
+            let gains = AudioEngineController.equalPowerGains(progress: progress)
+            engineController.setDeckFadeGain(gains.outgoing, on: outgoingDeck)
+            engineController.setDeckFadeGain(gains.incoming, on: incomingDeck)
+            if plan.useBassSwap {
+                let eqGains = DJTransitionPlanner.bassSwapGains(progress: progress, mode: plan.mode)
+                engineController.setDeckLowShelfGain(eqGains.outgoingLowDb, on: outgoingDeck)
+                engineController.setDeckLowShelfGain(eqGains.incomingLowDb, on: incomingDeck)
+            }
+        }
+
+        guard !Task.isCancelled,
+              fadeOutGeneration == targetFadeOutGen,
+              playbackGeneration == activeGeneration else {
+            return
+        }
+
+        fadeOutFeederTask?.cancel()
+        fadeOutFeederTask = nil
+        fadeOutGeneration = UUID()
+        fadeOutDemuxer = nil
+        fadeOutDecoder = nil
+        fadeOutInFlightDuration = 0
+        fadeOutTask = nil
+
+        engineController.stop(deck: outgoingDeck)
+        engineController.setDeckFadeGain(1.0, on: incomingDeck)
+        engineController.setDeckLowShelfGain(0.0, on: incomingDeck)
+
+        if abs(plan.incomingInitialRate - 1.0) > 0.002 {
+            easeDeckRateToUnity(deck: incomingDeck, from: plan.incomingInitialRate, generation: activeGeneration)
+        } else {
+            engineController.setDeckPlaybackRate(1.0, on: incomingDeck)
         }
     }
 

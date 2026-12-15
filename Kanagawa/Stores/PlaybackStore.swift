@@ -7,6 +7,7 @@ enum NowPlayingMode: Hashable {
     case artwork
     case lyrics
     case queue
+    case dj
 }
 
 @MainActor
@@ -50,7 +51,43 @@ final class PlaybackStore {
 
     var isNowPlayingPresented = false
     var activeNowPlayingMode: NowPlayingMode = .artwork
+    var isDJModeActive = false {
+        didSet {
+            syncPipelineCrossfadeDuration()
+            if isDJModeActive && !oldValue {
+                preloadNextIfNeeded()
+            }
+        }
+    }
+    var crossfadeEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(crossfadeEnabled, forKey: Self.crossfadeEnabledDefaultsKey)
+            syncPipelineCrossfadeDuration()
+        }
+    }
+    var crossfadeDurationSeconds: Double {
+        didSet {
+            let clamped = min(max(crossfadeDurationSeconds, 1.0), 12.0)
+            if clamped != crossfadeDurationSeconds {
+                crossfadeDurationSeconds = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: Self.crossfadeDurationDefaultsKey)
+            syncPipelineCrossfadeDuration()
+        }
+    }
+    var skipCrossfadeForSameAlbum: Bool {
+        didSet {
+            UserDefaults.standard.set(skipCrossfadeForSameAlbum, forKey: Self.crossfadeSkipSameAlbumDefaultsKey)
+            syncPipelineCrossfadeDuration()
+        }
+    }
     var onTrackStarted: ((Track) -> Void)?
+    var onDJTrackStarted: ((Track) -> Void)?
+    var onDJProgress: ((Track, TimeInterval, TimeInterval) -> Void)?
+    var onDJCrossfadeStarting: ((Track, TimeInterval) -> Void)?
+    var onDJTrackSkipped: ((Track, TimeInterval, TimeInterval) -> Void)?
+    var onManualPlaybackStarted: (() -> Void)?
     var localDownloadLookup: ((String) -> LocalDownloadDescriptor?)?
     var scrobbleStore: ScrobbleStore?
 
@@ -81,6 +118,9 @@ final class PlaybackStore {
     private let nowPlaying: NowPlayingBridge
     private static let eqDefaultsKey = "kanagawa.eqConfiguration"
     private static let persistedPlaybackKey = "kanagawa.persistedPlayback"
+    private static let crossfadeEnabledDefaultsKey = "kanagawa.crossfadeEnabled"
+    private static let crossfadeDurationDefaultsKey = "kanagawa.crossfadeDurationSeconds"
+    private static let crossfadeSkipSameAlbumDefaultsKey = "kanagawa.crossfadeSkipSameAlbum"
 
     private struct PersistedPlaybackSnapshot: Codable {
         let tracks: [Track]
@@ -90,6 +130,8 @@ final class PlaybackStore {
     }
 
     private var playTask: Task<Void, Never>?
+    private var preloadTask: Task<Void, Never>?
+    private var preloadedNextStream: ResolvedStream?
     private var lyricsTask: Task<Void, Never>?
     private var radioTask: Task<Void, Never>?
     private var eventsTask: Task<Void, Never>?
@@ -115,9 +157,22 @@ final class PlaybackStore {
         } else {
             self.eqConfiguration = .default
         }
+        let defaults = UserDefaults.standard
+        self.crossfadeEnabled = defaults.bool(forKey: Self.crossfadeEnabledDefaultsKey)
+        if defaults.object(forKey: Self.crossfadeDurationDefaultsKey) != nil {
+            self.crossfadeDurationSeconds = min(max(defaults.double(forKey: Self.crossfadeDurationDefaultsKey), 1.0), 12.0)
+        } else {
+            self.crossfadeDurationSeconds = 6.0
+        }
+        if defaults.object(forKey: Self.crossfadeSkipSameAlbumDefaultsKey) != nil {
+            self.skipCrossfadeForSameAlbum = defaults.bool(forKey: Self.crossfadeSkipSameAlbumDefaultsKey)
+        } else {
+            self.skipCrossfadeForSameAlbum = true
+        }
         configureNowPlaying()
         startEventConsumer()
         restorePersistedPlayback()
+        syncPipelineCrossfadeDuration()
         let savedEQ = eqConfiguration
         Task {
             await pipeline.applyEQ(savedEQ)
@@ -212,7 +267,16 @@ final class PlaybackStore {
         }
     }
 
-    func play(track: Track, fromQueue tracks: [Track]? = nil, startingAt index: Int = 0, startRadio: Bool = true) {
+    func play(
+        track: Track,
+        fromQueue tracks: [Track]? = nil,
+        startingAt index: Int = 0,
+        startRadio: Bool = true,
+        fromDJ: Bool = false
+    ) {
+        if !fromDJ && isDJModeActive {
+            onManualPlaybackStarted?()
+        }
         if let tracks, !tracks.isEmpty {
             queueState.replaceQueue(with: tracks, startingAt: index)
         } else {
@@ -222,6 +286,9 @@ final class PlaybackStore {
     }
 
     func playRadio(for track: Track) {
+        if isDJModeActive {
+            onManualPlaybackStarted?()
+        }
         queueState.replaceQueue(with: [track], startingAt: 0)
         startCurrentQueueTrack(startTime: 0, forceRefresh: false, allowRadio: !track.isVideoOrUGC)
     }
@@ -303,11 +370,17 @@ final class PlaybackStore {
     }
 
     func nextTrack() {
+        let skippedTrack = queueState.currentTrack
+        let skippedPosition = playbackState.position
+        let skippedDuration = playbackState.duration
+        if isDJModeActive, let skippedTrack {
+            onDJTrackSkipped?(skippedTrack, skippedPosition, skippedDuration)
+        }
         guard queueState.advanceToNext(manual: true) != nil else {
             stop()
             return
         }
-        startCurrentQueueTrack(startTime: 0, forceRefresh: false)
+        startCurrentQueueTrack(startTime: 0, forceRefresh: false, allowRadio: !isDJModeActive)
     }
 
     func previousTrack() {
@@ -316,12 +389,12 @@ final class PlaybackStore {
             return
         }
         guard queueState.retreatToPrevious() != nil else { return }
-        startCurrentQueueTrack(startTime: 0, forceRefresh: false)
+        startCurrentQueueTrack(startTime: 0, forceRefresh: false, allowRadio: !isDJModeActive)
     }
 
     func jumpToQueueItem(at index: Int) {
         guard queueState.jump(to: index) != nil else { return }
-        startCurrentQueueTrack(startTime: 0, forceRefresh: false)
+        startCurrentQueueTrack(startTime: 0, forceRefresh: false, allowRadio: !isDJModeActive)
     }
 
     func removeQueueItem(at index: Int) {
@@ -351,6 +424,87 @@ final class PlaybackStore {
     func clearUpNext() {
         queueState.clearUpNext()
         persistPlaybackSnapshot(force: true)
+    }
+
+    func replaceUpcomingQueue(with tracks: [Track]) {
+        if queueState.currentTrack == nil {
+            guard let first = tracks.first else { return }
+            play(track: first, fromQueue: tracks, startingAt: 0, startRadio: false, fromDJ: isDJModeActive)
+            return
+        }
+        queueState.replaceUpcoming(with: tracks)
+        persistPlaybackSnapshot(force: true)
+        preloadNextIfNeeded()
+    }
+
+    func insertNextTracks(_ tracks: [Track], afterTrackID: String? = nil) {
+        guard !tracks.isEmpty else { return }
+        if queueState.currentTrack == nil {
+            guard let first = tracks.first else { return }
+            play(track: first, fromQueue: tracks, startingAt: 0, startRadio: false, fromDJ: isDJModeActive)
+            return
+        }
+        queueState.insert(tracks, afterTrackID: afterTrackID)
+        persistPlaybackSnapshot(force: true)
+        preloadNextIfNeeded()
+    }
+
+    func appendToQueue(_ tracks: [Track]) {
+        guard !tracks.isEmpty else { return }
+        if queueState.currentTrack == nil {
+            guard let first = tracks.first else { return }
+            play(track: first, fromQueue: tracks, startingAt: 0, startRadio: false, fromDJ: isDJModeActive)
+            return
+        }
+        for track in tracks {
+            queueState.append(track)
+        }
+        persistPlaybackSnapshot(force: true)
+        preloadNextIfNeeded()
+    }
+
+    func removeQueueTracks(withIDs ids: Set<String>) {
+        queueState.removeUpcoming(trackIDs: ids)
+        persistPlaybackSnapshot(force: true)
+        preloadNextIfNeeded()
+    }
+
+    @discardableResult
+    func reorderUpcomingPrefix(with tracks: [Track]) -> Bool {
+        guard queueState.reorderUpcomingPrefix(matching: tracks) else {
+            return false
+        }
+        persistPlaybackSnapshot(force: true)
+        preloadNextIfNeeded()
+        return true
+    }
+
+    func analyzeStreamFeatures(_ stream: ResolvedStream) async -> TrackAudioFeatures? {
+        await pipeline.analyzeStreamFeatures(stream)
+    }
+
+    private func syncPipelineCrossfadeDuration() {
+        let effective = DJTransitionPlanner.effectiveCrossfadeDuration(
+            crossfadeEnabled: crossfadeEnabled,
+            configuredDuration: crossfadeDurationSeconds,
+            skipSameAlbum: skipCrossfadeForSameAlbum,
+            isDJModeActive: isDJModeActive,
+            currentTrack: queueState.currentTrack,
+            nextTrack: queueState.nextItem?.track
+        )
+        let allowIntroSkip = isDJModeActive
+        Task { [pipeline] in
+            await pipeline.setAllowIntroSkip(allowIntroSkip)
+            await pipeline.setCrossfadeDuration(effective)
+        }
+    }
+
+    func playDJVoice(data: Data, duckMusic: Bool = true) async throws {
+        try await pipeline.playDJVoice(data: data, duckMusic: duckMusic)
+    }
+
+    func stopDJVoice() {
+        pipeline.stopDJVoice()
     }
 
     func cycleRepeatMode() {
@@ -401,6 +555,8 @@ final class PlaybackStore {
         }
 
         playTask?.cancel()
+        preloadTask?.cancel()
+        preloadedNextStream = nil
         activeStream = nil
         playbackState = .resolving(track: track)
         persistPlaybackSnapshot(force: true)
@@ -496,11 +652,43 @@ final class PlaybackStore {
     }
 
     private func preloadNextIfNeeded() {
-        guard let nextTrack = queueState.nextItem?.track else { return }
-        Task { [weak self] in
+        syncPipelineCrossfadeDuration()
+        preloadTask?.cancel()
+        guard let nextTrack = queueState.nextItem?.track else {
+            preloadedNextStream = nil
+            preloadTask = Task { [pipeline] in
+                await pipeline.setNextStreamForCrossfade(nil)
+            }
+            return
+        }
+        let targetTrackID = nextTrack.id
+        preloadTask = Task { [weak self] in
             guard let self else { return }
-            if let nextStream = try? await backend.resolveStream(for: nextTrack.id, forceRefresh: false) {
-                await pipeline.preloadNext(stream: nextStream)
+            let nextStream: ResolvedStream?
+            if let local = self.localDownloadLookup?(targetTrackID) {
+                nextStream = ResolvedStream(
+                    trackID: targetTrackID,
+                    url: local.fileURL,
+                    itag: local.itag,
+                    container: local.container,
+                    mimeType: local.container == .webmOpus ? "audio/webm" : "audio/mp4",
+                    bitrate: local.bitrate,
+                    duration: local.duration,
+                    loudnessDb: local.loudnessDb,
+                    clientName: "Offline",
+                    expiresAt: .distantFuture
+                )
+            } else {
+                nextStream = try? await self.backend.resolveStream(for: targetTrackID, forceRefresh: false)
+            }
+            guard !Task.isCancelled,
+                  self.queueState.nextItem?.track.id == targetTrackID else {
+                return
+            }
+            self.preloadedNextStream = nextStream
+            await self.pipeline.setNextStreamForCrossfade(nextStream)
+            if let nextStream, nextStream.clientName != "Offline" {
+                await self.pipeline.preloadNext(stream: nextStream)
             }
         }
     }
@@ -530,6 +718,7 @@ final class PlaybackStore {
                 recordedPlayTrackID = track.id
                 onTrackStarted?(track)
             }
+            onDJTrackStarted?(track)
             if pendingScrobbleStart {
                 pendingScrobbleStart = false
                 let scrobbleISRC = activeStream?.contentKind == .ugc ? nil : lyricsResult?.isrc
@@ -562,12 +751,59 @@ final class PlaybackStore {
                 streamContentKind: activeStream?.contentKind,
                 isrc: scrobbleISRC
             )
+            onDJProgress?(track, position, resolvedDuration)
             if abs(position - lastPersistedPosition) >= 5 {
                 persistPlaybackSnapshot(force: false)
             }
         case let .paused(trackID, position):
             guard trackID == track.id else { return }
             playbackState = .paused(track: track, position: position, duration: playbackState.duration)
+        case let .crossfadeStarting(fromTrackID, toTrackID, fadeDuration):
+            guard track.id == fromTrackID,
+                  let nextTrack = queueState.nextItem?.track,
+                  nextTrack.id == toTrackID else {
+                return
+            }
+            onDJCrossfadeStarting?(nextTrack, fadeDuration)
+        case let .crossfadeTransitioned(fromTrackID, toTrackID, startPosition, duration):
+            guard track.id == fromTrackID else { return }
+            let scrobbleISRC = activeStream?.contentKind == .ugc ? nil : lyricsResult?.isrc
+            scrobbleStore?.handleTrackFinished(
+                track,
+                duration: playbackState.duration,
+                streamContentKind: activeStream?.contentKind,
+                isrc: scrobbleISRC
+            )
+            guard queueState.advanceToNext(manual: false) != nil,
+                  let newTrack = queueState.currentTrack,
+                  newTrack.id == toTrackID else {
+                return
+            }
+            activeStream = preloadedNextStream?.trackID == toTrackID ? preloadedNextStream : activeStream
+            preloadedNextStream = nil
+            midStreamRecoveryAttempts = 0
+            failedClientsForCurrentTrack.removeAll()
+            lastPersistedPosition = startPosition
+            pendingScrobbleStart = false
+
+            let resolvedDuration = duration > 0 ? duration : (newTrack.duration ?? 0)
+            playbackState = .playing(track: newTrack, position: startPosition, duration: resolvedDuration)
+
+            if recordedPlayTrackID != newTrack.id {
+                recordedPlayTrackID = newTrack.id
+                onTrackStarted?(newTrack)
+            }
+            onDJTrackStarted?(newTrack)
+            scrobbleStore?.handleTrackStarted(
+                newTrack,
+                duration: resolvedDuration,
+                streamContentKind: activeStream?.contentKind,
+                isrc: nil
+            )
+            loadLyrics(for: newTrack)
+            syncNowPlaying()
+            persistPlaybackSnapshot(force: true)
+            preloadNextIfNeeded()
         case let .trackFinished(trackID):
             guard trackID == track.id else { return }
             let scrobbleISRC = activeStream?.contentKind == .ugc ? nil : lyricsResult?.isrc
@@ -578,7 +814,7 @@ final class PlaybackStore {
                 isrc: scrobbleISRC
             )
             if queueState.advanceToNext(manual: false) != nil {
-                startCurrentQueueTrack(startTime: 0, forceRefresh: false)
+                startCurrentQueueTrack(startTime: 0, forceRefresh: false, allowRadio: !isDJModeActive)
             } else {
                 stop()
             }

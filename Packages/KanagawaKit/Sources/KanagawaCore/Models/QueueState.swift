@@ -178,4 +178,84 @@ public struct QueueState: Equatable, Sendable {
         guard let current = currentIndex, current + 1 < items.count else { return }
         items.removeSubrange((current + 1)...)
     }
+
+    public mutating func replaceUpcoming(with tracks: [Track]) {
+        guard let current = currentIndex, items.indices.contains(current) else {
+            replaceQueue(with: tracks, startingAt: 0)
+            return
+        }
+        let prefix = Array(items[...current])
+        items = prefix + tracks.map { QueueItem(track: $0) }
+    }
+
+    public mutating func insertNext(_ tracks: [Track]) {
+        guard !tracks.isEmpty else { return }
+        guard let current = currentIndex, items.indices.contains(current) else {
+            replaceQueue(with: tracks, startingAt: 0)
+            return
+        }
+        items.insert(contentsOf: tracks.map { QueueItem(track: $0) }, at: current + 1)
+    }
+
+    public mutating func insert(_ tracks: [Track], afterTrackID: String?) {
+        guard !tracks.isEmpty else { return }
+        guard let current = currentIndex, items.indices.contains(current) else {
+            replaceQueue(with: tracks, startingAt: 0)
+            return
+        }
+        var idsToDedupe = Set(tracks.map(\.id))
+        if let afterTrackID {
+            idsToDedupe.remove(afterTrackID)
+        }
+        if current + 1 < items.count {
+            let prefix = Array(items[...current])
+            let remaining = items[(current + 1)...].filter { !idsToDedupe.contains($0.track.id) }
+            items = prefix + remaining
+        }
+        let newItems = tracks.map { QueueItem(track: $0) }
+        if let afterTrackID,
+           let anchorIndex = items[current...].firstIndex(where: { $0.track.id == afterTrackID }) {
+            items.insert(contentsOf: newItems, at: anchorIndex + 1)
+        } else {
+            items.insert(contentsOf: newItems, at: current + 1)
+        }
+    }
+
+    public mutating func removeUpcoming(trackIDs: Set<String>) {
+        guard !trackIDs.isEmpty, let current = currentIndex, current + 1 < items.count else { return }
+        let prefix = Array(items[...current])
+        let remaining = items[(current + 1)...].filter { !trackIDs.contains($0.track.id) }
+        items = prefix + remaining
+    }
+
+    /// Reorders the immediate `upNext` prefix (`reorderedTracks.count` items) while preserving `QueueItem` identities.
+    @discardableResult
+    public mutating func reorderUpcomingPrefix(matching reorderedTracks: [Track]) -> Bool {
+        guard let current = currentIndex,
+              !reorderedTracks.isEmpty,
+              current + reorderedTracks.count < items.count else {
+            return false
+        }
+        let start = current + 1
+        let end = start + reorderedTracks.count
+        let slice = items[start..<end]
+        let existingIDs = slice.map(\.track.id)
+        let targetIDs = reorderedTracks.map(\.id)
+        guard existingIDs != targetIDs, existingIDs.sorted() == targetIDs.sorted() else {
+            return false
+        }
+        var pool: [String: [QueueItem]] = [:]
+        for item in slice {
+            pool[item.track.id, default: []].append(item)
+        }
+        var replacement: [QueueItem] = []
+        replacement.reserveCapacity(reorderedTracks.count)
+        for track in reorderedTracks {
+            guard var bucket = pool[track.id], !bucket.isEmpty else { return false }
+            replacement.append(bucket.removeFirst())
+            pool[track.id] = bucket
+        }
+        items.replaceSubrange(start..<end, with: replacement)
+        return true
+    }
 }

@@ -19,11 +19,13 @@ enum MacSidebarDestination: Hashable {
 struct MacMainView: View {
     @Environment(PlaybackStore.self) private var playbackStore
     @Environment(LyricsTranslationStore.self) private var translationStore
+    @AppStorage("developerModeEnabled") private var developerModeEnabled = false
 
     @Query(sort: \SavedPlaylistEntity.savedAt, order: .reverse)
     private var savedPlaylists: [SavedPlaylistEntity]
 
     @State private var selection: MacSidebarDestination? = .listenNow
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var inspectorMode: MacInspectorMode? = .lyrics
     @State private var isSettingsPresented = false
     @State private var enteredNativeFullScreenForPlayer = false
@@ -35,6 +37,13 @@ struct MacMainView: View {
 
     private var activeDestination: MacSidebarDestination {
         selection ?? .listenNow
+    }
+
+    private var dynamicMinWidth: CGFloat {
+        let sidebarMin: CGFloat = columnVisibility == .detailOnly ? 0 : 200
+        let inspectorMin: CGFloat = inspectorMode != nil ? 280 : 0
+        let detailMin: CGFloat = 480
+        return sidebarMin + inspectorMin + detailMin
     }
 
     private var inspectorPresentedBinding: Binding<Bool> {
@@ -59,11 +68,13 @@ struct MacMainView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea()
             } else {
-                NavigationSplitView {
+                NavigationSplitView(columnVisibility: $columnVisibility) {
                     sidebarContent
                 } detail: {
                     detailContent
+                        .frame(minWidth: 480)
                 }
+                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
                 .inspector(isPresented: inspectorPresentedBinding) {
                     inspectorContent
                         .inspectorColumnWidth(min: 280, ideal: 320, max: 400)
@@ -78,6 +89,7 @@ struct MacMainView: View {
                     .padding(.horizontal, 24)
                     .padding(.bottom, 14)
                 }
+                .frame(minWidth: dynamicMinWidth, minHeight: 540)
             }
         }
         .onChange(of: playbackStore.isNowPlayingPresented) { _, presented in
@@ -124,6 +136,21 @@ struct MacMainView: View {
             }
             selection = .search
         }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("kanagawa.openDJInspector"))) { _ in
+            guard developerModeEnabled else { return }
+            if playbackStore.isNowPlayingPresented {
+                playbackStore.activeNowPlayingMode = .dj
+            } else {
+                withAnimation(.snappy(duration: 0.2)) {
+                    inspectorMode = .dj
+                }
+            }
+        }
+        .onChange(of: developerModeEnabled) { _, enabled in
+            if !enabled && inspectorMode == .dj {
+                inspectorMode = nil
+            }
+        }
         .sheet(isPresented: $isSettingsPresented) {
             SettingsView()
         }
@@ -145,6 +172,8 @@ struct MacMainView: View {
                     .tag(MacSidebarDestination.recentlyAdded)
                 Label("Albums", systemImage: "opticaldisc")
                     .tag(MacSidebarDestination.category(.albums))
+                Label("Artists", systemImage: "music.mic")
+                    .tag(MacSidebarDestination.category(.artists))
                 Label("Tracks", systemImage: "music.note")
                     .tag(MacSidebarDestination.category(.tracks))
                 Label("Downloads", systemImage: "arrow.down.circle")
@@ -250,6 +279,11 @@ struct MacMainView: View {
             lyricsInspector
         case .queue:
             QueueView()
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                .padding(.bottom, 76)
+        case .dj:
+            DJView()
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
                 .padding(.bottom, 76)

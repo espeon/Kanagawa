@@ -6,11 +6,13 @@ import SwiftUI
 enum MacInspectorMode: Hashable {
     case lyrics
     case queue
+    case dj
 }
 
 struct MacPlayerBarView: View {
     @Environment(PlaybackStore.self) private var playbackStore
     @Environment(LibraryStore.self) private var libraryStore
+    @AppStorage("developerModeEnabled") private var developerModeEnabled = false
     @Binding var inspectorMode: MacInspectorMode?
     var isResolvingLink: Bool = false
     var onOpenArtist: (Track) -> Void = { _ in }
@@ -329,6 +331,18 @@ struct MacPlayerBarView: View {
     private var utilityCluster: some View {
         HStack(spacing: 8) {
             if let track = currentTrack {
+                let isDisliked = libraryStore.isTrackDisliked(track.id)
+                Button {
+                    libraryStore.toggleDislikeTrack(track)
+                } label: {
+                    Image(systemName: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(isDisliked ? Color.accentColor : Color.primary.opacity(0.84))
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .help(isDisliked ? "Remove Dislike" : "Dislike")
+
                 let isLiked = libraryStore.isTrackSaved(track.id)
                 Button {
                     libraryStore.toggleSaveTrack(track)
@@ -347,6 +361,14 @@ struct MacPlayerBarView: View {
                 label: "Lyrics",
                 symbol: inspectorMode == .lyrics ? "quote.bubble.fill" : "quote.bubble"
             )
+
+            if developerModeEnabled {
+                inspectorButton(
+                    mode: .dj,
+                    label: "Kanagawa DJ",
+                    symbol: "sparkles"
+                )
+            }
 
             inspectorButton(
                 mode: .queue,

@@ -222,6 +222,8 @@ public struct ArtistDetail: Identifiable, Hashable, Codable, Sendable {
     public let name: String
     public let description: String?
     public let artworkURL: URL?
+    public let subscriptionChannelID: String?
+    public let isSubscribed: Bool?
     public let topSongs: [Track]
     public let albums: [AlbumSummary]
     public let albumsLink: BrowseDestinationLink?
@@ -230,11 +232,17 @@ public struct ArtistDetail: Identifiable, Hashable, Codable, Sendable {
     public let featuredPlaylists: [PlaylistSummary]
     public let relatedArtists: [ArtistSummary]
 
+    public var effectiveChannelID: String {
+        subscriptionChannelID ?? id
+    }
+
     public init(
         id: String,
         name: String,
         description: String? = nil,
         artworkURL: URL? = nil,
+        subscriptionChannelID: String? = nil,
+        isSubscribed: Bool? = nil,
         topSongs: [Track],
         albums: [AlbumSummary],
         albumsLink: BrowseDestinationLink? = nil,
@@ -247,6 +255,8 @@ public struct ArtistDetail: Identifiable, Hashable, Codable, Sendable {
         self.name = name
         self.description = description
         self.artworkURL = artworkURL
+        self.subscriptionChannelID = subscriptionChannelID
+        self.isSubscribed = isSubscribed
         self.topSongs = topSongs
         self.albums = albums
         self.albumsLink = albumsLink

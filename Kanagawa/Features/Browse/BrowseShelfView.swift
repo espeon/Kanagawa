@@ -178,11 +178,18 @@ struct BrowseShelfView: View {
                         hoveredQuickPickID = hovering ? track.id : (hoveredQuickPickID == track.id ? nil : hoveredQuickPickID)
                     }
                     .contextMenu {
+                        let isDisliked = libraryStore.isTrackDisliked(track.id)
                         Button(
                             isSaved ? "Remove from Library" : "Add to Library",
                             systemImage: isSaved ? "heart.fill" : "heart"
                         ) {
                             libraryStore.toggleSaveTrack(track)
+                        }
+                        Button(
+                            isDisliked ? "Remove Dislike" : "Dislike",
+                            systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+                        ) {
+                            libraryStore.toggleDislikeTrack(track)
                         }
                         Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
                             playbackStore.enqueueNext(track)
@@ -250,6 +257,7 @@ struct BrowseShelfView: View {
             .buttonStyle(.tactile)
 
         case let .artist(artist):
+            let isArtistSaved = libraryStore.isArtistSaved(artist.id)
             NavigationLink(value: artist) {
                 VStack(alignment: .center, spacing: 7) {
                     artworkImage(url: artist.artworkURL, isCircle: true)
@@ -268,6 +276,14 @@ struct BrowseShelfView: View {
                 .frame(width: circleSize)
             }
             .buttonStyle(.tactile)
+            .contextMenu {
+                Button(
+                    isArtistSaved ? "Remove Artist from Library" : "Like Artist",
+                    systemImage: isArtistSaved ? "heart.fill" : "heart"
+                ) {
+                    libraryStore.toggleSaveArtist(artist)
+                }
+            }
 
         case let .playlist(playlist):
             NavigationLink(value: playlist) {

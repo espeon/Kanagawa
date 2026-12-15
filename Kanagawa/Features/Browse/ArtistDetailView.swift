@@ -14,6 +14,7 @@ struct ArtistDetailView: View {
     @State private var errorMessage: String?
     @State private var isBioPresented = false
     @State private var showsNavTitle = false
+    @State private var containerWidth: CGFloat = 700
 
     var body: some View {
         let name = detail?.name ?? summary.name
@@ -106,6 +107,11 @@ struct ArtistDetailView: View {
                 .padding(.bottom, 108)
             }
             .ignoresSafeArea(edges: .top)
+            .onGeometryChange(for: CGFloat.self) { geometry in
+                geometry.size.width
+            } action: { _, width in
+                containerWidth = width
+            }
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 geometry.contentOffset.y > 300
             } action: { _, passed in
@@ -114,9 +120,30 @@ struct ArtistDetailView: View {
         }
         .preferredColorScheme(.dark)
         .navigationTitle(showsNavTitle ? name : "")
+        #if os(macOS)
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        #endif
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .platformTrailing) {
+                let isSaved = libraryStore.isArtistSaved(summary.id)
+                let artistSummary = ArtistSummary(
+                    id: summary.id,
+                    name: name,
+                    subtitle: summary.subtitle,
+                    artworkURL: artworkURL
+                )
+                Button(
+                    isSaved ? "Remove Artist from Library" : "Like Artist",
+                    systemImage: isSaved ? "heart.fill" : "heart"
+                ) {
+                    libraryStore.toggleSaveArtist(artistSummary, channelID: detail?.effectiveChannelID)
+                }
+                .tint(isSaved ? Color.accentColor : .white)
+            }
+        }
         #endif
         .sheet(isPresented: $isBioPresented) {
             NavigationStack {
@@ -145,19 +172,21 @@ struct ArtistDetailView: View {
     private func heroHeader(name: String, artworkURL: URL?, songs: [Track], hasBio: Bool) -> some View {
         #if os(macOS)
         ZStack(alignment: .bottomLeading) {
-            AsyncImage(url: artworkURL) { phase in
-                if let image = phase.image {
-                    image
-                        .resizable()
-                        .scaledToFill()
-                } else {
-                    Color.white.opacity(0.1)
+            Color.clear
+                .frame(height: 360)
+                .overlay {
+                    AsyncImage(url: artworkURL) { phase in
+                        if let image = phase.image {
+                            image
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            Color.white.opacity(0.1)
+                        }
+                    }
                 }
-            }
-            .frame(height: 360)
-            .frame(maxWidth: .infinity)
-            .clipped()
-            .mask(
+                .clipped()
+                .mask(
                 LinearGradient(
                     stops: [
                         .init(color: .black, location: 0),
@@ -187,6 +216,27 @@ struct ArtistDetailView: View {
                     .foregroundStyle(.white)
                     .lineLimit(1)
 
+                let isArtistSaved = libraryStore.isArtistSaved(summary.id)
+                let artistSummary = ArtistSummary(
+                    id: summary.id,
+                    name: name,
+                    subtitle: summary.subtitle,
+                    artworkURL: artworkURL
+                )
+                Button(
+                    isArtistSaved ? "Remove Artist from Library" : "Like Artist",
+                    systemImage: isArtistSaved ? "heart.fill" : "heart"
+                ) {
+                    libraryStore.toggleSaveArtist(artistSummary, channelID: detail?.effectiveChannelID)
+                }
+                .labelStyle(.iconOnly)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(isArtistSaved ? Color.accentColor : .white.opacity(0.85))
+                .frame(width: 30, height: 30)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .buttonStyle(.tactile)
+                .help(isArtistSaved ? "Remove Artist from Library" : "Like Artist")
+
                 if hasBio {
                     Button("Artist Info", systemImage: "info") {
                         isBioPresented = true
@@ -207,19 +257,21 @@ struct ArtistDetailView: View {
         #else
         VStack(spacing: 16) {
             ZStack(alignment: .bottom) {
-                AsyncImage(url: artworkURL) { phase in
-                    if let image = phase.image {
-                        image
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        Color.white.opacity(0.1)
+                Color.clear
+                    .frame(height: 380)
+                    .overlay {
+                        AsyncImage(url: artworkURL) { phase in
+                            if let image = phase.image {
+                                image
+                                    .resizable()
+                                    .scaledToFill()
+                            } else {
+                                Color.white.opacity(0.1)
+                            }
+                        }
                     }
-                }
-                .frame(height: 380)
-                .frame(maxWidth: .infinity)
-                .clipped()
-                .mask(
+                    .clipped()
+                    .mask(
                     LinearGradient(
                         stops: [
                             .init(color: .black, location: 0),
@@ -406,114 +458,138 @@ struct ArtistDetailView: View {
     }
 
     #if os(macOS)
+    @ViewBuilder
     private func desktopOverviewSection(latestRelease: AlbumSummary?, songs: [Track]) -> some View {
-        HStack(alignment: .top, spacing: 28) {
-            if let latestRelease {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Latest Release")
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(.white)
+        let isSideBySide = containerWidth >= 680
 
-                    NavigationLink(value: latestRelease) {
-                        HStack(spacing: 14) {
-                            AsyncImage(url: latestRelease.artworkURL) { phase in
+        if isSideBySide {
+            HStack(alignment: .top, spacing: 28) {
+                if let latestRelease {
+                    desktopLatestReleaseColumn(latestRelease)
+                        .frame(width: min(290, containerWidth * 0.36), alignment: .leading)
+                }
+
+                if !songs.isEmpty {
+                    desktopTopSongsColumn(songs: songs, columns: 2)
+                }
+            }
+            .padding(.horizontal, 28)
+        } else {
+            VStack(alignment: .leading, spacing: 22) {
+                if let latestRelease {
+                    desktopLatestReleaseColumn(latestRelease)
+                }
+
+                if !songs.isEmpty {
+                    desktopTopSongsColumn(songs: songs, columns: containerWidth >= 520 ? 2 : 1)
+                }
+            }
+            .padding(.horizontal, 28)
+        }
+    }
+
+    private func desktopLatestReleaseColumn(_ latestRelease: AlbumSummary) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Latest Release")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(.white)
+
+            NavigationLink(value: latestRelease) {
+                HStack(spacing: 14) {
+                    AsyncImage(url: latestRelease.artworkURL) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFill()
+                        } else {
+                            Color.white.opacity(0.12)
+                        }
+                    }
+                    .frame(width: 132, height: 132)
+                    .clipShape(.rect(cornerRadius: 10))
+                    .glassEffect(.clear, in: .rect(cornerRadius: 10))
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(latestRelease.year ?? "Latest")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.62))
+                        Text(latestRelease.title)
+                            .font(.headline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                        Text(latestRelease.artist)
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.68))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .buttonStyle(.tactile)
+        }
+    }
+
+    private func desktopTopSongsColumn(songs: [Track], columns: Int) -> some View {
+        let visibleSongs = Array(songs.prefix(6))
+        let gridColumns = Array(
+            repeating: GridItem(.flexible(), spacing: 18),
+            count: max(columns, 1)
+        )
+
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Top Songs")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(.white)
+
+            LazyVGrid(columns: gridColumns, spacing: 8) {
+                ForEach(Array(visibleSongs.enumerated()), id: \.element.id) { index, track in
+                    let isActiveTrack = playbackStore.currentTrack?.id == track.id
+
+                    HStack(spacing: 10) {
+                        ZStack {
+                            AsyncImage(url: track.artworkURL) { phase in
                                 if let image = phase.image {
                                     image.resizable().scaledToFill()
                                 } else {
                                     Color.white.opacity(0.12)
                                 }
                             }
-                            .frame(width: 132, height: 132)
-                            .clipShape(.rect(cornerRadius: 10))
-                            .glassEffect(.clear, in: .rect(cornerRadius: 10))
+                            .frame(width: 40, height: 40)
+                            .clipShape(.rect(cornerRadius: 6))
 
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(latestRelease.year ?? "Latest")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.white.opacity(0.62))
-                                Text(latestRelease.title)
-                                    .font(.headline.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .lineLimit(2)
-                                Text(latestRelease.artist)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.white.opacity(0.68))
-                                    .lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                    .buttonStyle(.tactile)
-                }
-                .frame(width: 290, alignment: .leading)
-            }
-
-            if !songs.isEmpty {
-                let visibleSongs = Array(songs.prefix(6))
-                let gridColumns = [
-                    GridItem(.flexible(), spacing: 18),
-                    GridItem(.flexible(), spacing: 18)
-                ]
-
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Top Songs")
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(.white)
-
-                    LazyVGrid(columns: gridColumns, spacing: 8) {
-                        ForEach(Array(visibleSongs.enumerated()), id: \.element.id) { index, track in
-                            let isActiveTrack = playbackStore.currentTrack?.id == track.id
-
-                            HStack(spacing: 10) {
-                                ZStack {
-                                    AsyncImage(url: track.artworkURL) { phase in
-                                        if let image = phase.image {
-                                            image.resizable().scaledToFill()
-                                        } else {
-                                            Color.white.opacity(0.12)
-                                        }
-                                    }
+                            if isActiveTrack {
+                                Color.black.opacity(0.48)
                                     .frame(width: 40, height: 40)
                                     .clipShape(.rect(cornerRadius: 6))
-
-                                    if isActiveTrack {
-                                        Color.black.opacity(0.48)
-                                            .frame(width: 40, height: 40)
-                                            .clipShape(.rect(cornerRadius: 6))
-                                        NowPlayingBarsIndicator(
-                                            isPlaying: playbackStore.isPlaying,
-                                            barColor: .white
-                                        )
-                                    }
-                                }
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(track.title)
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(isActiveTrack ? Color.accentColor : Color.white)
-                                        .lineLimit(1)
-                                    Text(track.album ?? track.artist)
-                                        .font(.caption)
-                                        .foregroundStyle(.white.opacity(0.62))
-                                        .lineLimit(1)
-                                }
-
-                                Spacer(minLength: 4)
-
-                                trackMenu(track: track)
-                            }
-                            .padding(.vertical, 4)
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                playbackStore.play(track: track, fromQueue: songs, startingAt: index)
+                                NowPlayingBarsIndicator(
+                                    isPlaying: playbackStore.isPlaying,
+                                    barColor: .white
+                                )
                             }
                         }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(track.title)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(isActiveTrack ? Color.accentColor : Color.white)
+                                .lineLimit(1)
+                            Text(track.album ?? track.artist)
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.62))
+                                .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        trackMenu(track: track)
+                    }
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        playbackStore.play(track: track, fromQueue: songs, startingAt: index)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(.horizontal, 28)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
     #endif
 
@@ -523,11 +599,18 @@ struct ArtistDetailView: View {
         let isDownloading = downloadStore.isDownloadingOrQueued(track.id)
 
         return Menu {
+            let isDisliked = libraryStore.isTrackDisliked(track.id)
             Button(
                 isSaved ? "Remove from Library" : "Add to Library",
                 systemImage: isSaved ? "heart.fill" : "heart"
             ) {
                 libraryStore.toggleSaveTrack(track)
+            }
+            Button(
+                isDisliked ? "Remove Dislike" : "Dislike",
+                systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+            ) {
+                libraryStore.toggleDislikeTrack(track)
             }
             Button(
                 isDownloaded ? "Remove Download" : (isDownloading ? "Downloading…" : "Download for Offline"),
@@ -628,14 +711,20 @@ struct ArtistDetailView: View {
         do {
             let loaded = try await playbackStore.backend.fetchArtist(browseID: summary.id)
             detail = loaded
-            libraryStore.recordView(
-                artist: ArtistSummary(
-                    id: loaded.id,
-                    name: loaded.name,
-                    subtitle: summary.subtitle,
-                    artworkURL: loaded.artworkURL ?? summary.artworkURL
-                )
+            let loadedSummary = ArtistSummary(
+                id: loaded.id,
+                name: loaded.name,
+                subtitle: summary.subtitle,
+                artworkURL: loaded.artworkURL ?? summary.artworkURL
             )
+            libraryStore.recordView(artist: loadedSummary)
+            if let remoteSubscribed = loaded.isSubscribed {
+                libraryStore.reconcileArtistSubscription(
+                    summary: loadedSummary,
+                    channelID: loaded.effectiveChannelID,
+                    isSubscribed: remoteSubscribed
+                )
+            }
         } catch {
             errorMessage = error.localizedDescription
         }

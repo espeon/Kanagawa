@@ -1,5 +1,11 @@
 import Foundation
 
+public enum TrackRating: String, Codable, Hashable, Sendable {
+    case liked
+    case indifferent
+    case disliked
+}
+
 public enum MusicBackendError: Error, LocalizedError, Sendable {
     case invalidURL
     case unsupportedContainer(itag: Int, mimeType: String)
@@ -42,6 +48,8 @@ public protocol MusicBackend: Sendable {
     func resolveStream(for trackID: String, forceRefresh: Bool, excludingClients: Set<String>) async throws -> ResolvedStream
     func fetchLibrarySnapshot() async throws -> LibrarySnapshot
     func setTrackLiked(videoID: String, liked: Bool) async throws
+    func setTrackRating(videoID: String, rating: TrackRating) async throws
+    func setArtistSubscribed(channelID: String, subscribed: Bool) async throws
     func fetchSearchSuggestions(query: String) async throws -> [String]
     func addTrackToPlaylist(videoID: String, playlistID: String) async throws
     func createPlaylist(title: String) async throws -> PlaylistSummary
@@ -115,7 +123,13 @@ public extension MusicBackend {
         try await fetchUpNext(videoID: videoID)
     }
 
-    func setTrackLiked(videoID: String, liked: Bool) async throws {}
+    func setTrackLiked(videoID: String, liked: Bool) async throws {
+        try await setTrackRating(videoID: videoID, rating: liked ? .liked : .indifferent)
+    }
+
+    func setTrackRating(videoID: String, rating: TrackRating) async throws {}
+
+    func setArtistSubscribed(channelID: String, subscribed: Bool) async throws {}
 
     func reportPlayback(videoID: String, watchedSeconds: Int, playlistID: String?) async throws {}
 

@@ -7,11 +7,15 @@ import SwiftData
 @Observable
 final class LibraryStore {
     private(set) var savedTrackIDs: Set<String> = []
+    private(set) var dislikedTrackIDs: Set<String> = []
     private(set) var savedAlbumIDs: Set<String> = []
     private(set) var savedPlaylistIDs: Set<String> = []
+    private(set) var savedArtistIDs: Set<String> = []
     private(set) var isSyncing = false
     private(set) var lastSyncDate: Date?
     private(set) var syncError: String?
+
+    var onTrackRated: ((Track, TrackRating) -> Void)?
 
     private let modelContext: ModelContext
     private let backend: any MusicBackend
@@ -26,6 +30,16 @@ final class LibraryStore {
         savedTrackIDs.contains(trackID)
     }
 
+    func isTrackDisliked(_ trackID: String) -> Bool {
+        dislikedTrackIDs.contains(trackID)
+    }
+
+    func trackRating(for trackID: String) -> TrackRating {
+        if isTrackSaved(trackID) { return .liked }
+        if isTrackDisliked(trackID) { return .disliked }
+        return .indifferent
+    }
+
     func isAlbumSaved(_ browseID: String) -> Bool {
         savedAlbumIDs.contains(browseID)
     }
@@ -34,32 +48,72 @@ final class LibraryStore {
         savedPlaylistIDs.contains(browseID)
     }
 
+    func isArtistSaved(_ browseID: String) -> Bool {
+        savedArtistIDs.contains(browseID)
+    }
+
+    func recentPlayHistory(limit: Int = 25) -> [Track] {
+        var descriptor = FetchDescriptor<PlayHistoryEntity>(
+            sortBy: [SortDescriptor(\.lastPlayedAt, order: .reverse)]
+        )
+        descriptor.fetchLimit = limit
+        let rows = (try? modelContext.fetch(descriptor)) ?? []
+        return rows.map(\.asTrack)
+    }
+
+    func savedLikedTracks(limit: Int = 25) -> [Track] {
+        var descriptor = FetchDescriptor<SavedTrackEntity>(
+            sortBy: [SortDescriptor(\.savedAt, order: .reverse)]
+        )
+        descriptor.fetchLimit = limit
+        let rows = (try? modelContext.fetch(descriptor)) ?? []
+        return rows.map(\.asTrack)
+    }
+
     func toggleSaveTrack(_ track: Track) {
         if isTrackSaved(track.id) {
             removeTrack(trackID: track.id)
         } else {
+            deleteDislikedTrackEntity(trackID: track.id)
             saveTrackLocally(track)
+            onTrackRated?(track, .liked)
             let backend = backend
             Task {
-                try? await backend.setTrackLiked(videoID: track.id, liked: true)
+                try? await backend.setTrackRating(videoID: track.id, rating: .liked)
             }
         }
     }
 
     func removeTrack(trackID: String) {
-        let targetID = trackID
-        let descriptor = FetchDescriptor<SavedTrackEntity>(predicate: #Predicate { $0.trackID == targetID })
-        if let matches = try? modelContext.fetch(descriptor) {
-            for entity in matches {
-                modelContext.delete(entity)
-            }
-        }
+        deleteSavedTrackEntity(trackID: trackID)
         try? modelContext.save()
-        savedTrackIDs.remove(trackID)
 
         let backend = backend
         Task {
-            try? await backend.setTrackLiked(videoID: targetID, liked: false)
+            try? await backend.setTrackRating(videoID: trackID, rating: .indifferent)
+        }
+    }
+
+    func toggleDislikeTrack(_ track: Track) {
+        if isTrackDisliked(track.id) {
+            deleteDislikedTrackEntity(trackID: track.id)
+            try? modelContext.save()
+            let backend = backend
+            Task {
+                try? await backend.setTrackRating(videoID: track.id, rating: .indifferent)
+            }
+        } else {
+            if isTrackSaved(track.id) {
+                deleteSavedTrackEntity(trackID: track.id)
+            }
+            upsertDislikedTrack(trackID: track.id, dislikedAt: Date())
+            try? modelContext.save()
+            dislikedTrackIDs.insert(track.id)
+            onTrackRated?(track, .disliked)
+            let backend = backend
+            Task {
+                try? await backend.setTrackRating(videoID: track.id, rating: .disliked)
+            }
         }
     }
 
@@ -105,6 +159,59 @@ final class LibraryStore {
         }
         try? modelContext.save()
         savedPlaylistIDs.remove(browseID)
+    }
+
+    func toggleSaveArtist(_ summary: ArtistSummary, channelID: String? = nil) {
+        if isArtistSaved(summary.id) {
+            removeArtist(browseID: summary.id, channelID: channelID)
+        } else {
+            let targetChannelID = channelID ?? summary.id
+            upsertArtist(summary, channelID: targetChannelID, savedAt: Date())
+            try? modelContext.save()
+            savedArtistIDs.insert(summary.id)
+            let backend = backend
+            Task {
+                try? await backend.setArtistSubscribed(channelID: targetChannelID, subscribed: true)
+            }
+        }
+    }
+
+    func removeArtist(browseID: String, channelID: String? = nil) {
+        let targetID = browseID
+        let descriptor = FetchDescriptor<SavedArtistEntity>(predicate: #Predicate { $0.browseID == targetID })
+        let matches = (try? modelContext.fetch(descriptor)) ?? []
+        let targetChannelID = channelID ?? matches.first?.channelID ?? browseID
+        for entity in matches {
+            modelContext.delete(entity)
+        }
+        try? modelContext.save()
+        savedArtistIDs.remove(browseID)
+
+        let backend = backend
+        Task {
+            try? await backend.setArtistSubscribed(channelID: targetChannelID, subscribed: false)
+        }
+    }
+
+    func reconcileArtistSubscription(summary: ArtistSummary, channelID: String?, isSubscribed: Bool) {
+        let targetID = summary.id
+        let descriptor = FetchDescriptor<SavedArtistEntity>(predicate: #Predicate { $0.browseID == targetID })
+        let matches = (try? modelContext.fetch(descriptor)) ?? []
+
+        if isSubscribed {
+            if let existing = matches.first {
+                existing.update(from: summary, channelID: channelID)
+            } else {
+                modelContext.insert(SavedArtistEntity(summary: summary, channelID: channelID, savedAt: Date()))
+            }
+            savedArtistIDs.insert(summary.id)
+        } else {
+            for entity in matches {
+                modelContext.delete(entity)
+            }
+            savedArtistIDs.remove(summary.id)
+        }
+        try? modelContext.save()
     }
 
     func addTrack(_ track: Track, toPlaylist playlist: PlaylistSummary) async throws {
@@ -199,12 +306,16 @@ final class LibraryStore {
 
             for (offset, track) in snapshot.likedTracks.enumerated() {
                 upsertTrack(track, savedAt: now.addingTimeInterval(-Double(offset)))
+                deleteDislikedTrackEntity(trackID: track.id)
             }
             for (offset, album) in snapshot.savedAlbums.enumerated() {
                 upsertAlbum(album, savedAt: now.addingTimeInterval(-Double(offset)))
             }
             for (offset, playlist) in snapshot.savedPlaylists.enumerated() {
                 upsertPlaylist(playlist, savedAt: now.addingTimeInterval(-Double(offset)))
+            }
+            for (offset, artist) in snapshot.savedArtists.enumerated() {
+                upsertArtist(artist, channelID: artist.id, savedAt: now.addingTimeInterval(-Double(offset)))
             }
 
             try modelContext.save()
@@ -241,6 +352,38 @@ final class LibraryStore {
         }
     }
 
+    private func deleteSavedTrackEntity(trackID: String) {
+        let targetID = trackID
+        let descriptor = FetchDescriptor<SavedTrackEntity>(predicate: #Predicate { $0.trackID == targetID })
+        if let matches = try? modelContext.fetch(descriptor) {
+            for entity in matches {
+                modelContext.delete(entity)
+            }
+        }
+        savedTrackIDs.remove(trackID)
+    }
+
+    private func upsertDislikedTrack(trackID: String, dislikedAt: Date) {
+        let targetID = trackID
+        let descriptor = FetchDescriptor<DislikedTrackEntity>(predicate: #Predicate { $0.trackID == targetID })
+        if let existing = try? modelContext.fetch(descriptor).first {
+            existing.dislikedAt = dislikedAt
+        } else {
+            modelContext.insert(DislikedTrackEntity(trackID: trackID, dislikedAt: dislikedAt))
+        }
+    }
+
+    private func deleteDislikedTrackEntity(trackID: String) {
+        let targetID = trackID
+        let descriptor = FetchDescriptor<DislikedTrackEntity>(predicate: #Predicate { $0.trackID == targetID })
+        if let matches = try? modelContext.fetch(descriptor) {
+            for entity in matches {
+                modelContext.delete(entity)
+            }
+        }
+        dislikedTrackIDs.remove(trackID)
+    }
+
     private func upsertPlaylist(_ summary: PlaylistSummary, savedAt: Date) {
         let targetID = summary.id
         let descriptor = FetchDescriptor<SavedPlaylistEntity>(predicate: #Predicate { $0.browseID == targetID })
@@ -248,6 +391,16 @@ final class LibraryStore {
             existing.update(from: summary)
         } else {
             modelContext.insert(SavedPlaylistEntity(summary: summary, savedAt: savedAt))
+        }
+    }
+
+    private func upsertArtist(_ summary: ArtistSummary, channelID: String?, savedAt: Date) {
+        let targetID = summary.id
+        let descriptor = FetchDescriptor<SavedArtistEntity>(predicate: #Predicate { $0.browseID == targetID })
+        if let existing = try? modelContext.fetch(descriptor).first {
+            existing.update(from: summary, channelID: channelID)
+        } else {
+            modelContext.insert(SavedArtistEntity(summary: summary, channelID: channelID, savedAt: savedAt))
         }
     }
 
@@ -299,11 +452,15 @@ final class LibraryStore {
 
     private func reloadIDsFromStore() {
         let tracks = (try? modelContext.fetch(FetchDescriptor<SavedTrackEntity>())) ?? []
+        let disliked = (try? modelContext.fetch(FetchDescriptor<DislikedTrackEntity>())) ?? []
         let albums = (try? modelContext.fetch(FetchDescriptor<SavedAlbumEntity>())) ?? []
         let playlists = (try? modelContext.fetch(FetchDescriptor<SavedPlaylistEntity>())) ?? []
+        let artists = (try? modelContext.fetch(FetchDescriptor<SavedArtistEntity>())) ?? []
 
         savedTrackIDs = Set(tracks.map(\.trackID))
+        dislikedTrackIDs = Set(disliked.map(\.trackID))
         savedAlbumIDs = Set(albums.map(\.browseID))
         savedPlaylistIDs = Set(playlists.map(\.browseID))
+        savedArtistIDs = Set(artists.map(\.browseID))
     }
 }

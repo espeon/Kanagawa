@@ -3,6 +3,7 @@ import SwiftUI
 
 struct LyricsTranslationSettingsView: View {
     @Environment(LyricsTranslationStore.self) private var translationStore
+    @AppStorage("developerModeEnabled") private var developerModeEnabled = false
 
     @State private var testStatusMessage: String?
     @State private var testSucceeded = false
@@ -14,9 +15,11 @@ struct LyricsTranslationSettingsView: View {
             Section {
                 Toggle("Translate Lyrics", isOn: $translation.config.isEnabled)
 
-                Picker("Provider", selection: $translation.config.provider) {
-                    ForEach(LyricsTranslationProvider.allCases) { provider in
-                        Text(provider.displayName).tag(provider)
+                if developerModeEnabled {
+                    Picker("Provider", selection: $translation.config.provider) {
+                        ForEach(LyricsTranslationProvider.allCases) { provider in
+                            Text(provider.displayName).tag(provider)
+                        }
                     }
                 }
 
@@ -26,15 +29,14 @@ struct LyricsTranslationSettingsView: View {
                     }
                 }
             } footer: {
-                switch translationStore.config.provider {
-                case .apple:
-                    Text("Uses Apple's built-in on-device Translation framework. Language packs download automatically when needed.")
-                case .openAI:
+                if developerModeEnabled && translationStore.config.provider == .openAI {
                     Text("Uses any OpenAI-compatible Chat Completions endpoint, including OpenRouter, OpenAI, or a local Ollama server.")
+                } else {
+                    Text("Uses Apple's built-in on-device Translation framework. Language packs download automatically when needed.")
                 }
             }
 
-            if translationStore.config.provider == .openAI {
+            if developerModeEnabled && translationStore.config.provider == .openAI {
                 Section("OpenRouter / OpenAI-Compatible") {
                     HStack {
                         Text("Presets")

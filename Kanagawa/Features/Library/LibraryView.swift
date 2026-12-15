@@ -6,6 +6,7 @@ import SwiftUI
 enum CollectionCategory: String, Hashable, CaseIterable, Identifiable {
     case playlists
     case albums
+    case artists
     case tracks
     case downloads
     case history
@@ -16,6 +17,7 @@ enum CollectionCategory: String, Hashable, CaseIterable, Identifiable {
         switch self {
         case .playlists: "Playlists"
         case .albums: "Albums"
+        case .artists: "Artists"
         case .tracks: "Tracks"
         case .downloads: "Downloads"
         case .history: "History"
@@ -26,6 +28,7 @@ enum CollectionCategory: String, Hashable, CaseIterable, Identifiable {
         switch self {
         case .playlists: "music.note.list"
         case .albums: "opticaldisc"
+        case .artists: "music.mic"
         case .tracks: "music.note"
         case .downloads: "arrow.down.circle"
         case .history: "clock"
@@ -46,6 +49,9 @@ struct LibraryView: View {
 
     @Query(sort: \SavedPlaylistEntity.savedAt, order: .reverse)
     private var savedPlaylists: [SavedPlaylistEntity]
+
+    @Query(sort: \SavedArtistEntity.savedAt, order: .reverse)
+    private var savedArtists: [SavedArtistEntity]
 
     @Query(sort: \DownloadedTrackEntity.downloadedAt, order: .reverse)
     private var downloadedTracks: [DownloadedTrackEntity]
@@ -213,7 +219,7 @@ struct LibraryView: View {
     private var recentlyAddedItems: [BrowseItem] {
         var entries: [(date: Date, item: BrowseItem)] = []
         entries.reserveCapacity(
-            min(savedAlbums.count, 20) + min(savedPlaylists.count, 20) + min(savedTracks.count, 20)
+            min(savedAlbums.count, 20) + min(savedPlaylists.count, 20) + min(savedArtists.count, 20) + min(savedTracks.count, 20)
         )
 
         for entity in savedAlbums.prefix(20) {
@@ -221,6 +227,9 @@ struct LibraryView: View {
         }
         for entity in savedPlaylists.prefix(20) {
             entries.append((entity.savedAt, .playlist(entity.asSummary)))
+        }
+        for entity in savedArtists.prefix(20) {
+            entries.append((entity.savedAt, .artist(entity.asSummary)))
         }
         for entity in savedTracks.prefix(20) {
             entries.append((entity.savedAt, .song(entity.asTrack)))
@@ -236,6 +245,7 @@ struct LibraryView: View {
         switch category {
         case .playlists: savedPlaylists.count
         case .albums: savedAlbums.count
+        case .artists: savedArtists.count
         case .tracks: savedTracks.count
         case .downloads: downloadedTracks.count
         case .history: playHistory.count
@@ -305,16 +315,19 @@ struct LibraryView: View {
                     }
                     .buttonStyle(.tactile)
 
-                case .artist:
-                    EmptyView()
+                case let .artist(artist):
+                    NavigationLink(value: artist) {
+                        macAddedCard(artworkURL: artist.artworkURL, title: artist.name, subtitle: artist.subtitle ?? "Artist", isCircle: true)
+                    }
+                    .buttonStyle(.tactile)
                 }
             }
         }
         .padding(.horizontal, 28)
     }
 
-    private func macAddedCard(artworkURL: URL?, title: String, subtitle: String, isSong: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+    private func macAddedCard(artworkURL: URL?, title: String, subtitle: String, isSong: Bool = false, isCircle: Bool = false) -> some View {
+        VStack(alignment: isCircle ? .center : .leading, spacing: 7) {
             AsyncImage(url: artworkURL) { phase in
                 if let image = phase.image {
                     image.resizable().scaledToFill()
@@ -323,9 +336,9 @@ struct LibraryView: View {
                 }
             }
             .aspectRatio(1, contentMode: .fit)
-            .clipShape(.rect(cornerRadius: 10))
-            .glassEffect(.clear, in: .rect(cornerRadius: 10))
-            .macHoverCard(showsPlayBadge: isSong)
+            .clipShape(isCircle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 10)))
+            .glassEffect(.clear, in: isCircle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 10)))
+            .macHoverCard(showsPlayBadge: isSong, isCircle: isCircle)
 
             Text(title)
                 .font(.subheadline.weight(.medium))
@@ -337,7 +350,7 @@ struct LibraryView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: isCircle ? .center : .leading)
     }
     #endif
 
@@ -418,6 +431,9 @@ struct CollectionDetailListView: View {
     @Query(sort: \SavedPlaylistEntity.savedAt, order: .reverse)
     private var savedPlaylists: [SavedPlaylistEntity]
 
+    @Query(sort: \SavedArtistEntity.savedAt, order: .reverse)
+    private var savedArtists: [SavedArtistEntity]
+
     @Query(sort: \DownloadedTrackEntity.downloadedAt, order: .reverse)
     private var downloadedTracks: [DownloadedTrackEntity]
 
@@ -434,7 +450,7 @@ struct CollectionDetailListView: View {
     var body: some View {
         Group {
             #if os(macOS)
-            if category == .albums || category == .playlists {
+            if category == .albums || category == .playlists || category == .artists {
                 macCollectionGrid
                     .navigationTitle("")
             } else {
@@ -522,6 +538,8 @@ struct CollectionDetailListView: View {
                 tracksList
             case .albums:
                 albumsList
+            case .artists:
+                artistsList
             case .playlists:
                 playlistsList
             case .downloads:
@@ -581,6 +599,30 @@ struct CollectionDetailListView: View {
                             }
                         }
                     }
+                } else if category == .artists {
+                    if savedArtists.isEmpty {
+                        ContentUnavailableView(
+                            "No Liked Artists",
+                            systemImage: "music.mic",
+                            description: Text("Like artists from Browse or sync your YouTube Music subscriptions.")
+                        )
+                        .frame(maxWidth: .infinity, minHeight: 260)
+                    } else {
+                        LazyVGrid(columns: columns, spacing: 22) {
+                            ForEach(savedArtists, id: \.browseID) { entity in
+                                let summary = entity.asSummary
+                                NavigationLink(value: summary) {
+                                    macCollectionCard(artworkURL: summary.artworkURL, title: summary.name, subtitle: summary.subtitle ?? "Artist", isCircle: true)
+                                }
+                                .buttonStyle(.tactile)
+                                .contextMenu {
+                                    Button("Remove from Library", systemImage: "trash", role: .destructive) {
+                                        libraryStore.removeArtist(browseID: entity.browseID, channelID: entity.channelID)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 } else if savedPlaylists.isEmpty {
                     ContentUnavailableView(
                         "No Saved Playlists",
@@ -611,8 +653,8 @@ struct CollectionDetailListView: View {
         }
     }
 
-    private func macCollectionCard(artworkURL: URL?, title: String, subtitle: String) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+    private func macCollectionCard(artworkURL: URL?, title: String, subtitle: String, isCircle: Bool = false) -> some View {
+        VStack(alignment: isCircle ? .center : .leading, spacing: 7) {
             AsyncImage(url: artworkURL) { phase in
                 if let image = phase.image {
                     image.resizable().scaledToFill()
@@ -621,9 +663,9 @@ struct CollectionDetailListView: View {
                 }
             }
             .aspectRatio(1, contentMode: .fit)
-            .clipShape(.rect(cornerRadius: 10))
-            .glassEffect(.clear, in: .rect(cornerRadius: 10))
-            .macHoverCard()
+            .clipShape(isCircle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 10)))
+            .glassEffect(.clear, in: isCircle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 10)))
+            .macHoverCard(isCircle: isCircle)
 
             Text(title)
                 .font(.subheadline.weight(.medium))
@@ -635,7 +677,7 @@ struct CollectionDetailListView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: isCircle ? .center : .leading)
     }
     #endif
 
@@ -678,6 +720,47 @@ struct CollectionDetailListView: View {
                     }
                     Button("Remove from Library", systemImage: "heart.slash", role: .destructive) {
                         libraryStore.removeTrack(trackID: entity.trackID)
+                    }
+                    let isDisliked = libraryStore.isTrackDisliked(track.id)
+                    Button(
+                        isDisliked ? "Remove Dislike" : "Dislike",
+                        systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+                    ) {
+                        libraryStore.toggleDislikeTrack(track)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var artistsList: some View {
+        if savedArtists.isEmpty {
+            ContentUnavailableView(
+                "No Liked Artists",
+                systemImage: "music.mic",
+                description: Text("Like artists from Browse or pull down to sync your YouTube Music subscriptions.")
+            )
+            .listRowSeparator(.hidden)
+        } else {
+            ForEach(savedArtists, id: \.browseID) { entity in
+                let summary = entity.asSummary
+                NavigationLink(value: summary) {
+                    collectionRow(
+                        artworkURL: summary.artworkURL,
+                        title: summary.name,
+                        subtitle: summary.subtitle ?? "Artist",
+                        isCircle: true
+                    )
+                }
+                .swipeActions(edge: .trailing) {
+                    Button("Remove", systemImage: "trash", role: .destructive) {
+                        libraryStore.removeArtist(browseID: entity.browseID, channelID: entity.channelID)
+                    }
+                }
+                .contextMenu {
+                    Button("Remove from Library", systemImage: "trash", role: .destructive) {
+                        libraryStore.removeArtist(browseID: entity.browseID, channelID: entity.channelID)
                     }
                 }
             }
@@ -809,11 +892,18 @@ struct CollectionDetailListView: View {
                         }
                         .contextMenu {
                             let isSaved = libraryStore.isTrackSaved(track.id)
+                            let isDisliked = libraryStore.isTrackDisliked(track.id)
                             Button(
                                 isSaved ? "Remove from Library" : "Add to Library",
                                 systemImage: isSaved ? "heart.fill" : "heart"
                             ) {
                                 libraryStore.toggleSaveTrack(track)
+                            }
+                            Button(
+                                isDisliked ? "Remove Dislike" : "Dislike",
+                                systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+                            ) {
+                                libraryStore.toggleDislikeTrack(track)
                             }
                             Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
                                 playbackStore.enqueueNext(track)
@@ -838,11 +928,18 @@ struct CollectionDetailListView: View {
                         }
                         .contextMenu {
                             let isSaved = libraryStore.isTrackSaved(track.id)
+                            let isDisliked = libraryStore.isTrackDisliked(track.id)
                             Button(
                                 isSaved ? "Remove from Library" : "Add to Library",
                                 systemImage: isSaved ? "heart.fill" : "heart"
                             ) {
                                 libraryStore.toggleSaveTrack(track)
+                            }
+                            Button(
+                                isDisliked ? "Remove Dislike" : "Dislike",
+                                systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+                            ) {
+                                libraryStore.toggleDislikeTrack(track)
                             }
                             Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
                                 playbackStore.enqueueNext(track)
@@ -917,7 +1014,7 @@ struct CollectionDetailListView: View {
         .onTapGesture(perform: action)
     }
 
-    private func collectionRow(artworkURL: URL?, title: String, subtitle: String) -> some View {
+    private func collectionRow(artworkURL: URL?, title: String, subtitle: String, isCircle: Bool = false) -> some View {
         HStack(spacing: 12) {
             AsyncImage(url: artworkURL) { phase in
                 if let image = phase.image {
@@ -927,7 +1024,7 @@ struct CollectionDetailListView: View {
                 }
             }
             .frame(width: 52, height: 52)
-            .clipShape(.rect(cornerRadius: 8))
+            .clipShape(isCircle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 8)))
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)

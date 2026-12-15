@@ -18,14 +18,25 @@ final class AudioEngineController: @unchecked Sendable {
     private let engine = AVAudioEngine()
     private let deckA = AVAudioPlayerNode()
     private let deckB = AVAudioPlayerNode()
+    private let timePitchA = AVAudioUnitTimePitch()
+    private let timePitchB = AVAudioUnitTimePitch()
+    private let deckEQA = AVAudioUnitEQ(numberOfBands: 1)
+    private let deckEQB = AVAudioUnitEQ(numberOfBands: 1)
     private let deckMixer = AVAudioMixerNode()
     private let eqNode = AVAudioUnitEQ(numberOfBands: 10)
+    private let voiceNode = AVAudioPlayerNode()
+    private let voiceCompressorNode: AVAudioUnitEffect
+    private let voiceMixer = AVAudioMixerNode()
     private let limiterNode: AVAudioUnitEffect
 
     let format: AVAudioFormat
     private(set) var activeDeck: DeckID = .a
     private var shouldBePlaying = false
+    private var deckBaseGain: [DeckID: Float] = [.a: 1.0, .b: 1.0]
+    private var deckFadeGain: [DeckID: Float] = [.a: 1.0, .b: 1.0]
     private var configChangeObserver: (any NSObjectProtocol)?
+    private var voiceContinuation: CheckedContinuation<Void, Never>?
+    private var voiceGeneration = UUID()
 
     private static let eqFrequencies: [Float] = [
         32, 64, 125, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000
@@ -39,14 +50,15 @@ final class AudioEngineController: @unchecked Sendable {
             interleaved: false
         )!
 
-        let limiterDesc = AudioComponentDescription(
+        let dynamicsDesc = AudioComponentDescription(
             componentType: kAudioUnitType_Effect,
             componentSubType: kAudioUnitSubType_DynamicsProcessor,
             componentManufacturer: kAudioUnitManufacturer_Apple,
             componentFlags: 0,
             componentFlagsMask: 0
         )
-        self.limiterNode = AVAudioUnitEffect(audioComponentDescription: limiterDesc)
+        self.voiceCompressorNode = AVAudioUnitEffect(audioComponentDescription: dynamicsDesc)
+        self.limiterNode = AVAudioUnitEffect(audioComponentDescription: dynamicsDesc)
 
         configureNodes()
         connectGraph()
@@ -71,7 +83,27 @@ final class AudioEngineController: @unchecked Sendable {
         deck == .a ? deckA : deckB
     }
 
-    func startIfNeeded() throws {
+    private func timePitchNode(for deck: DeckID) -> AVAudioUnitTimePitch {
+        deck == .a ? timePitchA : timePitchB
+    }
+
+    private func deckEQNode(for deck: DeckID) -> AVAudioUnitEQ {
+        deck == .a ? deckEQA : deckEQB
+    }
+
+    static func equalPowerGains(progress: Float) -> (outgoing: Float, incoming: Float) {
+        let t = min(max(progress, 0), 1)
+        let angle = t * (.pi / 2.0)
+        return (cos(angle), sin(angle))
+    }
+
+    func setActiveDeck(_ deck: DeckID) {
+        audioQueue.sync {
+            self.activeDeck = deck
+        }
+    }
+
+    func startDeckIfNeeded(_ deck: DeckID) throws {
         var thrownError: Error?
         audioQueue.sync {
             shouldBePlaying = true
@@ -85,12 +117,48 @@ final class AudioEngineController: @unchecked Sendable {
                     return
                 }
             }
-            let activeNode = playerNode(for: activeDeck)
-            if !activeNode.isPlaying {
-                activeNode.play()
+            let node = playerNode(for: deck)
+            if !node.isPlaying {
+                node.play()
             }
         }
         if let thrownError { throw thrownError }
+    }
+
+    func setDeckFadeGain(_ gain: Float, on deck: DeckID) {
+        audioQueue.async {
+            self.deckFadeGain[deck] = min(max(gain, 0), 1)
+            self.updateDeckVolumeLocked(deck)
+        }
+    }
+
+    func setDeckPlaybackRate(_ rate: Float, on deck: DeckID) {
+        audioQueue.async {
+            self.timePitchNode(for: deck).rate = min(max(rate, 0.94), 1.06)
+        }
+    }
+
+    func setDeckLowShelfGain(_ gainDb: Float, on deck: DeckID) {
+        audioQueue.async {
+            self.deckEQNode(for: deck).bands[0].gain = min(max(gainDb, -24.0), 0.0)
+        }
+    }
+
+    func resetDeckMixControls(on deck: DeckID) {
+        audioQueue.async {
+            self.resetDeckMixControlsLocked(deck)
+        }
+    }
+
+    private func resetDeckMixControlsLocked(_ deck: DeckID) {
+        timePitchNode(for: deck).rate = 1.0
+        deckEQNode(for: deck).bands[0].gain = 0.0
+        deckFadeGain[deck] = 1.0
+        updateDeckVolumeLocked(deck)
+    }
+
+    func startIfNeeded() throws {
+        try startDeckIfNeeded(activeDeck)
     }
 
     func pause() {
@@ -104,33 +172,249 @@ final class AudioEngineController: @unchecked Sendable {
         }
     }
 
-    func resume() throws {
+    func resume(includeStandby: Bool = false) throws {
         try startIfNeeded()
+        if includeStandby {
+            try startDeckIfNeeded(standbyDeck)
+        }
     }
 
     func stop(deck: DeckID? = nil) {
         audioQueue.async {
             if let deck {
                 self.playerNode(for: deck).stop()
+                self.resetDeckMixControlsLocked(deck)
             } else {
                 self.shouldBePlaying = false
                 self.deckA.stop()
                 self.deckB.stop()
+                self.resetDeckMixControlsLocked(.a)
+                self.resetDeckMixControlsLocked(.b)
+                self.finishVoicePlaybackLocked()
                 self.engine.stop()
+            }
+        }
+    }
+
+    func playVoiceAudio(data: Data, duckMusic: Bool) async throws {
+        let pcmBuffer = try decodeVoiceDataToEngineFormat(data)
+        try Task.checkCancellation()
+
+        final class ErrorBox: @unchecked Sendable {
+            var error: Error?
+        }
+        let errorBox = ErrorBox()
+
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                audioQueue.async {
+                    do {
+                        if !self.engine.isRunning {
+                            self.configureMaximumFramesPerSlice()
+                            self.engine.prepare()
+                            try self.engine.start()
+                        }
+                    } catch {
+                        errorBox.error = error
+                        continuation.resume()
+                        return
+                    }
+
+                    self.finishVoicePlaybackLocked()
+                    let generation = UUID()
+                    self.voiceGeneration = generation
+                    self.voiceContinuation = continuation
+                    self.deckMixer.outputVolume = duckMusic ? 0.2 : 1.0
+
+                    self.voiceNode.scheduleBuffer(
+                        pcmBuffer,
+                        at: nil,
+                        options: [],
+                        completionCallbackType: .dataPlayedBack
+                    ) { [weak self] _ in
+                        guard let strongSelf = self else { return }
+                        strongSelf.audioQueue.async {
+                            guard strongSelf.voiceGeneration == generation else { return }
+                            strongSelf.finishVoicePlaybackLocked()
+                        }
+                    }
+                    self.voiceNode.play()
+                }
+            }
+        } onCancel: {
+            self.stopVoiceAudio()
+        }
+
+        if let error = errorBox.error {
+            throw error
+        }
+    }
+
+    func stopVoiceAudio() {
+        audioQueue.async {
+            self.finishVoicePlaybackLocked()
+        }
+    }
+
+    private func finishVoicePlaybackLocked() {
+        voiceGeneration = UUID()
+        voiceNode.stop()
+        deckMixer.outputVolume = 1.0
+        let pending = voiceContinuation
+        voiceContinuation = nil
+        pending?.resume()
+    }
+
+    private func decodeVoiceDataToEngineFormat(_ data: Data) throws -> AVAudioPCMBuffer {
+        let isWave = data.count >= 12
+            && data[0] == 0x52 && data[1] == 0x49 && data[2] == 0x46 && data[3] == 0x46 // RIFF
+            && data[8] == 0x57 && data[9] == 0x41 && data[10] == 0x56 && data[11] == 0x45 // WAVE
+        let fileExtension = isWave ? "wav" : "mp3"
+
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kanagawa-dj-voice-\(UUID().uuidString)")
+            .appendingPathExtension(fileExtension)
+        try data.write(to: tempURL, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let audioFile = try AVAudioFile(forReading: tempURL)
+        let sourceFormat = audioFile.processingFormat
+        let sourceFrameCount = AVAudioFrameCount(audioFile.length)
+        guard sourceFrameCount > 0 else {
+            throw NSError(
+                domain: "KanagawaAudio.Voice",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Voice clip contains no audio frames."]
+            )
+        }
+
+        guard let sourceBuffer = AVAudioPCMBuffer(pcmFormat: sourceFormat, frameCapacity: sourceFrameCount) else {
+            throw NSError(
+                domain: "KanagawaAudio.Voice",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "Failed to allocate voice decode buffer."]
+            )
+        }
+        try audioFile.read(into: sourceBuffer)
+
+        if sourceFormat == format {
+            Self.normalizeVoicePCMBuffer(sourceBuffer)
+            return sourceBuffer
+        }
+
+        guard let converter = AVAudioConverter(from: sourceFormat, to: format) else {
+            throw NSError(
+                domain: "KanagawaAudio.Voice",
+                code: 3,
+                userInfo: [NSLocalizedDescriptionKey: "Unsupported voice audio format."]
+            )
+        }
+
+        let ratio = format.sampleRate / sourceFormat.sampleRate
+        let outputCapacity = max(AVAudioFrameCount(ceil(Double(sourceBuffer.frameLength) * ratio)) + 1024, 1024)
+        guard let outputBuffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: outputCapacity) else {
+            throw NSError(
+                domain: "KanagawaAudio.Voice",
+                code: 4,
+                userInfo: [NSLocalizedDescriptionKey: "Failed to allocate converted voice buffer."]
+            )
+        }
+
+        final class InputBox: @unchecked Sendable {
+            var buffer: AVAudioPCMBuffer?
+            init(_ buffer: AVAudioPCMBuffer) { self.buffer = buffer }
+        }
+        let box = InputBox(sourceBuffer)
+        var conversionError: NSError?
+        let status = converter.convert(to: outputBuffer, error: &conversionError) { _, outStatus in
+            if let next = box.buffer {
+                box.buffer = nil
+                outStatus.pointee = .haveData
+                return next
+            }
+            outStatus.pointee = .endOfStream
+            return nil
+        }
+
+        if status == .error, let conversionError {
+            throw conversionError
+        }
+        Self.normalizeVoicePCMBuffer(outputBuffer)
+        return outputBuffer
+    }
+
+    static func normalizeVoicePCMBuffer(
+        _ buffer: AVAudioPCMBuffer,
+        targetRMSDb: Float = -13.5,
+        maxBoostDb: Float = 18.0
+    ) {
+        let frameCount = Int(buffer.frameLength)
+        let channelCount = Int(buffer.format.channelCount)
+        guard frameCount > 0, channelCount > 0, let channelData = buffer.floatChannelData else {
+            return
+        }
+
+        var activeSumSquares: Double = 0
+        var activeCount = 0
+        var totalSumSquares: Double = 0
+        let totalCount = frameCount * channelCount
+
+        for ch in 0..<channelCount {
+            let samples = channelData[ch]
+            for i in 0..<frameCount {
+                let s = samples[i]
+                let sq = Double(s * s)
+                totalSumSquares += sq
+                if abs(s) > 0.003 {
+                    activeSumSquares += sq
+                    activeCount += 1
+                }
+            }
+        }
+
+        let rms = activeCount > 0
+            ? sqrt(activeSumSquares / Double(activeCount))
+            : sqrt(totalSumSquares / Double(max(totalCount, 1)))
+        guard rms > 1e-6 else { return }
+
+        let currentDb = 20.0 * Float(log10(rms))
+        let gainDb = min(max(targetRMSDb - currentDb, -6.0), maxBoostDb)
+        let gain = pow(10.0, gainDb / 20.0)
+
+        let knee: Float = 0.85
+        let headroom: Float = 0.13
+
+        for ch in 0..<channelCount {
+            let samples = channelData[ch]
+            for i in 0..<frameCount {
+                let scaled = samples[i] * gain
+                let mag = abs(scaled)
+                if mag > knee {
+                    let sign: Float = scaled >= 0 ? 1.0 : -1.0
+                    samples[i] = sign * (knee + headroom * tanh((mag - knee) / headroom))
+                } else {
+                    samples[i] = scaled
+                }
             }
         }
     }
 
     func applyLoudnessNormalization(loudnessDb: Double?, enabled: Bool, on deck: DeckID) {
         audioQueue.async {
-            let node = self.playerNode(for: deck)
-            guard enabled, let loudnessDb else {
-                node.volume = 1.0
-                return
+            if enabled, let loudnessDb {
+                let clampedDb = min(max(-loudnessDb, -12.0), 6.0)
+                self.deckBaseGain[deck] = Float(pow(10.0, clampedDb / 20.0))
+            } else {
+                self.deckBaseGain[deck] = 1.0
             }
-            let clampedDb = min(max(-loudnessDb, -12.0), 6.0)
-            node.volume = Float(pow(10.0, clampedDb / 20.0))
+            self.updateDeckVolumeLocked(deck)
         }
+    }
+
+    private func updateDeckVolumeLocked(_ deck: DeckID) {
+        let base = deckBaseGain[deck] ?? 1.0
+        let fade = deckFadeGain[deck] ?? 1.0
+        playerNode(for: deck).volume = base * fade
     }
 
     func setOutputVolume(_ volume: Float) {
@@ -187,6 +471,19 @@ final class AudioEngineController: @unchecked Sendable {
     }
 
     private func configureNodes() {
+        for tp in [timePitchA, timePitchB] {
+            tp.rate = 1.0
+            tp.pitch = 0.0
+        }
+        for deckEQ in [deckEQA, deckEQB] {
+            deckEQ.bypass = false
+            let lowBand = deckEQ.bands[0]
+            lowBand.filterType = .lowShelf
+            lowBand.frequency = 140.0
+            lowBand.gain = 0.0
+            lowBand.bypass = false
+        }
+
         eqNode.bypass = true
         for (index, freq) in Self.eqFrequencies.enumerated() {
             let band = eqNode.bands[index]
@@ -196,6 +493,12 @@ final class AudioEngineController: @unchecked Sendable {
             band.gain = 0.0
             band.bypass = false
         }
+
+        AudioUnitSetParameter(voiceCompressorNode.audioUnit, kDynamicsProcessorParam_Threshold, kAudioUnitScope_Global, 0, -18.0, 0)
+        AudioUnitSetParameter(voiceCompressorNode.audioUnit, kDynamicsProcessorParam_HeadRoom, kAudioUnitScope_Global, 0, 6.0, 0)
+        AudioUnitSetParameter(voiceCompressorNode.audioUnit, kDynamicsProcessorParam_AttackTime, kAudioUnitScope_Global, 0, 0.008, 0)
+        AudioUnitSetParameter(voiceCompressorNode.audioUnit, kDynamicsProcessorParam_ReleaseTime, kAudioUnitScope_Global, 0, 0.12, 0)
+        AudioUnitSetParameter(voiceCompressorNode.audioUnit, kDynamicsProcessorParam_OverallGain, kAudioUnitScope_Global, 0, 3.5, 0)
 
         AudioUnitSetParameter(limiterNode.audioUnit, kDynamicsProcessorParam_Threshold, kAudioUnitScope_Global, 0, -1.0, 0)
         AudioUnitSetParameter(limiterNode.audioUnit, kDynamicsProcessorParam_HeadRoom, kAudioUnitScope_Global, 0, 0.5, 0)
@@ -215,8 +518,15 @@ final class AudioEngineController: @unchecked Sendable {
             [
                 engine.mainMixerNode.auAudioUnit.maximumFramesToRender,
                 limiterNode.auAudioUnit.maximumFramesToRender,
+                voiceMixer.auAudioUnit.maximumFramesToRender,
+                voiceCompressorNode.auAudioUnit.maximumFramesToRender,
+                voiceNode.auAudioUnit.maximumFramesToRender,
                 eqNode.auAudioUnit.maximumFramesToRender,
-                deckMixer.auAudioUnit.maximumFramesToRender
+                deckMixer.auAudioUnit.maximumFramesToRender,
+                deckEQA.auAudioUnit.maximumFramesToRender,
+                deckEQB.auAudioUnit.maximumFramesToRender,
+                timePitchA.auAudioUnit.maximumFramesToRender,
+                timePitchB.auAudioUnit.maximumFramesToRender
             ]
         }
     }
@@ -226,8 +536,15 @@ final class AudioEngineController: @unchecked Sendable {
             engine.outputNode,
             engine.mainMixerNode,
             limiterNode,
+            voiceMixer,
+            voiceCompressorNode,
+            voiceNode,
             eqNode,
             deckMixer,
+            deckEQA,
+            deckEQB,
+            timePitchA,
+            timePitchB,
             deckA,
             deckB
         ]
@@ -252,6 +569,9 @@ final class AudioEngineController: @unchecked Sendable {
     private func handleConfigurationChange() {
         audioQueue.async {
             if !self.engine.isRunning {
+                self.engine.connect(self.voiceNode, to: self.voiceCompressorNode, format: self.format)
+                self.engine.connect(self.voiceCompressorNode, to: self.voiceMixer, format: self.format)
+                self.engine.connect(self.voiceMixer, to: self.limiterNode, format: self.format)
                 self.engine.connect(self.limiterNode, to: self.engine.mainMixerNode, format: self.format)
                 self.engine.connect(self.engine.mainMixerNode, to: self.engine.outputNode, format: nil)
                 self.configureMaximumFramesPerSlice()
@@ -270,14 +590,28 @@ final class AudioEngineController: @unchecked Sendable {
     private func connectGraph() {
         engine.attach(deckA)
         engine.attach(deckB)
+        engine.attach(timePitchA)
+        engine.attach(timePitchB)
+        engine.attach(deckEQA)
+        engine.attach(deckEQB)
         engine.attach(deckMixer)
         engine.attach(eqNode)
+        engine.attach(voiceNode)
+        engine.attach(voiceCompressorNode)
+        engine.attach(voiceMixer)
         engine.attach(limiterNode)
 
-        engine.connect(deckA, to: deckMixer, format: format)
-        engine.connect(deckB, to: deckMixer, format: format)
+        engine.connect(deckA, to: timePitchA, format: format)
+        engine.connect(timePitchA, to: deckEQA, format: format)
+        engine.connect(deckEQA, to: deckMixer, format: format)
+        engine.connect(deckB, to: timePitchB, format: format)
+        engine.connect(timePitchB, to: deckEQB, format: format)
+        engine.connect(deckEQB, to: deckMixer, format: format)
         engine.connect(deckMixer, to: eqNode, format: format)
-        engine.connect(eqNode, to: limiterNode, format: format)
+        engine.connect(eqNode, to: voiceMixer, format: format)
+        engine.connect(voiceNode, to: voiceCompressorNode, format: format)
+        engine.connect(voiceCompressorNode, to: voiceMixer, format: format)
+        engine.connect(voiceMixer, to: limiterNode, format: format)
         engine.connect(limiterNode, to: engine.mainMixerNode, format: format)
         engine.connect(engine.mainMixerNode, to: engine.outputNode, format: nil)
         configureMaximumFramesPerSlice()

@@ -1,0 +1,788 @@
+import Foundation
+@preconcurrency import SwiftyTube
+
+public struct DJLLMConfig: Codable, Equatable, Hashable, Sendable {
+    public var useTranslationCredentials: Bool
+    public var apiEndpoint: String
+    public var model: String
+
+    public init(
+        useTranslationCredentials: Bool = true,
+        apiEndpoint: String = OpenAICompatibleLyricsTranslator.openRouterEndpoint,
+        model: String = "google/gemini-2.5-flash"
+    ) {
+        self.useTranslationCredentials = useTranslationCredentials
+        self.apiEndpoint = apiEndpoint
+        self.model = model
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.useTranslationCredentials = try container.decodeIfPresent(Bool.self, forKey: .useTranslationCredentials) ?? true
+        self.apiEndpoint = try container.decodeIfPresent(String.self, forKey: .apiEndpoint)
+            ?? OpenAICompatibleLyricsTranslator.openRouterEndpoint
+        self.model = try container.decodeIfPresent(String.self, forKey: .model)
+            ?? "google/gemini-2.5-flash"
+    }
+}
+
+public enum DJVoiceProviderKind: String, CaseIterable, Codable, Identifiable, Sendable {
+    case none
+    case openRouter
+    case fishAudioNative
+    case gradium
+    case inworld
+    case pocketTTS
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .none:
+            "Off (Text Only)"
+        case .openRouter:
+            "OpenRouter (Fish Audio S3 Pro)"
+        case .fishAudioNative:
+            "Fish Audio (Native + Reference Audio)"
+        case .gradium:
+            "Gradium"
+        case .inworld:
+            "Inworld AI (TTS + Voice Cloning)"
+        case .pocketTTS:
+            "Pocket TTS (On-Device)"
+        }
+    }
+}
+
+public enum PocketTTSModelVariant: String, CaseIterable, Codable, Identifiable, Sendable {
+    case standard
+    case voiceCloning
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .standard:
+            "Standard (8 Built-in Voices)"
+        case .voiceCloning:
+            "Voice Cloning (Requires HF Token)"
+        }
+    }
+}
+
+public struct InworldVoice: Identifiable, Codable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+    public let description: String?
+
+    public init(id: String, name: String, description: String? = nil) {
+        self.id = id
+        self.name = name
+        self.description = description
+    }
+}
+
+public struct GradiumVoice: Identifiable, Codable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+    public let language: String?
+    public let description: String?
+
+    public init(
+        id: String,
+        name: String,
+        language: String? = nil,
+        description: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.language = language
+        self.description = description
+    }
+}
+
+public enum DJBreakSpeechMode: String, CaseIterable, Codable, Identifiable, Sendable {
+    case setIntrosAndInterludes
+    case setIntrosOnly
+    case none
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .setIntrosAndInterludes:
+            "Set Intros + Occasional Breaks"
+        case .setIntrosOnly:
+            "Set Intros Only"
+        case .none:
+            "No Break Speeches"
+        }
+    }
+
+    public var allowsSetIntros: Bool {
+        self != .none
+    }
+
+    public var allowsMidSetInterludes: Bool {
+        self == .setIntrosAndInterludes
+    }
+}
+
+public struct DJVoiceConfig: Codable, Equatable, Hashable, Sendable {
+    public var provider: DJVoiceProviderKind
+    public var openRouterModel: String
+    public var useLLMKeyForOpenRouterVoice: Bool
+    public var fishReferenceID: String
+    public var referenceAudioPath: String?
+    public var referenceTranscript: String
+    public var gradiumEndpoint: String
+    public var gradiumVoiceID: String
+    public var inworldModelID: String
+    public var inworldVoiceID: String
+    public var inworldCloneName: String
+    public var inworldCloneLangCode: String
+    public var pocketTTSVoiceIndex: Int
+    public var pocketTTSSpeed: Double
+    public var pocketTTSModelVariant: PocketTTSModelVariant
+    public var pocketTTSUseReferenceAudio: Bool
+    public var pocketTTSReferenceAudioPath: String?
+    public var breakSpeechMode: DJBreakSpeechMode
+    public var speakChatReplies: Bool
+    public var duckMusic: Bool
+
+    public var interludesEnabled: Bool {
+        get { breakSpeechMode.allowsMidSetInterludes }
+        set { breakSpeechMode = newValue ? .setIntrosAndInterludes : .setIntrosOnly }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case provider
+        case openRouterModel
+        case useLLMKeyForOpenRouterVoice
+        case fishReferenceID
+        case referenceAudioPath
+        case referenceTranscript
+        case gradiumEndpoint
+        case gradiumVoiceID
+        case inworldModelID
+        case inworldVoiceID
+        case inworldCloneName
+        case inworldCloneLangCode
+        case pocketTTSVoiceIndex
+        case pocketTTSSpeed
+        case pocketTTSModelVariant
+        case pocketTTSUseReferenceAudio
+        case pocketTTSReferenceAudioPath
+        case breakSpeechMode
+        case interludesEnabled
+        case speakChatReplies
+        case duckMusic
+    }
+
+    public init(
+        provider: DJVoiceProviderKind = .openRouter,
+        openRouterModel: String = "fish-audio/s3-pro:free",
+        useLLMKeyForOpenRouterVoice: Bool = true,
+        fishReferenceID: String = "",
+        referenceAudioPath: String? = nil,
+        referenceTranscript: String = "",
+        gradiumEndpoint: String = GradiumVoiceProvider.defaultBaseURL,
+        gradiumVoiceID: String = "YTpq7expH9539ERJ",
+        inworldModelID: String = "inworld-tts-2",
+        inworldVoiceID: String = "Ashley",
+        inworldCloneName: String = "Kanagawa DJ",
+        inworldCloneLangCode: String = "EN_US",
+        pocketTTSVoiceIndex: Int = 0,
+        pocketTTSSpeed: Double = 1.0,
+        pocketTTSModelVariant: PocketTTSModelVariant = .standard,
+        pocketTTSUseReferenceAudio: Bool = false,
+        pocketTTSReferenceAudioPath: String? = nil,
+        breakSpeechMode: DJBreakSpeechMode = .setIntrosAndInterludes,
+        speakChatReplies: Bool = true,
+        duckMusic: Bool = true
+    ) {
+        self.provider = provider
+        self.openRouterModel = openRouterModel
+        self.useLLMKeyForOpenRouterVoice = useLLMKeyForOpenRouterVoice
+        self.fishReferenceID = fishReferenceID
+        self.referenceAudioPath = referenceAudioPath
+        self.referenceTranscript = referenceTranscript
+        self.gradiumEndpoint = gradiumEndpoint
+        self.gradiumVoiceID = gradiumVoiceID
+        self.inworldModelID = inworldModelID
+        self.inworldVoiceID = inworldVoiceID
+        self.inworldCloneName = inworldCloneName
+        self.inworldCloneLangCode = inworldCloneLangCode
+        self.pocketTTSVoiceIndex = pocketTTSVoiceIndex
+        self.pocketTTSSpeed = pocketTTSSpeed
+        self.pocketTTSModelVariant = pocketTTSModelVariant
+        self.pocketTTSUseReferenceAudio = pocketTTSUseReferenceAudio
+        self.pocketTTSReferenceAudioPath = pocketTTSReferenceAudioPath
+        self.breakSpeechMode = breakSpeechMode
+        self.speakChatReplies = speakChatReplies
+        self.duckMusic = duckMusic
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.provider = try container.decodeIfPresent(DJVoiceProviderKind.self, forKey: .provider) ?? .openRouter
+        self.openRouterModel = try container.decodeIfPresent(String.self, forKey: .openRouterModel)
+            ?? "fish-audio/s3-pro:free"
+        self.useLLMKeyForOpenRouterVoice = try container.decodeIfPresent(Bool.self, forKey: .useLLMKeyForOpenRouterVoice) ?? true
+        self.fishReferenceID = try container.decodeIfPresent(String.self, forKey: .fishReferenceID) ?? ""
+        self.referenceAudioPath = try container.decodeIfPresent(String.self, forKey: .referenceAudioPath)
+        self.referenceTranscript = try container.decodeIfPresent(String.self, forKey: .referenceTranscript) ?? ""
+        self.gradiumEndpoint = try container.decodeIfPresent(String.self, forKey: .gradiumEndpoint)
+            ?? GradiumVoiceProvider.defaultBaseURL
+        self.gradiumVoiceID = try container.decodeIfPresent(String.self, forKey: .gradiumVoiceID)
+            ?? "YTpq7expH9539ERJ"
+        self.inworldModelID = try container.decodeIfPresent(String.self, forKey: .inworldModelID)
+            ?? "inworld-tts-2"
+        self.inworldVoiceID = try container.decodeIfPresent(String.self, forKey: .inworldVoiceID)
+            ?? "Ashley"
+        self.inworldCloneName = try container.decodeIfPresent(String.self, forKey: .inworldCloneName)
+            ?? "Kanagawa DJ"
+        self.inworldCloneLangCode = try container.decodeIfPresent(String.self, forKey: .inworldCloneLangCode)
+            ?? "EN_US"
+        self.pocketTTSVoiceIndex = try container.decodeIfPresent(Int.self, forKey: .pocketTTSVoiceIndex) ?? 0
+        self.pocketTTSSpeed = try container.decodeIfPresent(Double.self, forKey: .pocketTTSSpeed) ?? 1.0
+        self.pocketTTSModelVariant = try container.decodeIfPresent(PocketTTSModelVariant.self, forKey: .pocketTTSModelVariant)
+            ?? .standard
+        self.pocketTTSUseReferenceAudio = try container.decodeIfPresent(Bool.self, forKey: .pocketTTSUseReferenceAudio)
+            ?? false
+        self.pocketTTSReferenceAudioPath = try container.decodeIfPresent(String.self, forKey: .pocketTTSReferenceAudioPath)
+        if let explicitMode = try container.decodeIfPresent(DJBreakSpeechMode.self, forKey: .breakSpeechMode) {
+            self.breakSpeechMode = explicitMode
+        } else {
+            let legacyInterludes = try container.decodeIfPresent(Bool.self, forKey: .interludesEnabled) ?? true
+            self.breakSpeechMode = legacyInterludes ? .setIntrosAndInterludes : .setIntrosOnly
+        }
+        self.speakChatReplies = try container.decodeIfPresent(Bool.self, forKey: .speakChatReplies) ?? true
+        self.duckMusic = try container.decodeIfPresent(Bool.self, forKey: .duckMusic) ?? true
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(provider, forKey: .provider)
+        try container.encode(openRouterModel, forKey: .openRouterModel)
+        try container.encode(useLLMKeyForOpenRouterVoice, forKey: .useLLMKeyForOpenRouterVoice)
+        try container.encode(fishReferenceID, forKey: .fishReferenceID)
+        try container.encodeIfPresent(referenceAudioPath, forKey: .referenceAudioPath)
+        try container.encode(referenceTranscript, forKey: .referenceTranscript)
+        try container.encode(gradiumEndpoint, forKey: .gradiumEndpoint)
+        try container.encode(gradiumVoiceID, forKey: .gradiumVoiceID)
+        try container.encode(inworldModelID, forKey: .inworldModelID)
+        try container.encode(inworldVoiceID, forKey: .inworldVoiceID)
+        try container.encode(inworldCloneName, forKey: .inworldCloneName)
+        try container.encode(inworldCloneLangCode, forKey: .inworldCloneLangCode)
+        try container.encode(pocketTTSVoiceIndex, forKey: .pocketTTSVoiceIndex)
+        try container.encode(pocketTTSSpeed, forKey: .pocketTTSSpeed)
+        try container.encode(pocketTTSModelVariant, forKey: .pocketTTSModelVariant)
+        try container.encode(pocketTTSUseReferenceAudio, forKey: .pocketTTSUseReferenceAudio)
+        try container.encodeIfPresent(pocketTTSReferenceAudioPath, forKey: .pocketTTSReferenceAudioPath)
+        try container.encode(breakSpeechMode, forKey: .breakSpeechMode)
+        try container.encode(speakChatReplies, forKey: .speakChatReplies)
+        try container.encode(duckMusic, forKey: .duckMusic)
+    }
+}
+
+public struct DJDirection: Codable, Equatable, Sendable {
+    public var vibe: String
+    public var energy: String
+    public var avoidArtists: [String]
+    public var notes: String
+
+    public init(
+        vibe: String = "",
+        energy: String = "",
+        avoidArtists: [String] = [],
+        notes: String = ""
+    ) {
+        self.vibe = vibe
+        self.energy = energy
+        self.avoidArtists = avoidArtists
+        self.notes = notes
+    }
+
+    public var isEmpty: Bool {
+        vibe.isEmpty && energy.isEmpty && avoidArtists.isEmpty && notes.isEmpty
+    }
+}
+
+public enum DJSeedStrategy: Equatable, Sendable {
+    case homePlaylist(browseID: String, label: String)
+    case homeAlbum(browseID: String, label: String)
+    case personalizedHome(label: String)
+    case moodChip(params: String, label: String)
+    case trackRadio(trackID: String, label: String)
+    case search(query: String, label: String)
+    case likedRediscovery(label: String)
+    case recentMix(label: String)
+
+    public var label: String {
+        switch self {
+        case let .homePlaylist(_, label),
+             let .homeAlbum(_, label),
+             let .personalizedHome(label),
+             let .moodChip(_, label),
+             let .trackRadio(_, label),
+             let .search(_, label),
+             let .likedRediscovery(label),
+             let .recentMix(label):
+            label
+        }
+    }
+}
+
+public struct DJHomePlaylistSeed: Equatable, Hashable, Sendable {
+    public let id: String
+    public let title: String
+    public let author: String?
+    public let shelfTitle: String
+
+    public init(id: String, title: String, author: String? = nil, shelfTitle: String) {
+        self.id = id
+        self.title = title
+        self.author = author
+        self.shelfTitle = shelfTitle
+    }
+}
+
+public struct DJHomeAlbumSeed: Equatable, Hashable, Sendable {
+    public let id: String
+    public let title: String
+    public let artist: String
+    public let shelfTitle: String
+
+    public init(id: String, title: String, artist: String, shelfTitle: String) {
+        self.id = id
+        self.title = title
+        self.artist = artist
+        self.shelfTitle = shelfTitle
+    }
+}
+
+public struct DJShelfTrack: Equatable, Hashable, Sendable {
+    public let track: Track
+    public let shelfTitle: String
+
+    public init(track: Track, shelfTitle: String) {
+        self.track = track
+        self.shelfTitle = shelfTitle
+    }
+}
+
+public struct DJHomeSeedPool: Equatable, Sendable {
+    public let playlists: [DJHomePlaylistSeed]
+    public let albums: [DJHomeAlbumSeed]
+    public let tracks: [DJShelfTrack]
+
+    public init(
+        playlists: [DJHomePlaylistSeed] = [],
+        albums: [DJHomeAlbumSeed] = [],
+        tracks: [DJShelfTrack] = []
+    ) {
+        self.playlists = playlists
+        self.albums = albums
+        self.tracks = tracks
+    }
+}
+
+public enum DJShelfRelevance: Equatable, Sendable {
+    case personalized
+    case neutral
+    case excluded
+}
+
+public enum DJCuratorFilter {
+    private static let excludedShelfRegex = try! NSRegularExpression(
+        pattern: #"\b(cover|covers|remix|remixes|remixed|mashup|mashups|karaoke|tribute|tributes|live\s+performance|live\s+performances|top\s+songs?|top\s+music|top\s+videos?|top\s+100|chart|charts|trending|viral|global|biggest\s+hits?|popular|today'?s\s+hits?|hit\s+list|hotlist|music\s+videos?|podcast|podcasts|episode|episodes|audiobook|audiobooks|community\s+playlists?|moods\s+(and|&)\s+genres?|holiday|holidays|christmas|seasonal)\b"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let personalizedShelfTerms = [
+        "for you", "daily discover", "discover mix", "your discover",
+        "supermix", "your mix", "my mix", "replay mix", "archive mix",
+        "new release mix", "mixes", "quick pick", "listen again",
+        "keep listening", "jump back in", "forgotten favorite",
+        "your favorite", "favorites", "from your library", "in your library",
+        "similar to", "because you listened", "more from",
+        "artists you listen", "recommended album", "recommended playlist",
+        "recommended radio"
+    ]
+
+    private static let personalizedMixTitleTerms = [
+        "supermix", "discover mix", "daily discover", "my mix",
+        "replay mix", "archive mix", "new release mix", "for you"
+    ]
+
+    private static let excludedPhraseSubstrings = [
+        "in the style of", "originally performed by", "made famous by"
+    ]
+
+    private static let excludedTitleRegex = try! NSRegularExpression(
+        pattern: #"\b(cover|covers|remix|remixes|remixed|mashup|karaoke|tribute|nightcore|bootleg|slowed|sped\s+up|speed\s+up|8d\s+audio|type\s+beat|1\s*hour|10\s*hours)\b"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let excludedArtistRegex = try! NSRegularExpression(
+        pattern: #"\b(karaoke|tribute|ringtone|sound-alike|backing\s+track|cover\s+band)\b"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let allowCoversRegex = try! NSRegularExpression(
+        pattern: #"\b(cover|covers|remix|remixes|mashup|bootleg)\b"#,
+        options: [.caseInsensitive]
+    )
+
+    private static func matchesExcludedShelfTerm(_ text: String) -> Bool {
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return excludedShelfRegex.firstMatch(in: text, range: range) != nil
+    }
+
+    /// Classifies a YouTube Music browse shelf as personalized, neutral, or excluded.
+    public static func classifyShelf(title: String) -> DJShelfRelevance {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if matchesExcludedShelfTerm(trimmed) {
+            return .excluded
+        }
+        let lower = trimmed.lowercased()
+        if personalizedShelfTerms.contains(where: { lower.contains($0) }) {
+            return .personalized
+        }
+        return .neutral
+    }
+
+    /// Returns true when a playlist title looks like a personalized mix and is not excluded.
+    public static func isPersonalizedMixTitle(_ title: String) -> Bool {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !matchesExcludedShelfTerm(trimmed) else {
+            return false
+        }
+        let lower = trimmed.lowercased()
+        return personalizedMixTitleTerms.contains(where: { lower.contains($0) })
+    }
+
+    public static func isExcludedCollectionTitle(_ title: String) -> Bool {
+        classifyShelf(title: title) == .excluded
+    }
+
+    public static func directionAllowsCoversOrRemixes(_ direction: DJDirection) -> Bool {
+        let combined = "\(direction.vibe) \(direction.notes)".lowercased()
+        let range = NSRange(combined.startIndex..<combined.endIndex, in: combined)
+        return allowCoversRegex.firstMatch(in: combined, range: range) != nil
+    }
+
+    public static func isCoverOrRemixOrEdit(title: String, artist: String) -> Bool {
+        let lowerTitle = title.lowercased()
+        if excludedPhraseSubstrings.contains(where: { lowerTitle.contains($0) }) {
+            return true
+        }
+        let titleRange = NSRange(title.startIndex..<title.endIndex, in: title)
+        if excludedTitleRegex.firstMatch(in: title, range: titleRange) != nil {
+            return true
+        }
+        let lowerArtist = artist.lowercased()
+        let artistRange = NSRange(lowerArtist.startIndex..<lowerArtist.endIndex, in: lowerArtist)
+        return excludedArtistRegex.firstMatch(in: lowerArtist, range: artistRange) != nil
+    }
+
+    public static func isAllowedTrack(
+        _ track: Track,
+        avoidArtists: [String] = [],
+        allowCoversAndRemixes: Bool = false
+    ) -> Bool {
+        guard !track.isVideoOrUGC else { return false }
+        let cleanTitle = track.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanArtist = track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty,
+              !cleanArtist.isEmpty,
+              cleanArtist.caseInsensitiveCompare("Unknown Artist") != .orderedSame else {
+            return false
+        }
+        if avoidArtists.contains(where: { cleanArtist.localizedCaseInsensitiveContains($0) }) {
+            return false
+        }
+        if !allowCoversAndRemixes && isCoverOrRemixOrEdit(title: cleanTitle, artist: cleanArtist) {
+            return false
+        }
+        return true
+    }
+
+    /// Extracts personalized playlists, albums, and tracks from Home shelves, skipping generic and cover/remix shelves.
+    public static func extractPersonalizedSeeds(
+        from shelves: [BrowseShelf],
+        avoidArtists: [String] = [],
+        allowCoversAndRemixes: Bool = false
+    ) -> DJHomeSeedPool {
+        var playlists: [DJHomePlaylistSeed] = []
+        var albums: [DJHomeAlbumSeed] = []
+        var tracks: [DJShelfTrack] = []
+
+        var seenPlaylists = Set<String>()
+        var seenAlbums = Set<String>()
+        var seenTracks = Set<String>()
+
+        for shelf in shelves {
+            let relevance = classifyShelf(title: shelf.title)
+            guard relevance != .excluded else { continue }
+
+            for item in shelf.items {
+                switch item {
+                case let .playlist(playlist):
+                    let allowed = relevance == .personalized
+                        ? !isExcludedCollectionTitle(playlist.title)
+                        : isPersonalizedMixTitle(playlist.title)
+                    guard allowed, !seenPlaylists.contains(playlist.id) else { continue }
+                    seenPlaylists.insert(playlist.id)
+                    playlists.append(
+                        DJHomePlaylistSeed(
+                            id: playlist.id,
+                            title: playlist.title,
+                            author: playlist.author,
+                            shelfTitle: shelf.title
+                        )
+                    )
+                case let .album(album):
+                    guard relevance == .personalized,
+                          !isExcludedCollectionTitle(album.title),
+                          !seenAlbums.contains(album.id) else {
+                        continue
+                    }
+                    seenAlbums.insert(album.id)
+                    albums.append(
+                        DJHomeAlbumSeed(
+                            id: album.id,
+                            title: album.title,
+                            artist: album.artist,
+                            shelfTitle: shelf.title
+                        )
+                    )
+                case let .song(track):
+                    guard relevance == .personalized,
+                          !seenTracks.contains(track.id),
+                          isAllowedTrack(
+                              track,
+                              avoidArtists: avoidArtists,
+                              allowCoversAndRemixes: allowCoversAndRemixes
+                          ) else {
+                        continue
+                    }
+                    seenTracks.insert(track.id)
+                    tracks.append(DJShelfTrack(track: track, shelfTitle: shelf.title))
+                case .artist:
+                    break
+                }
+            }
+        }
+
+        return DJHomeSeedPool(playlists: playlists, albums: albums, tracks: tracks)
+    }
+
+    /// Extracts tracks from non-excluded shelves (used when browsing an explicitly requested mood chip).
+    public static func extractNonExcludedTracks(
+        from shelves: [BrowseShelf],
+        avoidArtists: [String] = [],
+        allowCoversAndRemixes: Bool = false
+    ) -> [Track] {
+        var tracks: [Track] = []
+        var seen = Set<String>()
+        for shelf in shelves {
+            guard classifyShelf(title: shelf.title) != .excluded else { continue }
+            for item in shelf.items {
+                guard case let .song(track) = item,
+                      !seen.contains(track.id),
+                      isAllowedTrack(
+                          track,
+                          avoidArtists: avoidArtists,
+                          allowCoversAndRemixes: allowCoversAndRemixes
+                      ) else {
+                    continue
+                }
+                seen.insert(track.id)
+                tracks.append(track)
+            }
+        }
+        return tracks
+    }
+}
+
+public struct DJSetPlan: Codable, Equatable, Sendable {
+    public let theme: String
+    public let trackIDs: [String]
+    public let introScript: String
+
+    public init(theme: String, trackIDs: [String], introScript: String) {
+        self.theme = theme
+        self.trackIDs = trackIDs
+        self.introScript = introScript
+    }
+}
+
+public struct DJChatMessage: Identifiable, Equatable, Sendable {
+    public enum Role: String, Codable, Sendable {
+        case user
+        case assistant
+    }
+
+    public let id: UUID
+    public let role: Role
+    public let text: String
+    public let actionSummaries: [String]
+    public let timestamp: Date
+
+    public init(
+        id: UUID = UUID(),
+        role: Role,
+        text: String,
+        actionSummaries: [String] = [],
+        timestamp: Date = Date()
+    ) {
+        self.id = id
+        self.role = role
+        self.text = text
+        self.actionSummaries = actionSummaries
+        self.timestamp = timestamp
+    }
+}
+
+public struct DJToolArguments: Equatable, Sendable {
+    public let rawJSON: String
+
+    public init(rawJSON: String) {
+        self.rawJSON = rawJSON
+    }
+
+    private func parsedDictionary() -> [String: Any] {
+        guard let data = rawJSON.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return [:]
+        }
+        return object
+    }
+
+    public func string(_ key: String) -> String? {
+        guard let value = parsedDictionary()[key] as? String else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    public func firstString(_ keys: [String]) -> String? {
+        for key in keys {
+            if let value = string(key) {
+                return value
+            }
+        }
+        return nil
+    }
+
+    public func stringArray(_ key: String) -> [String] {
+        guard let array = parsedDictionary()[key] as? [Any] else { return [] }
+        return array.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    public func firstStringArray(_ keys: [String]) -> [String] {
+        for key in keys {
+            let values = stringArray(key)
+            if !values.isEmpty {
+                return values
+            }
+        }
+        return []
+    }
+}
+
+public struct DJSessionFeedback: Equatable, Sendable {
+    public var skippedTracks: [Track]
+    public var likedTracks: [Track]
+    public var dislikedTracks: [Track]
+
+    public init(
+        skippedTracks: [Track] = [],
+        likedTracks: [Track] = [],
+        dislikedTracks: [Track] = []
+    ) {
+        self.skippedTracks = skippedTracks
+        self.likedTracks = likedTracks
+        self.dislikedTracks = dislikedTracks
+    }
+
+    public var isEmpty: Bool {
+        skippedTracks.isEmpty && likedTracks.isEmpty && dislikedTracks.isEmpty
+    }
+
+    public func promptSummary() -> String? {
+        guard !isEmpty else { return nil }
+        var lines: [String] = []
+        if !likedTracks.isEmpty {
+            let summary = likedTracks.suffix(6).map { "\($0.title) — \($0.artist)" }.joined(separator: "; ")
+            lines.append("Session likes (lean toward this feel): \(summary)")
+        }
+        if !skippedTracks.isEmpty {
+            let summary = skippedTracks.suffix(6).map { "\($0.title) — \($0.artist)" }.joined(separator: "; ")
+            lines.append("Session quick-skips (steer away from this feel/energy): \(summary)")
+        }
+        if !dislikedTracks.isEmpty {
+            let summary = dislikedTracks.suffix(6).map { "\($0.title) — \($0.artist)" }.joined(separator: "; ")
+            lines.append("Session dislikes (avoid): \(summary)")
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+public actor DJTokenStore {
+    private let secureStore: SecureStore
+    private static let llmKeyAccount = "dj-llm-api-key"
+    private static let openRouterVoiceKeyAccount = "dj-openrouter-voice-api-key"
+    private static let fishAudioKeyAccount = "dj-fish-audio-api-key"
+    private static let gradiumKeyAccount = "dj-gradium-api-key"
+    private static let inworldKeyAccount = "dj-inworld-api-key"
+    private static let huggingFaceTokenAccount = "dj-huggingface-token"
+
+    public init(service: String = "vg.nat.Kanagawa.dj") {
+        self.secureStore = SecureStore(service: service)
+    }
+
+    public func loadLLMAPIKey() -> String? { loadKey(account: Self.llmKeyAccount) }
+    public func saveLLMAPIKey(_ key: String) throws { try saveKey(key, account: Self.llmKeyAccount) }
+    public func clearLLMAPIKey() throws { try secureStore.delete(for: Self.llmKeyAccount) }
+
+    public func loadOpenRouterVoiceAPIKey() -> String? { loadKey(account: Self.openRouterVoiceKeyAccount) }
+    public func saveOpenRouterVoiceAPIKey(_ key: String) throws { try saveKey(key, account: Self.openRouterVoiceKeyAccount) }
+    public func clearOpenRouterVoiceAPIKey() throws { try secureStore.delete(for: Self.openRouterVoiceKeyAccount) }
+
+    public func loadFishAudioAPIKey() -> String? { loadKey(account: Self.fishAudioKeyAccount) }
+    public func saveFishAudioAPIKey(_ key: String) throws { try saveKey(key, account: Self.fishAudioKeyAccount) }
+    public func clearFishAudioAPIKey() throws { try secureStore.delete(for: Self.fishAudioKeyAccount) }
+
+    public func loadGradiumAPIKey() -> String? { loadKey(account: Self.gradiumKeyAccount) }
+    public func saveGradiumAPIKey(_ key: String) throws { try saveKey(key, account: Self.gradiumKeyAccount) }
+    public func clearGradiumAPIKey() throws { try secureStore.delete(for: Self.gradiumKeyAccount) }
+
+    public func loadInworldAPIKey() -> String? { loadKey(account: Self.inworldKeyAccount) }
+    public func saveInworldAPIKey(_ key: String) throws { try saveKey(key, account: Self.inworldKeyAccount) }
+    public func clearInworldAPIKey() throws { try secureStore.delete(for: Self.inworldKeyAccount) }
+
+    public func loadHuggingFaceToken() -> String? { loadKey(account: Self.huggingFaceTokenAccount) }
+    public func saveHuggingFaceToken(_ token: String) throws { try saveKey(token, account: Self.huggingFaceTokenAccount) }
+    public func clearHuggingFaceToken() throws { try secureStore.delete(for: Self.huggingFaceTokenAccount) }
+
+    private func loadKey(account: String) -> String? {
+        guard let data = try? secureStore.load(for: account),
+              let key = String(data: data, encoding: .utf8),
+              !key.isEmpty else {
+            return nil
+        }
+        return key
+    }
+
+    private func saveKey(_ key: String, account: String) throws {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            try secureStore.delete(for: account)
+            return
+        }
+        try secureStore.save(Data(trimmed.utf8), for: account)
+    }
+}

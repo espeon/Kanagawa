@@ -25,10 +25,15 @@ let package = Package(
         .package(url: "https://github.com/izumoe/SwiftyTube.git", from: "0.2.2")
     ],
     targets: [
+        .binaryTarget(
+            name: "PocketTTSFFI",
+            path: "Binaries/PocketTTS.xcframework"
+        ),
         .target(
             name: "KanagawaCore",
             dependencies: [
-                .product(name: "SwiftyTube", package: "SwiftyTube")
+                .product(name: "SwiftyTube", package: "SwiftyTube"),
+                "PocketTTSFFI"
             ]
         ),
         .target(

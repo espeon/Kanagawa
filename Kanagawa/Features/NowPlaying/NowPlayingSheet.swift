@@ -12,6 +12,7 @@ struct NowPlayingSheet: View {
 
     @AppStorage("scrubberStyle") private var scrubberStyleRaw: String = ScrubberStyle.apple.rawValue
     @AppStorage("scrubberEasterEggUnlocked") private var scrubberEasterEggUnlocked = false
+    @AppStorage("developerModeEnabled") private var developerModeEnabled = false
 
     var onDismiss: (() -> Void)? = nil
     var onOpenArtist: ((Track) -> Void)? = nil
@@ -160,7 +161,7 @@ struct NowPlayingSheet: View {
         let columnSpacing = max(52, size.width * 0.06)
         let usableWidth = max(320, size.width - horizontalPad * 2)
         let usableHeight = max(360, size.height - 96)
-        let showsSidePanel = (mode == .lyrics || mode == .queue)
+        let showsSidePanel = (mode == .lyrics || mode == .queue || mode == .dj)
         let controlsReserve = 155 * scale
         let maxArtWidth = usableWidth * (showsSidePanel ? 0.38 : 0.56)
         let artworkSide = max(240, min(usableHeight - controlsReserve, maxArtWidth, 800))
@@ -187,23 +188,42 @@ struct NowPlayingSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                     if let currentTrack = track {
+                        let isDisliked = libraryStore.isTrackDisliked(currentTrack.id)
                         let isLiked = libraryStore.isTrackSaved(currentTrack.id)
                         let likeSide = 30 * scale
-                        Button {
-                            libraryStore.toggleSaveTrack(currentTrack)
-                        } label: {
-                            Image(systemName: isLiked ? "heart.fill" : "heart")
-                                .font(.system(size: 15 * scale, weight: .semibold))
-                                .foregroundStyle(isLiked ? Color.accentColor : ink.opacity(0.78))
-                                .frame(width: likeSide, height: likeSide)
-                                .background(hoveredMacControl == "like" ? ink.opacity(0.12) : .clear, in: .circle)
-                                .contentShape(.circle)
+                        HStack(spacing: 4 * scale) {
+                            Button {
+                                libraryStore.toggleDislikeTrack(currentTrack)
+                            } label: {
+                                Image(systemName: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+                                    .font(.system(size: 14 * scale, weight: .semibold))
+                                    .foregroundStyle(isDisliked ? Color.accentColor : ink.opacity(0.78))
+                                    .frame(width: likeSide, height: likeSide)
+                                    .background(hoveredMacControl == "dislike" ? ink.opacity(0.12) : .clear, in: .circle)
+                                    .contentShape(.circle)
+                            }
+                            .buttonStyle(.plain)
+                            .onHover { hovering in
+                                hoveredMacControl = hovering ? "dislike" : (hoveredMacControl == "dislike" ? nil : hoveredMacControl)
+                            }
+                            .accessibilityLabel(isDisliked ? "Remove Dislike" : "Dislike")
+
+                            Button {
+                                libraryStore.toggleSaveTrack(currentTrack)
+                            } label: {
+                                Image(systemName: isLiked ? "heart.fill" : "heart")
+                                    .font(.system(size: 15 * scale, weight: .semibold))
+                                    .foregroundStyle(isLiked ? Color.accentColor : ink.opacity(0.78))
+                                    .frame(width: likeSide, height: likeSide)
+                                    .background(hoveredMacControl == "like" ? ink.opacity(0.12) : .clear, in: .circle)
+                                    .contentShape(.circle)
+                            }
+                            .buttonStyle(.plain)
+                            .onHover { hovering in
+                                hoveredMacControl = hovering ? "like" : (hoveredMacControl == "like" ? nil : hoveredMacControl)
+                            }
+                            .accessibilityLabel(isLiked ? "Remove from Library" : "Like")
                         }
-                        .buttonStyle(.plain)
-                        .onHover { hovering in
-                            hoveredMacControl = hovering ? "like" : (hoveredMacControl == "like" ? nil : hoveredMacControl)
-                        }
-                        .accessibilityLabel(isLiked ? "Remove from Library" : "Like")
                     }
                 }
 
@@ -217,6 +237,8 @@ struct NowPlayingSheet: View {
                 Group {
                     if mode == .lyrics {
                         lyricsStage(scale: scale, fadeOutPlayedLines: true)
+                    } else if mode == .dj {
+                        DJView()
                     } else {
                         QueueView()
                     }
@@ -314,6 +336,15 @@ struct NowPlayingSheet: View {
                         scale: scale
                     )
 
+                    if developerModeEnabled {
+                        modeToggleButton(
+                            .dj,
+                            label: "DJ",
+                            systemImage: "sparkles",
+                            scale: scale
+                        )
+                    }
+
                     modeToggleButton(
                         .queue,
                         label: "Up Next",
@@ -349,7 +380,7 @@ struct NowPlayingSheet: View {
         let bottomPadding = max(12, targetVerticalMargin - safeAreaInsets.bottom)
         let usableWidth = max(320, size.width - horizontalPad * 2)
         let usableHeight = max(360, size.height - topPadding - bottomPadding - 24)
-        let showsSidePanel = (mode == .lyrics || mode == .queue)
+        let showsSidePanel = (mode == .lyrics || mode == .queue || mode == .dj)
         let controlsReserve = 230 * scale
         let maxArtWidth = usableWidth * (showsSidePanel ? 0.38 : 0.52)
         let artworkSide = max(220, min(usableHeight - controlsReserve, maxArtWidth, 640))
@@ -381,6 +412,8 @@ struct NowPlayingSheet: View {
                     Group {
                         if mode == .lyrics {
                             lyricsStage(scale: scale, fadeOutPlayedLines: true)
+                        } else if mode == .dj {
+                            DJView()
                         } else {
                             QueueView()
                         }
@@ -433,6 +466,9 @@ struct NowPlayingSheet: View {
                         } else if mode == .lyrics {
                             lyricsStage()
                                 .transition(stageTransition(for: .lyrics))
+                        } else if mode == .dj {
+                            DJView()
+                                .transition(stageTransition(for: .dj))
                         } else if mode == .queue {
                             QueueView()
                                 .transition(stageTransition(for: .queue))
@@ -488,6 +524,9 @@ struct NowPlayingSheet: View {
                     if mode == .lyrics {
                         lyricsStage()
                             .transition(stageTransition(for: .lyrics))
+                    } else if mode == .dj {
+                        DJView()
+                            .transition(stageTransition(for: .dj))
                     } else if mode == .queue {
                         QueueView()
                             .transition(stageTransition(for: .queue))
@@ -551,6 +590,20 @@ struct NowPlayingSheet: View {
             .matchedIf(!reduceMotion, id: "np-metadata", in: modeNamespace, properties: .position)
 
             if let track {
+                let isDisliked = libraryStore.isTrackDisliked(track.id)
+                Button {
+                    libraryStore.toggleDislikeTrack(track)
+                } label: {
+                    Image(systemName: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+                        .font(scale == 1.0 ? .title3.weight(.semibold) : .system(size: 14 * scale, weight: .semibold))
+                        .foregroundStyle(isDisliked ? Color.accentColor : ink.opacity(0.86))
+                        .frame(width: iconSide, height: iconSide)
+                        .background(ink.opacity(0.14), in: .circle)
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isDisliked ? "Remove Dislike" : "Dislike")
+
                 let isLiked = libraryStore.isTrackSaved(track.id)
                 Button {
                     libraryStore.toggleSaveTrack(track)
@@ -695,6 +748,20 @@ struct NowPlayingSheet: View {
             .matchedIf(!reduceMotion, id: "np-metadata", in: modeNamespace, properties: .position)
 
             if let track {
+                let isDisliked = libraryStore.isTrackDisliked(track.id)
+                Button {
+                    libraryStore.toggleDislikeTrack(track)
+                } label: {
+                    Image(systemName: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(isDisliked ? Color.accentColor : ink.opacity(0.86))
+                        .frame(width: 32, height: 32)
+                        .background(ink.opacity(0.14), in: .circle)
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isDisliked ? "Remove Dislike" : "Dislike")
+
                 let isLiked = libraryStore.isTrackSaved(track.id)
                 Button {
                     libraryStore.toggleSaveTrack(track)
@@ -804,12 +871,23 @@ struct NowPlayingSheet: View {
 
                 Spacer()
 
-                modeToggleButton(
-                    .queue,
-                    label: "Up Next",
-                    systemImage: "list.bullet",
-                    scale: scale
-                )
+                HStack(spacing: 10 * scale) {
+                    if developerModeEnabled {
+                        modeToggleButton(
+                            .dj,
+                            label: "DJ",
+                            systemImage: "sparkles",
+                            scale: scale
+                        )
+                    }
+
+                    modeToggleButton(
+                        .queue,
+                        label: "Up Next",
+                        systemImage: "list.bullet",
+                        scale: scale
+                    )
+                }
                 .padding(.trailing, edgePadding)
             }
         }
@@ -1061,11 +1139,18 @@ private struct NowPlayingMoreMenu: View {
         Menu {
             if let track = playbackStore.currentTrack {
                 let isSaved = libraryStore.isTrackSaved(track.id)
+                let isDisliked = libraryStore.isTrackDisliked(track.id)
                 Button(
                     isSaved ? "Remove from Library" : "Add to Library",
                     systemImage: isSaved ? "heart.fill" : "heart"
                 ) {
                     libraryStore.toggleSaveTrack(track)
+                }
+                Button(
+                    isDisliked ? "Remove Dislike" : "Dislike",
+                    systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+                ) {
+                    libraryStore.toggleDislikeTrack(track)
                 }
                 AddToPlaylistMenu(track: track)
 
@@ -1198,11 +1283,18 @@ private struct MacNowPlayingMoreMenuItems: View {
 
         if let track = playbackStore.currentTrack {
             let isSaved = libraryStore.isTrackSaved(track.id)
+            let isDisliked = libraryStore.isTrackDisliked(track.id)
             Button(
                 isSaved ? "Remove from Library" : "Add to Library",
                 systemImage: isSaved ? "heart.fill" : "heart"
             ) {
                 libraryStore.toggleSaveTrack(track)
+            }
+            Button(
+                isDisliked ? "Remove Dislike" : "Dislike",
+                systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+            ) {
+                libraryStore.toggleDislikeTrack(track)
             }
             AddToPlaylistMenu(track: track)
 

@@ -10,6 +10,7 @@ struct ContentView: View {
     let downloadStore: DownloadStore
     let scrobbleStore: ScrobbleStore
     let lyricsTranslationStore: LyricsTranslationStore
+    let djStore: DJStore
 
     private var translationTriggerID: String {
         let trackID = playbackStore.currentTrack?.id ?? ""
@@ -25,6 +26,7 @@ struct ContentView: View {
             .environment(downloadStore)
             .environment(scrobbleStore)
             .environment(lyricsTranslationStore)
+            .environment(djStore)
             .onChange(of: playbackStore.account) { _, newAccount in
                 guard newAccount != nil else { return }
                 Task {
@@ -58,6 +60,8 @@ struct ContentView: View {
         SavedTrackEntity.self,
         SavedAlbumEntity.self,
         SavedPlaylistEntity.self,
+        SavedArtistEntity.self,
+        DislikedTrackEntity.self,
         PlayHistoryEntity.self,
         DownloadedTrackEntity.self
     ])
@@ -68,12 +72,14 @@ struct ContentView: View {
     let downloads = DownloadStore(modelContext: container.mainContext, backend: playback.backend, cache: cache)
     let scrobble = ScrobbleStore(backend: playback.backend)
     let translation = LyricsTranslationStore()
+    let dj = DJStore(playbackStore: playback, libraryStore: library, translationStore: translation)
     return ContentView(
         playbackStore: playback,
         libraryStore: library,
         downloadStore: downloads,
         scrobbleStore: scrobble,
-        lyricsTranslationStore: translation
+        lyricsTranslationStore: translation,
+        djStore: dj
     )
     .modelContainer(container)
 }

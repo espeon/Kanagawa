@@ -365,6 +365,52 @@ private func makeTwoRowCard(
     #expect(parsed?.relatedArtists.map(\.id) == ["UC_vaundy"])
 }
 
+@Test func parsesArtistSubscriptionStateAndChannelID() {
+    let explicitChannelJSON: [String: Any] = [
+        "header": [
+            "musicImmersiveHeaderRenderer": [
+                "title": ["runs": [["text": "Fujii Kaze"]]],
+                "subscriptionButton": [
+                    "subscribeButtonRenderer": [
+                        "subscribed": true,
+                        "channelId": "UC_explicit_channel"
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+    let parsedExplicit = SwiftyTubeAdapter.parseArtistDetail(from: explicitChannelJSON, browseID: "UC_kaze")
+    #expect(parsedExplicit?.isSubscribed == true)
+    #expect(parsedExplicit?.subscriptionChannelID == "UC_explicit_channel")
+    #expect(parsedExplicit?.effectiveChannelID == "UC_explicit_channel")
+
+    let endpointFallbackJSON: [String: Any] = [
+        "header": [
+            "musicVisualHeaderRenderer": [
+                "title": ["runs": [["text": "Vaundy"]]],
+                "subscriptionButton": [
+                    "subscribeButtonRenderer": [
+                        "subscribed": false,
+                        "onSubscribeEndpoints": [
+                            [
+                                "subscribeEndpoint": [
+                                    "channelIds": ["UC_endpoint_channel"]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+    let parsedFallback = SwiftyTubeAdapter.parseArtistDetail(from: endpointFallbackJSON, browseID: "UC_vaundy")
+    #expect(parsedFallback?.isSubscribed == false)
+    #expect(parsedFallback?.subscriptionChannelID == "UC_endpoint_channel")
+    #expect(parsedFallback?.effectiveChannelID == "UC_endpoint_channel")
+}
+
 @Test func parsesAlbumDetailWithArtistLinkOtherVersionsAndRelatedShelves() {
     let albumJSON: [String: Any] = [
         "contents": [

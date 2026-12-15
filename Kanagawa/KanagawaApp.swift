@@ -11,6 +11,7 @@ struct KanagawaApp: App {
     @State private var downloadStore: DownloadStore
     @State private var scrobbleStore: ScrobbleStore
     @State private var lyricsTranslationStore: LyricsTranslationStore
+    @State private var djStore: DJStore
 
     init() {
         AppLogStore.shared.installSwiftyTubeBridge()
@@ -32,6 +33,8 @@ struct KanagawaApp: App {
             SavedTrackEntity.self,
             SavedAlbumEntity.self,
             SavedPlaylistEntity.self,
+            SavedArtistEntity.self,
+            DislikedTrackEntity.self,
             PlayHistoryEntity.self,
             DownloadedTrackEntity.self,
             RecentlyViewedEntity.self
@@ -58,8 +61,31 @@ struct KanagawaApp: App {
             backend: playback.backend,
             cache: sharedCache
         )
+        let dj = DJStore(
+            playbackStore: playback,
+            libraryStore: library,
+            translationStore: translation
+        )
         playback.onTrackStarted = { track in
             library.recordPlay(track)
+        }
+        playback.onDJTrackStarted = { track in
+            dj.handleTrackStarted(track)
+        }
+        playback.onDJProgress = { track, position, duration in
+            dj.handleProgress(track: track, position: position, duration: duration)
+        }
+        playback.onDJCrossfadeStarting = { upcomingTrack, fadeDuration in
+            dj.handleCrossfadeStarting(upcomingTrack: upcomingTrack, fadeDuration: fadeDuration)
+        }
+        playback.onDJTrackSkipped = { track, position, duration in
+            dj.handleTrackSkipped(track, position: position, duration: duration)
+        }
+        library.onTrackRated = { track, rating in
+            dj.handleTrackRated(track, rating: rating)
+        }
+        playback.onManualPlaybackStarted = {
+            dj.stopSession()
         }
         playback.localDownloadLookup = { trackID in
             downloads.localPlaybackDescriptor(for: trackID)
@@ -70,6 +96,7 @@ struct KanagawaApp: App {
         _downloadStore = State(initialValue: downloads)
         _scrobbleStore = State(initialValue: scrobble)
         _lyricsTranslationStore = State(initialValue: translation)
+        _djStore = State(initialValue: dj)
     }
 
     var body: some Scene {
@@ -79,10 +106,11 @@ struct KanagawaApp: App {
                 libraryStore: libraryStore,
                 downloadStore: downloadStore,
                 scrobbleStore: scrobbleStore,
-                lyricsTranslationStore: lyricsTranslationStore
+                lyricsTranslationStore: lyricsTranslationStore,
+                djStore: djStore
             )
             #if os(macOS)
-            .frame(minWidth: 820, minHeight: 540)
+            .frame(minWidth: 480, minHeight: 540)
             #endif
         }
         #if os(macOS)

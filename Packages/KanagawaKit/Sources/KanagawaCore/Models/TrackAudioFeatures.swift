@@ -1,0 +1,148 @@
+import Foundation
+
+/// Musical key detected from audio chromagram profiles, with Camelot wheel mapping.
+public struct MusicalKey: Codable, Equatable, Hashable, Sendable {
+    /// Pitch class in `0..<12` where `0 = C, 1 = C#, ..., 9 = A, 11 = B`.
+    public let pitchClass: Int
+    public let isMinor: Bool
+
+    private static let pitchNames = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
+    ]
+
+    private static let majorCamelotNumbers = [
+        8, 3, 10, 5, 12, 7, 2, 9, 4, 11, 6, 1
+    ]
+
+    private static let minorCamelotNumbers = [
+        5, 12, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10
+    ]
+
+    public init(pitchClass: Int, isMinor: Bool) {
+        self.pitchClass = ((pitchClass % 12) + 12) % 12
+        self.isMinor = isMinor
+    }
+
+    public var displayName: String {
+        "\(Self.pitchNames[pitchClass]) \(isMinor ? "minor" : "major")"
+    }
+
+    public var camelotNumber: Int {
+        isMinor ? Self.minorCamelotNumbers[pitchClass] : Self.majorCamelotNumbers[pitchClass]
+    }
+
+    public var camelotCode: String {
+        "\(camelotNumber)\(isMinor ? "A" : "B")"
+    }
+
+    public static func areHarmonicallyCompatible(_ lhs: MusicalKey, _ rhs: MusicalKey) -> Bool {
+        if lhs == rhs { return true }
+        if lhs.camelotNumber == rhs.camelotNumber { return true }
+        guard lhs.isMinor == rhs.isMinor else { return false }
+        let diff = abs(lhs.camelotNumber - rhs.camelotNumber)
+        return diff == 1 || diff == 11
+    }
+}
+
+/// Cached tempo, beat phase, key, and silence metadata analyzed from decoded track PCM.
+public struct TrackAudioFeatures: Codable, Equatable, Sendable {
+    public let trackID: String
+    public let bpm: Double
+    public let beatConfidence: Double
+    public let beatOffsetSeconds: Double
+    public let key: MusicalKey?
+    public let leadingSilenceSeconds: Double
+    public let mixInSeconds: Double
+    public let analyzedDurationSeconds: Double
+    public let analyzedAt: Date
+
+    public init(
+        trackID: String,
+        bpm: Double,
+        beatConfidence: Double,
+        beatOffsetSeconds: Double,
+        key: MusicalKey?,
+        leadingSilenceSeconds: Double,
+        mixInSeconds: Double = 0,
+        analyzedDurationSeconds: Double = 0,
+        analyzedAt: Date = Date()
+    ) {
+        self.trackID = trackID
+        self.bpm = bpm
+        self.beatConfidence = beatConfidence
+        self.beatOffsetSeconds = beatOffsetSeconds
+        self.key = key
+        self.leadingSilenceSeconds = leadingSilenceSeconds
+        self.mixInSeconds = mixInSeconds
+        self.analyzedDurationSeconds = analyzedDurationSeconds
+        self.analyzedAt = analyzedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.trackID = try container.decode(String.self, forKey: .trackID)
+        self.bpm = try container.decode(Double.self, forKey: .bpm)
+        self.beatConfidence = try container.decode(Double.self, forKey: .beatConfidence)
+        self.beatOffsetSeconds = try container.decode(Double.self, forKey: .beatOffsetSeconds)
+        self.key = try container.decodeIfPresent(MusicalKey.self, forKey: .key)
+        self.leadingSilenceSeconds = try container.decode(Double.self, forKey: .leadingSilenceSeconds)
+        self.mixInSeconds = try container.decodeIfPresent(Double.self, forKey: .mixInSeconds) ?? 0
+        self.analyzedDurationSeconds = try container.decodeIfPresent(Double.self, forKey: .analyzedDurationSeconds) ?? 0
+        self.analyzedAt = try container.decode(Date.self, forKey: .analyzedAt)
+    }
+}
+
+/// Persistent JSON cache for analyzed `TrackAudioFeatures`, bounded by LRU/oldest eviction.
+public actor TrackAudioFeaturesCache {
+    public static let shared = TrackAudioFeaturesCache()
+
+    private let fileURL: URL
+    private let maxEntries: Int
+    private var entries: [String: TrackAudioFeatures] = [:]
+    private var didLoad = false
+
+    public init(fileURL: URL? = nil, maxEntries: Int = 500) {
+        if let fileURL {
+            self.fileURL = fileURL
+        } else {
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
+            self.fileURL = appSupport
+                .appendingPathComponent("Kanagawa", isDirectory: true)
+                .appendingPathComponent("audio-features.json")
+        }
+        self.maxEntries = max(1, maxEntries)
+    }
+
+    public func features(for trackID: String) -> TrackAudioFeatures? {
+        loadIfNeeded()
+        return entries[trackID]
+    }
+
+    public func store(_ features: TrackAudioFeatures) {
+        loadIfNeeded()
+        entries[features.trackID] = features
+        if entries.count > maxEntries {
+            let sorted = entries.values.sorted { $0.analyzedAt > $1.analyzedAt }
+            entries = Dictionary(uniqueKeysWithValues: sorted.prefix(maxEntries).map { ($0.trackID, $0) })
+        }
+        saveToDisk()
+    }
+
+    private func loadIfNeeded() {
+        guard !didLoad else { return }
+        didLoad = true
+        guard let data = try? Data(contentsOf: fileURL),
+              let decoded = try? JSONDecoder().decode([String: TrackAudioFeatures].self, from: data) else {
+            return
+        }
+        entries = decoded
+    }
+
+    private func saveToDisk() {
+        let directory = fileURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        guard let data = try? JSONEncoder().encode(entries) else { return }
+        try? data.write(to: fileURL, options: .atomic)
+    }
+}

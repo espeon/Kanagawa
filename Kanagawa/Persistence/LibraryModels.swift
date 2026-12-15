@@ -111,6 +111,60 @@ final class SavedPlaylistEntity {
 }
 
 @Model
+final class SavedArtistEntity {
+    @Attribute(.unique) var browseID: String
+    var channelID: String?
+    var name: String
+    var subtitle: String?
+    var artworkURLString: String?
+    var savedAt: Date
+
+    init(summary: ArtistSummary, channelID: String? = nil, savedAt: Date = Date()) {
+        self.browseID = summary.id
+        self.channelID = channelID
+        self.name = summary.name
+        self.subtitle = summary.subtitle
+        self.artworkURLString = summary.artworkURL?.absoluteString
+        self.savedAt = savedAt
+    }
+
+    var asSummary: ArtistSummary {
+        ArtistSummary(
+            id: browseID,
+            name: name,
+            subtitle: subtitle,
+            artworkURL: artworkURLString.flatMap(URL.init(string:))
+        )
+    }
+
+    func update(from summary: ArtistSummary, channelID: String? = nil) {
+        if !summary.name.isEmpty {
+            name = summary.name
+        }
+        if let channelID, !channelID.isEmpty {
+            self.channelID = channelID
+        }
+        if let subtitle = summary.subtitle, !subtitle.isEmpty {
+            self.subtitle = subtitle
+        }
+        if let artworkURL = summary.artworkURL {
+            artworkURLString = artworkURL.absoluteString
+        }
+    }
+}
+
+@Model
+final class DislikedTrackEntity {
+    @Attribute(.unique) var trackID: String
+    var dislikedAt: Date
+
+    init(trackID: String, dislikedAt: Date = Date()) {
+        self.trackID = trackID
+        self.dislikedAt = dislikedAt
+    }
+}
+
+@Model
 final class PlayHistoryEntity {
     @Attribute(.unique) var trackID: String
     var title: String

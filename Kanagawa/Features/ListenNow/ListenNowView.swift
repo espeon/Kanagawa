@@ -5,8 +5,10 @@ import SwiftUI
 
 struct ListenNowView: View {
     @Environment(PlaybackStore.self) private var playbackStore
+    @Environment(DJStore.self) private var djStore
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("developerModeEnabled") private var developerModeEnabled = false
 
     @Query(sort: \PlayHistoryEntity.lastPlayedAt, order: .reverse)
     private var playHistory: [PlayHistoryEntity]
@@ -25,6 +27,7 @@ struct ListenNowView: View {
     @State private var isLoadingMore = false
     @State private var errorMessage: String?
     @State private var isSettingsPresented = false
+    @State private var isDJSheetPresented = false
     @State private var ambientColor = Color(red: 0.52, green: 0.14, blue: 0.22)
     // seed is based on the specific hour of day + day
     @State private var greetingSeed: UInt64 = UInt64(Date().timeIntervalSince1970 / (60 * 60)) % UInt64.max
@@ -110,6 +113,22 @@ struct ListenNowView: View {
             #endif
             .withBrowseDestinations()
             .toolbar {
+                if developerModeEnabled {
+                    ToolbarItem(placement: .platformTrailing) {
+                        Button {
+                            #if os(macOS)
+                            NotificationCenter.default.post(name: Notification.Name("kanagawa.openDJInspector"), object: nil)
+                            #else
+                            isDJSheetPresented = true
+                            #endif
+                        } label: {
+                            Image(systemName: "sparkles")
+                                .foregroundStyle(djStore.isActive ? Color.accentColor : Color.primary)
+                        }
+                        .help("Kanagawa DJ")
+                    }
+                }
+
                 ToolbarItem(placement: .platformTrailing) {
                     #if os(macOS)
                     Button("Refresh", systemImage: "arrow.clockwise") {
@@ -128,6 +147,21 @@ struct ListenNowView: View {
             }
             .sheet(isPresented: $isSettingsPresented) {
                 SettingsView()
+            }
+            .sheet(isPresented: $isDJSheetPresented) {
+                NavigationStack {
+                    DJView()
+                        .padding(.horizontal, 16)
+                        .navigationTitle("Kanagawa DJ")
+                        #if os(iOS)
+                        .navigationBarTitleDisplayMode(.inline)
+                        #endif
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { isDJSheetPresented = false }
+                            }
+                        }
+                }
             }
             .refreshable {
                 await loadFeed(force: true)

@@ -18,6 +18,7 @@ struct AlbumDetailView: View {
     @State private var errorMessage: String?
     @State private var showsNavTitle = false
     @State private var isDescriptionExpanded = false
+    @State private var containerWidth: CGFloat = 700
 
     init(summary: AlbumSummary) {
         self.browseID = summary.id
@@ -119,7 +120,16 @@ struct AlbumDetailView: View {
                 }
                 .padding(.bottom, 108)
             }
+            #if os(macOS)
+            .ignoresSafeArea(edges: .top)
+            #else
             .ignoresSafeArea(edges: isPlaylist ? .top : [])
+            #endif
+            .onGeometryChange(for: CGFloat.self) { geometry in
+                geometry.size.width
+            } action: { _, width in
+                containerWidth = width
+            }
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 geometry.contentOffset.y > (isPlaylist ? 280 : 240)
             } action: { _, passed in
@@ -128,6 +138,9 @@ struct AlbumDetailView: View {
         }
         .preferredColorScheme(.dark)
         .navigationTitle(showsNavTitle ? title : "")
+        #if os(macOS)
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        #endif
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -193,7 +206,12 @@ struct AlbumDetailView: View {
         let metadataLine = formattedMetadataLine(year: year, tracks: tracks)
 
         #if os(macOS)
-        HStack(alignment: .bottom, spacing: 26) {
+        let coverSide: CGFloat = containerWidth < 580 ? 180 : 240
+        let heroLayout = containerWidth < 520
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 18))
+            : AnyLayout(HStackLayout(alignment: .bottom, spacing: 26))
+
+        heroLayout {
             AsyncImage(url: artworkURL) { phase in
                 if let image = phase.image {
                     image.resizable().scaledToFill()
@@ -201,7 +219,7 @@ struct AlbumDetailView: View {
                     Color.white.opacity(0.12)
                 }
             }
-            .frame(width: 240, height: 240)
+            .frame(width: coverSide, height: coverSide)
             .clipShape(.rect(cornerRadius: 12))
             .glassEffect(.clear, in: .rect(cornerRadius: 12))
 
@@ -285,25 +303,27 @@ struct AlbumDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 28)
-        .padding(.top, 20)
+        .padding(.top, 56)
         .padding(.bottom, 22)
         #else
         if isPlaylist {
             VStack(spacing: 16) {
                 ZStack(alignment: .bottom) {
-                    AsyncImage(url: artworkURL) { phase in
-                        if let image = phase.image {
-                            image
-                                .resizable()
-                                .scaledToFill()
-                        } else {
-                            Color.white.opacity(0.1)
+                    Color.clear
+                        .frame(height: 360)
+                        .overlay {
+                            AsyncImage(url: artworkURL) { phase in
+                                if let image = phase.image {
+                                    image
+                                        .resizable()
+                                        .scaledToFill()
+                                } else {
+                                    Color.white.opacity(0.1)
+                                }
+                            }
                         }
-                    }
-                    .frame(height: 360)
-                    .frame(maxWidth: .infinity)
-                    .clipped()
-                    .mask(
+                        .clipped()
+                        .mask(
                         LinearGradient(
                             stops: [
                                 .init(color: .black, location: 0),
@@ -505,14 +525,23 @@ struct AlbumDetailView: View {
     private func trackList(tracks: [Track]) -> some View {
         LazyVStack(spacing: 0) {
             #if os(macOS)
+            let showsArtistColumn = containerWidth >= 520
+            let showsAlbumColumn = containerWidth >= 660
+            let artistColumnWidth = min(160, containerWidth * 0.24)
+            let albumColumnWidth = min(180, containerWidth * 0.24)
+
             if isPlaylist, !tracks.isEmpty {
                 HStack(spacing: 12) {
                     Text("Song")
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Text("Artist")
-                        .frame(width: 170, alignment: .leading)
-                    Text("Album")
-                        .frame(width: 190, alignment: .leading)
+                    if showsArtistColumn {
+                        Text("Artist")
+                            .frame(width: artistColumnWidth, alignment: .leading)
+                    }
+                    if showsAlbumColumn {
+                        Text("Album")
+                            .frame(width: albumColumnWidth, alignment: .leading)
+                    }
                     Text("Time")
                         .frame(width: 48, alignment: .trailing)
                     Spacer()
@@ -565,6 +594,11 @@ struct AlbumDetailView: View {
 
         return HStack(spacing: 12) {
             #if os(macOS)
+            let showsArtistColumn = containerWidth >= 520
+            let showsAlbumColumn = containerWidth >= 660
+            let artistColumnWidth = min(160, containerWidth * 0.24)
+            let albumColumnWidth = min(180, containerWidth * 0.24)
+
             if isPlaylist {
                 ZStack {
                     AsyncImage(url: track.artworkURL) { phase in
@@ -588,23 +622,36 @@ struct AlbumDetailView: View {
                     }
                 }
 
-                Text(track.title)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(isActiveTrack ? Color.accentColor : Color.white)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(track.title)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(isActiveTrack ? Color.accentColor : Color.white)
+                        .lineLimit(1)
 
-                Text(track.artist)
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.68))
-                    .lineLimit(1)
-                    .frame(width: 170, alignment: .leading)
+                    if !showsArtistColumn {
+                        Text(track.artist)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.65))
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-                Text(track.album ?? "")
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.56))
-                    .lineLimit(1)
-                    .frame(width: 190, alignment: .leading)
+                if showsArtistColumn {
+                    Text(track.artist)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.68))
+                        .lineLimit(1)
+                        .frame(width: artistColumnWidth, alignment: .leading)
+                }
+
+                if showsAlbumColumn {
+                    Text(track.album ?? "")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.56))
+                        .lineLimit(1)
+                        .frame(width: albumColumnWidth, alignment: .leading)
+                }
             } else {
                 if isActiveTrack {
                     NowPlayingBarsIndicator(
@@ -697,11 +744,18 @@ struct AlbumDetailView: View {
             }
 
             Menu {
+                let isDisliked = libraryStore.isTrackDisliked(track.id)
                 Button(
                     isSaved ? "Remove from Library" : "Add to Library",
                     systemImage: isSaved ? "heart.fill" : "heart"
                 ) {
                     libraryStore.toggleSaveTrack(track)
+                }
+                Button(
+                    isDisliked ? "Remove Dislike" : "Dislike",
+                    systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+                ) {
+                    libraryStore.toggleDislikeTrack(track)
                 }
                 AddToPlaylistMenu(track: track)
                 Button(
@@ -737,11 +791,18 @@ struct AlbumDetailView: View {
             playbackStore.play(track: track, fromQueue: tracks, startingAt: index)
         }
         .contextMenu {
+            let isDisliked = libraryStore.isTrackDisliked(track.id)
             Button(
                 isSaved ? "Remove from Library" : "Add to Library",
                 systemImage: isSaved ? "heart.fill" : "heart"
             ) {
                 libraryStore.toggleSaveTrack(track)
+            }
+            Button(
+                isDisliked ? "Remove Dislike" : "Dislike",
+                systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+            ) {
+                libraryStore.toggleDislikeTrack(track)
             }
             AddToPlaylistMenu(track: track)
             Button(

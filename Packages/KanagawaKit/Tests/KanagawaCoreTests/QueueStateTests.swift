@@ -73,3 +73,28 @@ private func makeTrack(_ id: String) -> Track {
     #expect(RepeatMode.all.next == .one)
     #expect(RepeatMode.one.next == .off)
 }
+
+@Test func reorderUpcomingPrefixReordersWindowAndPreservesItemIDs() {
+    let a = makeTrack("a")
+    let b = makeTrack("b")
+    let c = makeTrack("c")
+    let d = makeTrack("d")
+    let e = makeTrack("e")
+
+    var queue = QueueState()
+    queue.replaceQueue(with: [a, b, c, d, e], startingAt: 0)
+    let originalIDsByTrackID = Dictionary(uniqueKeysWithValues: queue.items.map { ($0.track.id, $0.id) })
+
+    // Reorder first 3 upcoming tracks [b, c, d] -> [d, b, c], leaving tail [e] untouched.
+    let didReorder = queue.reorderUpcomingPrefix(matching: [d, b, c])
+    #expect(didReorder)
+    #expect(queue.items.map(\.track.id) == ["a", "d", "b", "c", "e"])
+    for item in queue.items {
+        #expect(item.id == originalIDsByTrackID[item.track.id])
+    }
+
+    // Mismatched track IDs should fail without mutating the queue.
+    let rejected = queue.reorderUpcomingPrefix(matching: [b, c, e])
+    #expect(!rejected)
+    #expect(queue.items.map(\.track.id) == ["a", "d", "b", "c", "e"])
+}

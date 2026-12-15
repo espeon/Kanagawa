@@ -39,16 +39,29 @@ struct MacMenuBarPlayerView: View {
                 Spacer(minLength: 4)
 
                 if let track = currentTrack {
+                    let isDisliked = libraryStore.isTrackDisliked(track.id)
                     let isLiked = libraryStore.isTrackSaved(track.id)
-                    Button {
-                        libraryStore.toggleSaveTrack(track)
-                    } label: {
-                        Image(systemName: isLiked ? "heart.fill" : "heart")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(isLiked ? Color.accentColor : Color.secondary)
+                    HStack(spacing: 8) {
+                        Button {
+                            libraryStore.toggleDislikeTrack(track)
+                        } label: {
+                            Image(systemName: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(isDisliked ? Color.accentColor : Color.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(isDisliked ? "Remove Dislike" : "Dislike")
+
+                        Button {
+                            libraryStore.toggleSaveTrack(track)
+                        } label: {
+                            Image(systemName: isLiked ? "heart.fill" : "heart")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(isLiked ? Color.accentColor : Color.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(isLiked ? "Remove from Library" : "Like")
                     }
-                    .buttonStyle(.plain)
-                    .help(isLiked ? "Remove from Library" : "Like")
                 }
             }
 

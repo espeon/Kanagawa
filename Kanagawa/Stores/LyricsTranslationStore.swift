@@ -227,6 +227,10 @@ final class LyricsTranslationStore {
 
         switch config.provider {
         case .openAI:
+            guard UserDefaults.standard.bool(forKey: "developerModeEnabled") else {
+                isTranslating = false
+                return
+            }
             let snapshotConfig = config
             let keyValue = apiKey
             let languageName = targetLanguageDisplayName()

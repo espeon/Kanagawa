@@ -23,6 +23,21 @@ public struct Track: Identifiable, Hashable, Codable, Sendable {
         isAudioTrack == false || contentKind == .musicVideo || contentKind == .ugc
     }
 
+    public static func isSameAlbum(_ lhs: Track?, _ rhs: Track?) -> Bool {
+        guard let lhs, let rhs, lhs.id != rhs.id else { return false }
+        let lhsAlbumID = lhs.albumID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rhsAlbumID = rhs.albumID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !lhsAlbumID.isEmpty && !rhsAlbumID.isEmpty {
+            return lhsAlbumID == rhsAlbumID
+        }
+        let lhsAlbum = lhs.album?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let rhsAlbum = rhs.album?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        guard !lhsAlbum.isEmpty && lhsAlbum == rhsAlbum else { return false }
+        let lhsArtist = lhs.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let rhsArtist = rhs.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !lhsArtist.isEmpty && lhsArtist == rhsArtist
+    }
+
     public init(
         id: String,
         title: String,
