@@ -28,6 +28,9 @@ jobs:
           xcodebuild -version
           swift --version
 
+      - name: Fetch PocketTTS xcframework
+        run: ./Scripts/fetch-pockettts.sh
+
       - name: Run KanagawaKit tests
         run: swift test --package-path Packages/KanagawaKit
 

@@ -34,6 +34,9 @@ jobs:
           xcodebuild -version
           swift --version
 
+      - name: Fetch PocketTTS xcframework
+        run: ./Scripts/fetch-pockettts.sh
+
       - name: Run KanagawaKit tests
         run: swift test --package-path Packages/KanagawaKit
 
@@ -53,6 +56,7 @@ jobs:
             -configuration Release \
             -destination 'generic/platform=macOS' \
             -derivedDataPath build/DerivedData \
+            ARCHS=arm64 \
             MARKETING_VERSION="$VERSION" \
             CODE_SIGN_IDENTITY="-" \
             CODE_SIGNING_REQUIRED=NO \
