@@ -1,0 +1,33 @@
+namespace pocket_tts_ios {
+    string version();
+};
+
+dictionary SynthesisResult {
+    bytes audio_data;
+    u32 sample_rate;
+    u32 channels;
+    f64 duration_seconds;
+};
+
+[Error]
+enum PocketTTSError {
+    "ModelNotLoaded",
+    "ModelLoadFailed",
+    "InferenceFailed",
+    "IoError",
+};
+
+interface PocketTTSEngine {
+    [Throws=PocketTTSError]
+    constructor(string model_path);
+
+    boolean is_ready();
+
+    [Throws=PocketTTSError]
+    SynthesisResult synthesize_with_voice_file(string text, string voice_file_path);
+
+    [Throws=PocketTTSError]
+    SynthesisResult synthesize_with_reference_wav(string text, string wav_path);
+
+    void unload();
+};
