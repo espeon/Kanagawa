@@ -330,19 +330,45 @@ struct MacPlayerBarView: View {
 
     private var utilityCluster: some View {
         HStack(spacing: 8) {
-            if let track = currentTrack {
-                let isDisliked = libraryStore.isTrackDisliked(track.id)
-                Button {
-                    libraryStore.toggleDislikeTrack(track)
-                } label: {
-                    Image(systemName: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(isDisliked ? Color.accentColor : Color.primary.opacity(0.84))
-                        .frame(width: 28, height: 28)
-                }
-                .buttonStyle(.plain)
-                .help(isDisliked ? "Remove Dislike" : "Dislike")
+            if currentTrack != nil || developerModeEnabled {
+                Menu {
+                    if let track = currentTrack {
+                        let isDisliked = libraryStore.isTrackDisliked(track.id)
+                        Button(
+                            isDisliked ? "Remove Dislike" : "Dislike",
+                            systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+                        ) {
+                            libraryStore.toggleDislikeTrack(track)
+                        }
+                    }
 
+                    if developerModeEnabled {
+                        if currentTrack != nil {
+                            Divider()
+                        }
+                        Button(
+                            inspectorMode == .dj ? "Hide Kanagawa DJ" : "Kanagawa DJ",
+                            systemImage: "sparkles"
+                        ) {
+                            withAnimation(.snappy(duration: 0.2)) {
+                                inspectorMode = inspectorMode == .dj ? nil : .dj
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(inspectorMode == .dj ? Color.accentColor : Color.primary.opacity(0.84))
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("More")
+            }
+
+            if let track = currentTrack {
                 let isLiked = libraryStore.isTrackSaved(track.id)
                 Button {
                     libraryStore.toggleSaveTrack(track)
@@ -361,14 +387,6 @@ struct MacPlayerBarView: View {
                 label: "Lyrics",
                 symbol: inspectorMode == .lyrics ? "quote.bubble.fill" : "quote.bubble"
             )
-
-            if developerModeEnabled {
-                inspectorButton(
-                    mode: .dj,
-                    label: "Kanagawa DJ",
-                    symbol: "sparkles"
-                )
-            }
 
             inspectorButton(
                 mode: .queue,
