@@ -49,5 +49,6 @@ jobs:
             -project Kanagawa.xcodeproj \
             -scheme Kanagawa \
             -destination 'generic/platform=iOS Simulator' \
+            ARCHS=arm64 \
             CODE_SIGNING_ALLOWED=NO \
             build
