@@ -77,7 +77,7 @@ public struct SystemVolumeSlider: View {
                         .fill(ink.opacity(controller.isDragging ? 0.96 : 0.80))
                         .frame(width: max(trackHeight, fillWidth), height: trackHeight)
                 }
-                .frame(width: width, height: 24)
+                .frame(width: width, height: 44)
                 .offset(x: rubberOvershootOffset)
                 .contentShape(Rectangle())
                 .gesture(
@@ -91,7 +91,7 @@ public struct SystemVolumeSlider: View {
                 )
                 .animation(reduceMotion ? nil : KanagawaSprings.state, value: controller.isDragging)
             }
-            .frame(height: 24)
+            .frame(height: 44)
             .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.75), trigger: boundaryHitCount)
 
             Image(systemName: "speaker.wave.3.fill")
@@ -218,10 +218,10 @@ public struct AirPlayRouteButton: View {
                     .foregroundStyle(ink.opacity(0.84))
 
                 RoutePickerRepresentable()
-                    .frame(width: 38, height: 38)
+                    .frame(width: 44, height: 44)
                     .opacity(0.02)
             }
-            .frame(width: 38, height: 38)
+            .frame(width: 44, height: 44)
 
             if let name = route.name, !name.isEmpty {
                 Text(name)

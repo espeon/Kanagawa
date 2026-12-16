@@ -2,6 +2,26 @@ import KanagawaCore
 import KanagawaDesign
 import SwiftUI
 
+private enum SearchCategory: String, CaseIterable, Hashable, Identifiable {
+    case topResults = "Top Results"
+    case artists = "Artists"
+    case albums = "Albums"
+    case songs = "Songs"
+    case playlists = "Playlists"
+
+    var id: String { rawValue }
+
+    var backendScope: SearchScope? {
+        switch self {
+        case .topResults: nil
+        case .artists: .artists
+        case .albums: .albums
+        case .songs: .songs
+        case .playlists: .playlists
+        }
+    }
+}
+
 struct SearchView: View {
     @Environment(PlaybackStore.self) private var playbackStore
     @Environment(LibraryStore.self) private var libraryStore
@@ -13,7 +33,7 @@ struct SearchView: View {
 
     @State private var fallbackPath = NavigationPath()
     @State private var query = ""
-    @State private var scope: SearchScope = .songs
+    @State private var scope: SearchCategory = .topResults
     @State private var audioTracksOnly = true
     @State private var results: [BrowseItem] = []
     @State private var suggestions: [String] = []
@@ -57,14 +77,13 @@ struct SearchView: View {
             #else
             let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
             List {
-                Section {
-                    Picker("Scope", selection: $scope) {
-                        ForEach(SearchScope.allCases, id: \.self) { item in
-                            Text(item.rawValue).tag(item)
-                        }
+                if !submittedQuery.isEmpty || isSearching {
+                    Section {
+                        searchCategoryStrip
+                            .listRowSeparator(.hidden)
+                            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                            .listRowBackground(Color.clear)
                     }
-                    .pickerStyle(.segmented)
-                    .listRowSeparator(.hidden)
                 }
 
                 if trimmedQuery.isEmpty && !recentSearches.isEmpty {
@@ -115,8 +134,16 @@ struct SearchView: View {
                     .listRowSeparator(.hidden)
                 }
 
-                ForEach(results) { item in
-                    resultRow(for: item)
+                if scope == .topResults, let firstResult = results.first {
+                    resultRow(for: firstResult, isFeatured: true, showingType: true)
+                        .listRowSeparator(.hidden)
+                    ForEach(results.dropFirst()) { item in
+                        resultRow(for: item, showingType: true)
+                    }
+                } else {
+                    ForEach(results) { item in
+                        resultRow(for: item)
+                    }
                 }
             }
             .listStyle(.plain)
@@ -156,6 +183,36 @@ struct SearchView: View {
         }
     }
 
+    private var searchCategoryStrip: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(SearchCategory.allCases) { category in
+                    Button {
+                        scope = category
+                    } label: {
+                        Text(category.rawValue)
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 15)
+                            .frame(minHeight: 44)
+                            .foregroundStyle(scope == category ? Color.white : Color.primary)
+                            .background(
+                                scope == category ? searchCategoryAccent : Color.clear,
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(scope == category ? .isSelected : [])
+                }
+            }
+            .padding(.vertical, 2)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private var searchCategoryAccent: Color {
+        Color(red: 0.94, green: 0.11, blue: 0.23)
+    }
+
     #if os(macOS)
     private var macDesktopBody: some View {
         ScrollView {
@@ -168,13 +225,8 @@ struct SearchView: View {
 
                         Spacer()
 
-                        Picker("Scope", selection: $scope) {
-                            ForEach(SearchScope.allCases, id: \.self) { item in
-                                Text(item.rawValue).tag(item)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(maxWidth: 380)
+                        searchCategoryStrip
+                            .frame(maxWidth: 520, alignment: .trailing)
                     }
 
                     Divider()
@@ -207,6 +259,8 @@ struct SearchView: View {
                     }
                 } else if scope == .songs {
                     macSongResultsList
+                } else if scope == .topResults {
+                    macTopResultsList
                 } else {
                     macGridResults
                 }
@@ -378,6 +432,7 @@ struct SearchView: View {
                         Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
                             playbackStore.enqueueNext(track)
                         }
+                        MusicShareLink(track: track)
                         AddToPlaylistMenu(track: track)
                         Button(
                             isDownloaded ? "Remove Download" : "Download",
@@ -394,6 +449,28 @@ struct SearchView: View {
             }
         }
         .padding(.horizontal, 20)
+    }
+
+    private var macTopResultsList: some View {
+        LazyVStack(spacing: 0) {
+            ForEach(results) { item in
+                VStack(spacing: 0) {
+                    resultRow(
+                        for: item,
+                        isFeatured: item.id == results.first?.id,
+                        showingType: true
+                    )
+                    .padding(.vertical, 6)
+
+                    if item.id != results.last?.id {
+                        Divider()
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 28)
+        .padding(.top, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var macGridResults: some View {
@@ -427,6 +504,9 @@ struct SearchView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.tactile)
+            .contextMenu {
+                MusicShareLink(album: album)
+            }
 
         case let .artist(artist):
             let isArtistSaved = libraryStore.isArtistSaved(artist.id)
@@ -454,6 +534,7 @@ struct SearchView: View {
                 ) {
                     libraryStore.toggleSaveArtist(artist)
                 }
+                MusicShareLink(artist: artist)
             }
 
         case let .playlist(playlist):
@@ -501,108 +582,142 @@ struct SearchView: View {
     #endif
 
     @ViewBuilder
-    private func resultRow(for item: BrowseItem) -> some View {
+    private func resultRow(
+        for item: BrowseItem,
+        isFeatured: Bool = false,
+        showingType: Bool = false
+    ) -> some View {
         switch item {
         case let .song(track):
             let isCurrent = playbackStore.currentTrack?.id == track.id
             let isSaved = libraryStore.isTrackSaved(track.id)
+            let isDisliked = libraryStore.isTrackDisliked(track.id)
             let isDownloaded = downloadStore.isDownloaded(track.id)
+            let artworkSize: CGFloat = isFeatured ? 64 : 48
 
             HStack(spacing: 12) {
-                ZStack {
-                    thumbnail(url: track.artworkURL, isCircle: false)
-                    if isCurrent {
-                        Color.black.opacity(0.42)
-                            .frame(width: 48, height: 48)
-                            .clipShape(.rect(cornerRadius: 8))
-                        NowPlayingBarsIndicator(
-                            isPlaying: playbackStore.isPlaying,
-                            barColor: .white
-                        )
+                Button {
+                    let songs = results.compactMap { entry -> Track? in
+                        if case let .song(t) = entry { return t }
+                        return nil
                     }
+                    let startIndex = songs.firstIndex(of: track) ?? 0
+                    playbackStore.play(track: track, fromQueue: songs, startingAt: startIndex)
+                } label: {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            thumbnail(url: track.artworkURL, isCircle: false, size: artworkSize)
+                            if isCurrent {
+                                Color.black.opacity(0.42)
+                                    .frame(width: artworkSize, height: artworkSize)
+                                    .clipShape(.rect(cornerRadius: 8))
+                                NowPlayingBarsIndicator(
+                                    isPlaying: playbackStore.isPlaying,
+                                    barColor: .white
+                                )
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(track.title)
+                                .font(isFeatured ? .headline.weight(.semibold) : .body.weight(.medium))
+                                .foregroundStyle(isCurrent ? Color.accentColor : Color.primary)
+                                .lineLimit(1)
+                            Text(
+                                showingType
+                                    ? "Song · \(track.artist)"
+                                    : (track.album.map { "\(track.artist) • \($0)" } ?? track.artist)
+                            )
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
                 }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(track.title)
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(isCurrent ? Color.accentColor : Color.primary)
-                        .lineLimit(1)
-                    Text(track.album.map { "\(track.artist) • \($0)" } ?? track.artist)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer()
-                Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
-                    playbackStore.enqueueNext(track)
-                }
-                .labelStyle(.iconOnly)
                 .buttonStyle(.tactile)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                let songs = results.compactMap { entry -> Track? in
-                    if case let .song(t) = entry { return t }
-                    return nil
-                }
-                let startIndex = songs.firstIndex(of: track) ?? 0
-                playbackStore.play(track: track, fromQueue: songs, startingAt: startIndex)
-            }
-            .contextMenu {
-                let isDisliked = libraryStore.isTrackDisliked(track.id)
-                Button(
-                    isSaved ? "Remove from Library" : "Add to Library",
-                    systemImage: isSaved ? "heart.fill" : "heart"
-                ) {
-                    libraryStore.toggleSaveTrack(track)
-                }
-                Button(
-                    isDisliked ? "Remove Dislike" : "Dislike",
-                    systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
-                ) {
-                    libraryStore.toggleDislikeTrack(track)
-                }
-                Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
-                    playbackStore.enqueueNext(track)
-                }
-                AddToPlaylistMenu(track: track)
-                Button(
-                    isDownloaded ? "Remove Download" : "Download",
-                    systemImage: isDownloaded ? "trash" : "arrow.down.circle"
-                ) {
-                    if isDownloaded {
-                        downloadStore.removeDownload(trackID: track.id)
-                    } else {
-                        downloadStore.download(track: track)
+                .accessibilityLabel("\(track.title), \(track.artist)")
+                .accessibilityHint("Plays this song and continues through search results")
+
+                Menu {
+                    Button(
+                        isSaved ? "Remove from Library" : "Add to Library",
+                        systemImage: isSaved ? "heart.fill" : "heart"
+                    ) {
+                        libraryStore.toggleSaveTrack(track)
                     }
+                    Button(
+                        isDisliked ? "Remove Dislike" : "Dislike",
+                        systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+                    ) {
+                        libraryStore.toggleDislikeTrack(track)
+                    }
+                    Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
+                        playbackStore.enqueueNext(track)
+                    }
+                    MusicShareLink(track: track)
+                    AddToPlaylistMenu(track: track)
+                    Button(
+                        isDownloaded ? "Remove Download" : "Download",
+                        systemImage: isDownloaded ? "trash" : "arrow.down.circle"
+                    ) {
+                        if isDownloaded {
+                            downloadStore.removeDownload(trackID: track.id)
+                        } else {
+                            downloadStore.download(track: track)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.tactile)
+                .accessibilityLabel("More options for \(track.title)")
             }
 
         case let .album(album):
+            let artworkSize: CGFloat = isFeatured ? 64 : 48
             NavigationLink(value: album) {
                 HStack(spacing: 12) {
-                    thumbnail(url: album.artworkURL, isCircle: false)
+                    thumbnail(url: album.artworkURL, isCircle: false, size: artworkSize)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(album.title)
-                            .font(.body.weight(.medium))
+                            .font(isFeatured ? .headline.weight(.semibold) : .body.weight(.medium))
                             .lineLimit(1)
-                        Text(album.year.map { "\(album.artist) • \($0)" } ?? album.artist)
+                        Text(
+                            showingType
+                                ? "Album · \(album.artist)"
+                                : (album.year.map { "\(album.artist) • \($0)" } ?? album.artist)
+                        )
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .contextMenu {
+                MusicShareLink(album: album)
             }
 
         case let .artist(artist):
             let isArtistSaved = libraryStore.isArtistSaved(artist.id)
+            let artworkSize: CGFloat = isFeatured ? 64 : 48
             NavigationLink(value: artist) {
                 HStack(spacing: 12) {
-                    thumbnail(url: artist.artworkURL, isCircle: true)
+                    thumbnail(url: artist.artworkURL, isCircle: true, size: artworkSize)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(artist.name)
-                            .font(.body.weight(.medium))
+                            .font(isFeatured ? .headline.weight(.semibold) : .body.weight(.medium))
                             .lineLimit(1)
-                        if let subtitle = artist.subtitle, !subtitle.isEmpty {
+                        if showingType {
+                            Text("Artist")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        } else if let subtitle = artist.subtitle, !subtitle.isEmpty {
                             Text(subtitle)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -610,6 +725,7 @@ struct SearchView: View {
                         }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .contextMenu {
                 Button(
@@ -618,17 +734,24 @@ struct SearchView: View {
                 ) {
                     libraryStore.toggleSaveArtist(artist)
                 }
+                MusicShareLink(artist: artist)
             }
 
         case let .playlist(playlist):
+            let artworkSize: CGFloat = isFeatured ? 64 : 48
             NavigationLink(value: playlist) {
                 HStack(spacing: 12) {
-                    thumbnail(url: playlist.artworkURL, isCircle: false)
+                    thumbnail(url: playlist.artworkURL, isCircle: false, size: artworkSize)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(playlist.title)
-                            .font(.body.weight(.medium))
+                            .font(isFeatured ? .headline.weight(.semibold) : .body.weight(.medium))
                             .lineLimit(1)
-                        if let author = playlist.author, !author.isEmpty {
+                        if showingType {
+                            Text(playlist.author.map { "Playlist · \($0)" } ?? "Playlist")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        } else if let author = playlist.author, !author.isEmpty {
                             Text(author)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -636,12 +759,13 @@ struct SearchView: View {
                         }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
 
     @ViewBuilder
-    private func thumbnail(url: URL?, isCircle: Bool) -> some View {
+    private func thumbnail(url: URL?, isCircle: Bool, size: CGFloat = 48) -> some View {
         AsyncImage(url: url) { phase in
             if let image = phase.image {
                 image.resizable().scaledToFill()
@@ -649,7 +773,7 @@ struct SearchView: View {
                 Color.secondary.opacity(0.2)
             }
         }
-        .frame(width: 48, height: 48)
+        .frame(width: size, height: size)
         .clipShape(isCircle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 8)))
     }
 
@@ -731,16 +855,26 @@ struct SearchView: View {
         searchTask?.cancel()
         isSearching = true
         searchError = nil
-        let activeScope = scope
+        let activeCategory = scope
         let tracksOnly = audioTracksOnly
 
         searchTask = Task {
             do {
-                let fetched = try await playbackStore.backend.search(
-                    query: trimmed,
-                    scope: activeScope,
-                    audioTracksOnly: tracksOnly
-                )
+                let fetched: [BrowseItem]
+                if activeCategory == .topResults {
+                    fetched = try await playbackStore.backend.searchTopResults(
+                        query: trimmed,
+                        audioTracksOnly: tracksOnly
+                    )
+                } else if let backendScope = activeCategory.backendScope {
+                    fetched = try await playbackStore.backend.search(
+                        query: trimmed,
+                        scope: backendScope,
+                        audioTracksOnly: tracksOnly
+                    )
+                } else {
+                    fetched = []
+                }
                 guard !Task.isCancelled else { return }
                 results = fetched
                 isSearching = false

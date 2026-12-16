@@ -592,6 +592,7 @@ struct CollectionDetailListView: View {
                                 }
                                 .buttonStyle(.tactile)
                                 .contextMenu {
+                                    MusicShareLink(album: summary)
                                     Button("Remove from Library", systemImage: "trash", role: .destructive) {
                                         libraryStore.removeAlbum(browseID: entity.browseID)
                                     }
@@ -616,6 +617,7 @@ struct CollectionDetailListView: View {
                                 }
                                 .buttonStyle(.tactile)
                                 .contextMenu {
+                                    MusicShareLink(artist: summary)
                                     Button("Remove from Library", systemImage: "trash", role: .destructive) {
                                         libraryStore.removeArtist(browseID: entity.browseID, channelID: entity.channelID)
                                     }
@@ -703,6 +705,7 @@ struct CollectionDetailListView: View {
                     }
                 }
                 .contextMenu {
+                    MusicShareLink(track: track)
                     Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
                         playbackStore.enqueueNext(track)
                     }
@@ -759,6 +762,7 @@ struct CollectionDetailListView: View {
                     }
                 }
                 .contextMenu {
+                    MusicShareLink(artist: summary)
                     Button("Remove from Library", systemImage: "trash", role: .destructive) {
                         libraryStore.removeArtist(browseID: entity.browseID, channelID: entity.channelID)
                     }
@@ -786,6 +790,9 @@ struct CollectionDetailListView: View {
                     Button("Remove", systemImage: "trash", role: .destructive) {
                         libraryStore.removeAlbum(browseID: entity.browseID)
                     }
+                }
+                .contextMenu {
+                    MusicShareLink(album: summary)
                 }
             }
         }
@@ -863,6 +870,9 @@ struct CollectionDetailListView: View {
                         downloadStore.removeDownload(trackID: entity.trackID)
                     }
                 }
+                .contextMenu {
+                    MusicShareLink(track: track)
+                }
             }
         }
     }
@@ -893,6 +903,7 @@ struct CollectionDetailListView: View {
                         .contextMenu {
                             let isSaved = libraryStore.isTrackSaved(track.id)
                             let isDisliked = libraryStore.isTrackDisliked(track.id)
+                            MusicShareLink(track: track)
                             Button(
                                 isSaved ? "Remove from Library" : "Add to Library",
                                 systemImage: isSaved ? "heart.fill" : "heart"
@@ -929,6 +940,7 @@ struct CollectionDetailListView: View {
                         .contextMenu {
                             let isSaved = libraryStore.isTrackSaved(track.id)
                             let isDisliked = libraryStore.isTrackDisliked(track.id)
+                            MusicShareLink(track: track)
                             Button(
                                 isSaved ? "Remove from Library" : "Add to Library",
                                 systemImage: isSaved ? "heart.fill" : "heart"

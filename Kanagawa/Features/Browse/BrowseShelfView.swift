@@ -194,6 +194,7 @@ struct BrowseShelfView: View {
                         Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
                             playbackStore.enqueueNext(track)
                         }
+                        MusicShareLink(track: track)
                     }
                 }
             }
@@ -237,6 +238,9 @@ struct BrowseShelfView: View {
                 .frame(width: squareSize, alignment: .leading)
             }
             .buttonStyle(.tactile)
+            .contextMenu {
+                MusicShareLink(track: track)
+            }
 
         case let .album(album):
             NavigationLink(value: album) {
@@ -255,6 +259,9 @@ struct BrowseShelfView: View {
                 .frame(width: squareSize, alignment: .leading)
             }
             .buttonStyle(.tactile)
+            .contextMenu {
+                MusicShareLink(album: album)
+            }
 
         case let .artist(artist):
             let isArtistSaved = libraryStore.isArtistSaved(artist.id)
@@ -283,6 +290,7 @@ struct BrowseShelfView: View {
                 ) {
                     libraryStore.toggleSaveArtist(artist)
                 }
+                MusicShareLink(artist: artist)
             }
 
         case let .playlist(playlist):

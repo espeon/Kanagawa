@@ -66,22 +66,25 @@ public struct TactileScrubber: View {
             GeometryReader { proxy in
                 let width = max(proxy.size.width, 1)
 
-                Group {
-                    switch style {
-                    case .apple:
-                        appleTrack(width: width)
-                    case .squiggly:
-                        SquigglyTrackCanvas(
-                            progress: displayedProgress,
-                            isPlaying: isPlaying,
-                            isDragging: isDragging,
-                            activeColor: ink,
-                            inactiveColor: ink.opacity(0.28)
-                        )
+                ZStack {
+                    Group {
+                        switch style {
+                        case .apple:
+                            appleTrack(width: width)
+                        case .squiggly:
+                            SquigglyTrackCanvas(
+                                progress: displayedProgress,
+                                isPlaying: isPlaying,
+                                isDragging: isDragging,
+                                activeColor: ink,
+                                inactiveColor: ink.opacity(0.28)
+                            )
+                        }
                     }
+                    .offset(x: rubberOvershootOffset)
+                    .frame(height: 20)
                 }
-                .offset(x: rubberOvershootOffset)
-                .frame(height: 20)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
@@ -93,7 +96,7 @@ public struct TactileScrubber: View {
                         }
                 )
             }
-            .frame(height: 20)
+            .frame(height: 44)
             .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.75), trigger: boundaryHitCount)
 
             HStack {

@@ -127,7 +127,7 @@ struct ArtistDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
-            ToolbarItem(placement: .platformTrailing) {
+            ToolbarItemGroup(placement: .platformTrailing) {
                 let isSaved = libraryStore.isArtistSaved(summary.id)
                 let artistSummary = ArtistSummary(
                     id: summary.id,
@@ -142,6 +142,8 @@ struct ArtistDetailView: View {
                     libraryStore.toggleSaveArtist(artistSummary, channelID: detail?.effectiveChannelID)
                 }
                 .tint(isSaved ? Color.accentColor : .white)
+
+                MusicShareLink(artist: artistSummary)
             }
         }
         #endif
@@ -381,6 +383,9 @@ struct ArtistDetailView: View {
             .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
         }
         .buttonStyle(.tactile)
+        .contextMenu {
+            MusicShareLink(album: album)
+        }
     }
 
     private func topSongsSection(songs: [Track]) -> some View {
@@ -626,6 +631,7 @@ struct ArtistDetailView: View {
             Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
                 playbackStore.enqueueNext(track)
             }
+            MusicShareLink(track: track)
             AddToPlaylistMenu(track: track)
         } label: {
             Image(systemName: "ellipsis")
@@ -696,6 +702,9 @@ struct ArtistDetailView: View {
                             .frame(width: 152, alignment: .leading)
                         }
                         .buttonStyle(.tactile)
+                        .contextMenu {
+                            MusicShareLink(album: album)
+                        }
                     }
                 }
                 .padding(.horizontal, 20)

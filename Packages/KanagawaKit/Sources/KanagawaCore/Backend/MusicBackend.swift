@@ -32,6 +32,7 @@ public enum MusicBackendError: Error, LocalizedError, Sendable {
 public protocol MusicBackend: Sendable {
     func searchSongs(query: String, audioTracksOnly: Bool) async throws -> [Track]
     func search(query: String, scope: SearchScope, audioTracksOnly: Bool) async throws -> [BrowseItem]
+    func searchTopResults(query: String, audioTracksOnly: Bool) async throws -> [BrowseItem]
     func fetchHomeFeed() async throws -> [BrowseShelf]
     func fetchExploreFeed() async throws -> [BrowseShelf]
     func fetchHomeFeedPage(continuation: String?) async throws -> BrowseFeedPage
@@ -65,6 +66,23 @@ public protocol MusicBackend: Sendable {
 public extension MusicBackend {
     func searchSongs(query: String) async throws -> [Track] {
         try await searchSongs(query: query, audioTracksOnly: true)
+    }
+
+    func searchTopResults(query: String, audioTracksOnly: Bool) async throws -> [BrowseItem] {
+        async let songs = search(query: query, scope: .songs, audioTracksOnly: audioTracksOnly)
+        async let albums = search(query: query, scope: .albums, audioTracksOnly: audioTracksOnly)
+        async let artists = search(query: query, scope: .artists, audioTracksOnly: audioTracksOnly)
+        async let playlists = search(query: query, scope: .playlists, audioTracksOnly: audioTracksOnly)
+        let groups = try await (songs, albums, artists, playlists)
+
+        var results: [BrowseItem] = []
+        var seen = Set<String>()
+        for group in [groups.0, groups.1, groups.2, groups.3] {
+            for item in group where seen.insert(item.id).inserted {
+                results.append(item)
+            }
+        }
+        return results
     }
 
     func restoreSession() async -> AccountProfile? { nil }

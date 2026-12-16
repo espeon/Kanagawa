@@ -1523,7 +1523,10 @@ public actor SwiftyTubeAdapter: MusicBackend {
 
         let columns = (renderer["flexColumns"] as? [[String: Any]]) ?? []
         let title = extractColumnText(at: 0, in: columns) ?? "Unknown Title"
-        let subtitleRuns = extractColumnRuns(at: 1, in: columns)
+        let columnSubtitleRuns = extractColumnRuns(at: 1, in: columns)
+        let subtitleRuns = cleanSubtitleParts(columnSubtitleRuns).contains(where: { !isNonAlbumMetadata($0) })
+            ? columnSubtitleRuns
+            : runsArray(renderer["subtitle"] as? [String: Any])
         var browseIDs: (artistID: String?, albumID: String?) = (nil, nil)
         var explicitAlbum: String?
         if columns.count > 1 {

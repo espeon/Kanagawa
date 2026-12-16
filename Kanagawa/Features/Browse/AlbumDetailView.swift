@@ -156,6 +156,18 @@ struct AlbumDetailView: View {
                 .disabled(tracks.isEmpty || allDownloaded || anyDownloading)
 
                 Menu {
+                    if !isPlaylist {
+                        MusicShareLink(
+                            album: AlbumSummary(
+                                id: browseID,
+                                title: title,
+                                artist: subtitle,
+                                year: detail?.year,
+                                artworkURL: artworkURL
+                            )
+                        )
+                    }
+
                     Button(
                         saved ? "Remove from Library" : "Save to Library",
                         systemImage: saved ? "checkmark.circle.fill" : "plus.circle"
@@ -792,6 +804,7 @@ struct AlbumDetailView: View {
         }
         .contextMenu {
             let isDisliked = libraryStore.isTrackDisliked(track.id)
+            MusicShareLink(track: track)
             Button(
                 isSaved ? "Remove from Library" : "Add to Library",
                 systemImage: isSaved ? "heart.fill" : "heart"

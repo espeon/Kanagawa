@@ -138,17 +138,25 @@ struct NowPlayingSheet: View {
 
     private var grabberHeader: some View {
         #if os(iOS)
-        Capsule()
-            .fill(ink.opacity(0.38))
-            .frame(width: 38, height: 5)
-            .padding(.top, 6)
-            .padding(.bottom, 6)
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-            .onTapGesture {
+        HStack {
+            Button("Dismiss Now Playing", systemImage: "chevron.down") {
                 closeSheet()
             }
-            .accessibilityLabel("Dismiss Now Playing")
+            .labelStyle(.iconOnly)
+            .font(.body.weight(.semibold))
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .overlay {
+            Capsule()
+                .fill(ink.opacity(0.38))
+                .frame(width: 38, height: 5)
+                .allowsHitTesting(false)
+        }
         #else
         EmptyView()
         #endif
@@ -571,6 +579,11 @@ struct NowPlayingSheet: View {
         let titleFont: Font = scale == 1.0 ? .title3.weight(.bold) : .system(size: 19 * scale, weight: .bold)
         let subtitleFont: Font = scale == 1.0 ? .body : .system(size: 14.5 * scale)
         let iconSide: CGFloat = scale == 1.0 ? 32 : max(30, 32 * scale)
+        #if os(iOS)
+        let hitSide: CGFloat = scale == 1.0 ? 44 : iconSide
+        #else
+        let hitSide = iconSide
+        #endif
 
         return HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
@@ -602,6 +615,8 @@ struct NowPlayingSheet: View {
                         .contentShape(.circle)
                 }
                 .buttonStyle(.plain)
+                .frame(width: hitSide, height: hitSide)
+                .contentShape(Rectangle())
                 .accessibilityLabel(isDisliked ? "Remove Dislike" : "Dislike")
 
                 let isLiked = libraryStore.isTrackSaved(track.id)
@@ -616,6 +631,8 @@ struct NowPlayingSheet: View {
                         .contentShape(.circle)
                 }
                 .buttonStyle(.plain)
+                .frame(width: hitSide, height: hitSide)
+                .contentShape(Rectangle())
                 .accessibilityLabel(isLiked ? "Remove from Library" : "Like")
             }
 
@@ -696,6 +713,7 @@ struct NowPlayingSheet: View {
             .labelStyle(.iconOnly)
             .buttonStyle(.tactile)
             .font(.system(size: 30 * scale, weight: .semibold))
+            .frame(width: 44 * scale, height: 44 * scale)
 
             Button(
                 playbackStore.isPlaying ? "Pause" : "Play",
@@ -715,6 +733,7 @@ struct NowPlayingSheet: View {
             .labelStyle(.iconOnly)
             .buttonStyle(.tactile)
             .font(.system(size: 30 * scale, weight: .semibold))
+            .frame(width: 44 * scale, height: 44 * scale)
         }
         .foregroundStyle(ink)
     }
@@ -760,6 +779,8 @@ struct NowPlayingSheet: View {
                         .contentShape(.circle)
                 }
                 .buttonStyle(.plain)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
                 .accessibilityLabel(isDisliked ? "Remove Dislike" : "Dislike")
 
                 let isLiked = libraryStore.isTrackSaved(track.id)
@@ -774,6 +795,8 @@ struct NowPlayingSheet: View {
                         .contentShape(.circle)
                 }
                 .buttonStyle(.plain)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
                 .accessibilityLabel(isLiked ? "Remove from Library" : "Like")
             }
 
@@ -897,6 +920,11 @@ struct NowPlayingSheet: View {
     private func translationToggleButton(scale: CGFloat = 1.0) -> some View {
         let isActive = translationStore.config.isEnabled
         let side = (scale == 1.0 ? 31 : 25 * scale)
+        #if os(iOS)
+        let hitSide: CGFloat = scale == 1.0 ? 44 : side
+        #else
+        let hitSide = side
+        #endif
         let hoverKey = "translate"
         let isHovered = scale != 1.0 && hoveredMacControl == hoverKey
 
@@ -947,6 +975,8 @@ struct NowPlayingSheet: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
+        .frame(width: hitSide, height: hitSide)
+        .contentShape(Rectangle())
         .accessibilityLabel("Translate Lyrics")
         .accessibilityHint("Long press to choose target language")
         #else
@@ -962,6 +992,8 @@ struct NowPlayingSheet: View {
             labelView
         }
         .buttonStyle(.tactile)
+        .frame(width: hitSide, height: hitSide)
+        .contentShape(Rectangle())
         .accessibilityLabel("Translate Lyrics")
         .accessibilityHint("Long press or right-click to choose target language")
         .simultaneousGesture(
@@ -1039,6 +1071,11 @@ struct NowPlayingSheet: View {
     ) -> some View {
         let isActive = playbackStore.activeNowPlayingMode == mode
         let side = (scale == 1.0 ? 38 : 30 * scale)
+        #if os(iOS)
+        let hitSide: CGFloat = scale == 1.0 ? 44 : side
+        #else
+        let hitSide = side
+        #endif
         let hoverKey = "mode-\(mode)"
         let isHovered = scale != 1.0 && hoveredMacControl == hoverKey
 
@@ -1059,7 +1096,8 @@ struct NowPlayingSheet: View {
                 : (isHovered ? AnyShapeStyle(ink.opacity(0.12)) : AnyShapeStyle(.clear)),
             in: .circle
         )
-        .contentShape(.circle)
+        .frame(width: hitSide, height: hitSide)
+        .contentShape(Rectangle())
         .onHover { hovering in
             guard scale != 1.0 else { return }
             hoveredMacControl = hovering ? hoverKey : (hoveredMacControl == hoverKey ? nil : hoveredMacControl)
@@ -1153,6 +1191,13 @@ private struct NowPlayingMoreMenu: View {
                     libraryStore.toggleDislikeTrack(track)
                 }
                 AddToPlaylistMenu(track: track)
+                MusicShareLink(track: track)
+                if let artistID = track.artistID, !track.artist.isEmpty, track.artist != "Unknown Artist" {
+                    MusicShareLink(artist: ArtistSummary(id: artistID, name: track.artist))
+                }
+                if let albumID = track.albumID, let album = track.album, !album.isEmpty {
+                    MusicShareLink(album: AlbumSummary(id: albumID, title: album, artist: track.artist))
+                }
 
                 if onOpenArtist != nil, !track.artist.isEmpty, track.artist != "Unknown Artist" {
                     Button("Go to Artist", systemImage: "person.crop.circle") {
@@ -1206,7 +1251,8 @@ private struct NowPlayingMoreMenu: View {
                 .foregroundStyle(ink.opacity(0.86))
                 .frame(width: 32, height: 32)
                 .background(ink.opacity(0.14), in: .circle)
-                .contentShape(.circle)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .accessibilityLabel("More Track Options")
     }
@@ -1297,6 +1343,13 @@ private struct MacNowPlayingMoreMenuItems: View {
                 libraryStore.toggleDislikeTrack(track)
             }
             AddToPlaylistMenu(track: track)
+            MusicShareLink(track: track)
+            if let artistID = track.artistID, !track.artist.isEmpty, track.artist != "Unknown Artist" {
+                MusicShareLink(artist: ArtistSummary(id: artistID, name: track.artist))
+            }
+            if let albumID = track.albumID, let album = track.album, !album.isEmpty {
+                MusicShareLink(album: AlbumSummary(id: albumID, title: album, artist: track.artist))
+            }
 
             let isDownloaded = downloadStore.isDownloaded(track.id)
             let isActive = downloadStore.isDownloadingOrQueued(track.id)

@@ -30,43 +30,52 @@ struct MiniPlayerView: View {
         #endif
 
         HStack(spacing: 10) {
-            AsyncImage(url: track?.artworkURL) { phase in
-                if let image = phase.image {
-                    image.resizable().scaledToFill()
-                } else {
-                    Color.secondary.opacity(0.25)
-                }
-            }
-            .frame(width: isInline ? 28 : 38, height: isInline ? 28 : 38)
-            .clipShape(.rect(cornerRadius: isInline ? 6 : 8))
+            Button {
+                playbackStore.isNowPlayingPresented = true
+            } label: {
+                HStack(spacing: 10) {
+                    AsyncImage(url: track?.artworkURL) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFill()
+                        } else {
+                            Color.secondary.opacity(0.25)
+                        }
+                    }
+                    .frame(width: isInline ? 28 : 38, height: isInline ? 28 : 38)
+                    .clipShape(.rect(cornerRadius: isInline ? 6 : 8))
 
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
-                    Text(track?.title ?? "Not Playing")
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 4) {
+                            Text(track?.title ?? "Not Playing")
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
 
-                    if isInline, playbackStore.failureMessage != nil {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.red)
+                            if isInline, playbackStore.failureMessage != nil {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(.red)
+                            }
+                        }
+
+                        if !isInline {
+                            if let error = playbackStore.failureMessage {
+                                Text(error)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                                    .lineLimit(1)
+                            } else if let artist = track?.artist {
+                                Text(artist)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
                     }
                 }
-
-                if !isInline {
-                    if let error = playbackStore.failureMessage {
-                        Text(error)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                            .lineLimit(1)
-                    } else if let artist = track?.artist {
-                        Text(artist)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(track.map { "Now Playing, \($0.title)" } ?? "Open Now Playing")
+            .accessibilityHint("Shows the full player")
 
             Spacer(minLength: 8)
 
@@ -85,7 +94,7 @@ struct MiniPlayerView: View {
                 .buttonStyle(.tactile)
                 .font(.body.weight(.semibold))
                 .contentTransition(.symbolEffect(.replace))
-                .padding(.horizontal, 4)
+                .frame(width: 44, height: 44)
             }
 
             if !isInline {
@@ -95,7 +104,7 @@ struct MiniPlayerView: View {
                 .labelStyle(.iconOnly)
                 .buttonStyle(.tactile)
                 .font(.subheadline.weight(.semibold))
-                .padding(.trailing, 4)
+                .frame(width: 44, height: 44)
             }
         }
         .padding(.horizontal, isInline ? 8 : 12)
@@ -123,10 +132,7 @@ struct MiniPlayerView: View {
         }
         .offset(x: swipeOffset * 0.25)
         .contentShape(Rectangle())
-        .onTapGesture {
-            playbackStore.isNowPlayingPresented = true
-        }
-        .gesture(
+        .simultaneousGesture(
             DragGesture(minimumDistance: 20)
                 .onChanged { value in
                     guard abs(value.translation.width) > abs(value.translation.height) * 1.25 else {

@@ -26,6 +26,7 @@ struct ListenNowView: View {
     @State private var isLoading = false
     @State private var isLoadingMore = false
     @State private var errorMessage: String?
+    @State private var paginationErrorMessage: String?
     @State private var isSettingsPresented = false
     @State private var isDJSheetPresented = false
     @State private var ambientColor = Color(red: 0.52, green: 0.14, blue: 0.22)
@@ -72,12 +73,32 @@ struct ListenNowView: View {
                             ProgressView("Loading Listen Now…")
                                 .frame(maxWidth: .infinity, minHeight: 240)
                         } else if let errorMessage, shelves.isEmpty {
-                            ContentUnavailableView(
-                                "Couldn’t Load Listen Now",
-                                systemImage: "wifi.exclamationmark",
-                                description: Text(errorMessage)
-                            )
+                            ContentUnavailableView {
+                                Label("Couldn’t Load Listen Now", systemImage: "wifi.exclamationmark")
+                            } description: {
+                                Text(errorMessage)
+                            } actions: {
+                                Button("Retry") {
+                                    Task { await loadFeed(force: true) }
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
                         } else {
+                            if let errorMessage {
+                                HStack(spacing: 8) {
+                                    Label(errorMessage, systemImage: "wifi.exclamationmark")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                    Spacer(minLength: 0)
+                                    Button("Retry") {
+                                        Task { await loadFeed(force: true) }
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                                .padding(.horizontal, horizontalPad)
+                            }
+
                             ForEach(shelves) { shelf in
                                 BrowseShelfView(shelf: shelf)
                             }
@@ -87,6 +108,7 @@ struct ListenNowView: View {
                                     .frame(height: 1)
                                     .id(token)
                                     .onAppear {
+                                        guard paginationErrorMessage == nil else { return }
                                         Task { await loadMore(token: token) }
                                     }
                             }
@@ -97,6 +119,20 @@ struct ListenNowView: View {
                                     ProgressView()
                                     Spacer()
                                 }
+                                .padding(.vertical, 12)
+                            }
+
+                            if let paginationErrorMessage, let token = continuationToken {
+                                VStack(spacing: 8) {
+                                    Text(paginationErrorMessage)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Button("Retry Loading More") {
+                                        Task { await loadMore(token: token) }
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                                .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
                             }
                         }
@@ -363,6 +399,7 @@ struct ListenNowView: View {
         guard force || shelves.isEmpty else { return }
         isLoading = true
         errorMessage = nil
+        paginationErrorMessage = nil
         do {
             let activeParams = selectedChip?.params
             let page = try await playbackStore.backend.fetchHomeFeedPage(
@@ -383,6 +420,7 @@ struct ListenNowView: View {
     private func loadMore(token: String) async {
         guard !isLoadingMore, continuationToken == token else { return }
         isLoadingMore = true
+        paginationErrorMessage = nil
         defer { isLoadingMore = false }
 
         do {
@@ -398,8 +436,9 @@ struct ListenNowView: View {
             } else {
                 continuationToken = nil
             }
+            paginationErrorMessage = nil
         } catch {
-            continuationToken = nil
+            paginationErrorMessage = error.localizedDescription
         }
     }
 

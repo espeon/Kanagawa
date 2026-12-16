@@ -157,6 +157,7 @@ struct DiscographyGridView: View {
         }
         .buttonStyle(.tactile)
         .contextMenu {
+            MusicShareLink(album: album)
             Button(
                 isSaved ? "Remove from Library" : "Save to Library",
                 systemImage: isSaved ? "checkmark.circle.fill" : "plus.circle"
