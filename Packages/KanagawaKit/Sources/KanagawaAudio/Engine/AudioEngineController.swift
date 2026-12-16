@@ -140,7 +140,13 @@ final class AudioEngineController: @unchecked Sendable {
 
     func setDeckPlaybackRate(_ rate: Float, on deck: DeckID) {
         audioQueue.async {
-            self.timePitchNode(for: deck).rate = min(max(rate, 0.94), 1.06)
+            self.timePitchNode(for: deck).rate = min(max(rate, 0.50), 1.12)
+        }
+    }
+
+    func setDeckPitchCents(_ cents: Float, on deck: DeckID) {
+        audioQueue.async {
+            self.timePitchNode(for: deck).pitch = min(max(cents, -2400.0), 0.0)
         }
     }
 
@@ -203,7 +209,9 @@ final class AudioEngineController: @unchecked Sendable {
     }
 
     private func resetDeckMixControlsLocked(_ deck: DeckID) {
-        timePitchNode(for: deck).rate = 1.0
+        let timePitch = timePitchNode(for: deck)
+        timePitch.rate = 1.0
+        timePitch.pitch = 0.0
         let eq = deckEQNode(for: deck)
         eq.bands[0].gain = 0.0
         eq.bands[1].gain = 0.0

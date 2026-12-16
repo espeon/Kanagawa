@@ -29,11 +29,13 @@ Download `Kanagawa-<version>-macOS.dmg` or `Kanagawa-<version>-macOS.zip` from [
 
 Requires **Xcode 26.4+** on macOS 26.4+.
 
-Fetch the `PocketTTS.xcframework` binary dependency before building or running tests (`Packages/KanagawaKit/Binaries/` is gitignored):
+Fetch the gitignored binary/model assets before building or running tests (`Packages/KanagawaKit/Binaries/`):
 
 ```bash
 ./Scripts/fetch-pockettts.sh
-# or build it locally from source (requires Rust toolchain + Xcode):
+# optional: pre-fetch Beat This! CoreML beat/downbeat model (~9 MB):
+./Scripts/fetch-beatthis.sh
+# or build PocketTTS locally from source (requires Rust toolchain + Xcode):
 ./Scripts/fetch-pockettts.sh --build
 ```
 

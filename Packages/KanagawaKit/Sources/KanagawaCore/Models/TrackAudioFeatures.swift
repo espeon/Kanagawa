@@ -65,27 +65,32 @@ public enum DetectedOutroKind: String, Codable, Equatable, Sendable {
     case quiet
     case beatless
     case naturalFadeOut
+    case boring
 }
 
 public struct TrackTailFeatures: Equatable, Sendable {
     public let mixOutSeconds: Double
     public let naturalFadeOutSeconds: Double
     public let outroKind: DetectedOutroKind
+    public let tailBPM: Double
 
     public init(
         mixOutSeconds: Double,
         naturalFadeOutSeconds: Double,
-        outroKind: DetectedOutroKind
+        outroKind: DetectedOutroKind,
+        tailBPM: Double = 0
     ) {
         self.mixOutSeconds = mixOutSeconds
         self.naturalFadeOutSeconds = naturalFadeOutSeconds
         self.outroKind = outroKind
+        self.tailBPM = tailBPM
     }
 
     public static let none = TrackTailFeatures(
         mixOutSeconds: 0,
         naturalFadeOutSeconds: 0,
-        outroKind: .none
+        outroKind: .none,
+        tailBPM: 0
     )
 }
 
@@ -101,10 +106,13 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
     public let analyzedDurationSeconds: Double
     public let energy: Double
     public let downbeatOffsetSeconds: Double
+    public let beatsPerBar: Int
     public let introVocalPresence: Double
     public let naturalFadeInSeconds: Double
     public let bodyRMSDB: Double
     public let bodyLowFlux: Double
+    public let tempoDriftBPM: Double
+    public let tailBPM: Double
     public let mixOutSeconds: Double
     public let naturalFadeOutSeconds: Double
     public let outroKind: DetectedOutroKind
@@ -121,10 +129,13 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
         analyzedDurationSeconds: Double = 0,
         energy: Double = 0.5,
         downbeatOffsetSeconds: Double = 0,
+        beatsPerBar: Int = 4,
         introVocalPresence: Double = 0,
         naturalFadeInSeconds: Double = 0,
         bodyRMSDB: Double = -18.0,
         bodyLowFlux: Double = 0,
+        tempoDriftBPM: Double = 0,
+        tailBPM: Double = 0,
         mixOutSeconds: Double = 0,
         naturalFadeOutSeconds: Double = 0,
         outroKind: DetectedOutroKind = .none,
@@ -140,10 +151,13 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
         self.analyzedDurationSeconds = analyzedDurationSeconds
         self.energy = energy
         self.downbeatOffsetSeconds = downbeatOffsetSeconds
+        self.beatsPerBar = max(2, beatsPerBar)
         self.introVocalPresence = introVocalPresence
         self.naturalFadeInSeconds = naturalFadeInSeconds
         self.bodyRMSDB = bodyRMSDB
         self.bodyLowFlux = bodyLowFlux
+        self.tempoDriftBPM = max(0, tempoDriftBPM)
+        self.tailBPM = max(0, tailBPM)
         self.mixOutSeconds = mixOutSeconds
         self.naturalFadeOutSeconds = naturalFadeOutSeconds
         self.outroKind = outroKind
@@ -162,18 +176,38 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
         self.analyzedDurationSeconds = try container.decodeIfPresent(Double.self, forKey: .analyzedDurationSeconds) ?? 0
         self.energy = try container.decodeIfPresent(Double.self, forKey: .energy) ?? 0.5
         self.downbeatOffsetSeconds = try container.decodeIfPresent(Double.self, forKey: .downbeatOffsetSeconds) ?? 0
+        self.beatsPerBar = max(2, try container.decodeIfPresent(Int.self, forKey: .beatsPerBar) ?? 4)
         self.introVocalPresence = try container.decodeIfPresent(Double.self, forKey: .introVocalPresence) ?? 0
         self.naturalFadeInSeconds = try container.decodeIfPresent(Double.self, forKey: .naturalFadeInSeconds) ?? 0
         self.bodyRMSDB = try container.decodeIfPresent(Double.self, forKey: .bodyRMSDB) ?? -18.0
         self.bodyLowFlux = try container.decodeIfPresent(Double.self, forKey: .bodyLowFlux) ?? 0
+        self.tempoDriftBPM = max(0, try container.decodeIfPresent(Double.self, forKey: .tempoDriftBPM) ?? 0)
+        self.tailBPM = max(0, try container.decodeIfPresent(Double.self, forKey: .tailBPM) ?? 0)
         self.mixOutSeconds = try container.decodeIfPresent(Double.self, forKey: .mixOutSeconds) ?? 0
         self.naturalFadeOutSeconds = try container.decodeIfPresent(Double.self, forKey: .naturalFadeOutSeconds) ?? 0
         self.outroKind = try container.decodeIfPresent(DetectedOutroKind.self, forKey: .outroKind) ?? .none
         self.analyzedAt = try container.decode(Date.self, forKey: .analyzedAt)
     }
 
-    public func withTail(_ tail: TrackTailFeatures) -> TrackAudioFeatures {
-        TrackAudioFeatures(
+    /// Computes absolute BPM difference after folding half-time/double-time octave candidates against `referenceBPM`.
+    public static func octaveFoldedBPMDrift(from referenceBPM: Double, to candidateBPM: Double) -> Double {
+        guard referenceBPM > 0, candidateBPM > 0 else { return 0 }
+        let octaves = [candidateBPM, candidateBPM * 2.0, candidateBPM * 0.5]
+        let nearest = octaves.min { abs($0 - referenceBPM) < abs($1 - referenceBPM) } ?? candidateBPM
+        return abs(nearest - referenceBPM)
+    }
+
+    public func withBeatGrid(
+        bpm: Double,
+        beatConfidence: Double,
+        beatOffsetSeconds: Double,
+        downbeatOffsetSeconds: Double,
+        beatsPerBar: Int
+    ) -> TrackAudioFeatures {
+        let updatedDrift = tailBPM > 0
+            ? max(tempoDriftBPM, Self.octaveFoldedBPMDrift(from: bpm, to: tailBPM))
+            : tempoDriftBPM
+        return TrackAudioFeatures(
             trackID: trackID,
             bpm: bpm,
             beatConfidence: beatConfidence,
@@ -184,10 +218,43 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
             analyzedDurationSeconds: analyzedDurationSeconds,
             energy: energy,
             downbeatOffsetSeconds: downbeatOffsetSeconds,
+            beatsPerBar: beatsPerBar,
             introVocalPresence: introVocalPresence,
             naturalFadeInSeconds: naturalFadeInSeconds,
             bodyRMSDB: bodyRMSDB,
             bodyLowFlux: bodyLowFlux,
+            tempoDriftBPM: updatedDrift,
+            tailBPM: tailBPM,
+            mixOutSeconds: mixOutSeconds,
+            naturalFadeOutSeconds: naturalFadeOutSeconds,
+            outroKind: outroKind,
+            analyzedAt: analyzedAt
+        )
+    }
+
+    public func withTail(_ tail: TrackTailFeatures) -> TrackAudioFeatures {
+        let resolvedTailBPM = tail.tailBPM > 0 ? tail.tailBPM : tailBPM
+        let resolvedDrift = resolvedTailBPM > 0
+            ? max(tempoDriftBPM, Self.octaveFoldedBPMDrift(from: bpm, to: resolvedTailBPM))
+            : tempoDriftBPM
+        return TrackAudioFeatures(
+            trackID: trackID,
+            bpm: bpm,
+            beatConfidence: beatConfidence,
+            beatOffsetSeconds: beatOffsetSeconds,
+            key: key,
+            leadingSilenceSeconds: leadingSilenceSeconds,
+            mixInSeconds: mixInSeconds,
+            analyzedDurationSeconds: analyzedDurationSeconds,
+            energy: energy,
+            downbeatOffsetSeconds: downbeatOffsetSeconds,
+            beatsPerBar: beatsPerBar,
+            introVocalPresence: introVocalPresence,
+            naturalFadeInSeconds: naturalFadeInSeconds,
+            bodyRMSDB: bodyRMSDB,
+            bodyLowFlux: bodyLowFlux,
+            tempoDriftBPM: resolvedDrift,
+            tailBPM: resolvedTailBPM,
             mixOutSeconds: tail.mixOutSeconds,
             naturalFadeOutSeconds: tail.naturalFadeOutSeconds,
             outroKind: tail.outroKind,

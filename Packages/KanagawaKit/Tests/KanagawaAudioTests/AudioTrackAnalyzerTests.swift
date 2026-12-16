@@ -667,7 +667,7 @@ import Testing
     #expect(midBlendFrame.outgoingDelayWetMix == 0)
     #expect(midBlendFrame.outgoingHighPassHz == nil)
 
-    // 2. Moderate BPM delta (~10%) picks conservative filterSweep when creative effects enabled.
+    // 2. Adventurous tempo bridge (~9% delta, 120 -> 132) stays beat-matched; wider gap (~13%, 120 -> 138) picks filterSweep.
     let in132 = TrackAudioFeatures(
         trackID: "in132",
         bpm: 132,
@@ -676,9 +676,28 @@ import Testing
         key: eMin,
         leadingSilenceSeconds: 0
     )
-    let sweepPlan = DJTransitionPlanner.plan(
+    let bridgedPlan = DJTransitionPlanner.plan(
         outgoing: out120,
         incoming: in132,
+        outgoingPosition: 120,
+        baseCrossfadeDuration: 8,
+        allowCreativeEffects: true
+    )
+    #expect(bridgedPlan.mode == .harmonicBeatBlend)
+    #expect(bridgedPlan.outgoingTargetRate >= 1.02 && bridgedPlan.outgoingTargetRate <= 1.04)
+    #expect(bridgedPlan.incomingInitialRate >= 0.92 && bridgedPlan.incomingInitialRate < 0.96)
+
+    let in138 = TrackAudioFeatures(
+        trackID: "in138",
+        bpm: 138,
+        beatConfidence: 0.75,
+        beatOffsetSeconds: 0,
+        key: eMin,
+        leadingSilenceSeconds: 0
+    )
+    let sweepPlan = DJTransitionPlanner.plan(
+        outgoing: out120,
+        incoming: in138,
         outgoingPosition: 120,
         baseCrossfadeDuration: 8,
         allowCreativeEffects: true
@@ -842,6 +861,7 @@ import Testing
     #expect(decoded.mixOutSeconds == 0)
     #expect(decoded.naturalFadeOutSeconds == 0)
     #expect(decoded.outroKind == .none)
+    #expect(decoded.beatsPerBar == 4)
 }
 
 @Test func naturalFadeInAndFadeOutDetectionAvoidsDoubleFading() {
@@ -1253,4 +1273,409 @@ import Testing
     #expect(cleanShield.incomingLowDb < -10.0)
     let sweepShield = DJTransitionPlanner.bassSwapGains(progress: 0.10, mode: .filterSweep)
     #expect(sweepShield.incomingLowDb <= -14.0)
+
+    // 6. Boring-outro early cut detection in live OutroSilenceDetector & offline analyzeTail, plus vinylBrakeCut.
+    var boringDetector = OutroSilenceDetector()
+    let longDur: TimeInterval = 210.0
+    for sec in stride(from: 20.0, to: 165.0, by: 1.0) {
+        boringDetector.observe(ptsSeconds: sec, bufferDuration: 1.0, rmsDB: -10.5, trackDuration: longDur, lowBandPulse: 0.10, vocalPresence: 0.6)
+    }
+    // At T-36s..T-28s, track drops to flat -15.0 dB with low vocals -> triggers .boring at T-36s.
+    for offset in 0..<8 {
+        boringDetector.observe(
+            ptsSeconds: 174.0 + Double(offset),
+            bufferDuration: 1.0,
+            rmsDB: -15.0,
+            trackDuration: longDur,
+            lowBandPulse: 0.06,
+            vocalPresence: 0.10
+        )
+    }
+    #expect(boringDetector.detectedOutroKind == .boring)
+    #expect(boringDetector.detectedOutroStart == 174.0)
+
+    // Offline analyzeTail detects flat winding-down non-vocal outro plateau as .boring.
+    let sampleRate = 24_000.0
+    let tailDuration = 64.0
+    let totalCount = Int(sampleRate * tailDuration)
+    var boringTailSamples = [Float](repeating: 0, count: totalCount)
+    for i in 0..<totalCount {
+        let sec = Double(i) / sampleRate
+        let amp: Double = sec < 30.0 ? 0.45 : 0.25 // ~5 dB drop for last 34s
+        let tone = sin(2.0 * Double.pi * 110.0 * sec) * amp
+        let vocalHarmonic = sec < 30.0 ? sin(2.0 * Double.pi * 700.0 * sec) * 0.25 : 0.0
+        boringTailSamples[i] = Float(tone + vocalHarmonic)
+    }
+    let boringHead = TrackAudioFeatures(
+        trackID: "boring_head",
+        bpm: 124,
+        beatConfidence: 0.7,
+        beatOffsetSeconds: 0,
+        key: aMin,
+        leadingSilenceSeconds: 0,
+        energy: 0.65,
+        bodyRMSDB: -10.0,
+        bodyLowFlux: 0.1
+    )
+    let boringTail = AudioTrackAnalyzer.analyzeTail(
+        tailMonoSamples: boringTailSamples,
+        sampleRate: sampleRate,
+        tailStartTimeSeconds: 150.0,
+        totalTrackDurationSeconds: 214.0,
+        headFeatures: boringHead
+    )
+    #expect(boringTail.outroKind == .boring)
+    #expect(boringTail.mixOutSeconds >= 175.0 && boringTail.mixOutSeconds <= 185.0)
+
+    // Adjacent compatible key + 5% delta also unlocks basslineTeaseBlend.
+    let in5PctAdj = TrackAudioFeatures(
+        trackID: "in_5pct",
+        bpm: 126,
+        beatConfidence: 0.65,
+        beatOffsetSeconds: 0,
+        key: eMin,
+        leadingSilenceSeconds: 0,
+        energy: 0.68,
+        introVocalPresence: 0.1
+    )
+    #expect(
+        DJTransitionPlanner.plan(
+            outgoing: out120,
+            incoming: in5PctAdj,
+            outgoingPosition: 180,
+            baseCrossfadeDuration: 8,
+            allowCreativeEffects: true
+        ).mode == .basslineTeaseBlend
+    )
+
+    // Wide BPM jump (>16%) into cold beat-1 drop triggers vinylBrakeCut with rate/pitch slowdown.
+    let inColdBanger = TrackAudioFeatures(
+        trackID: "in_cold",
+        bpm: 170,
+        beatConfidence: 0.75,
+        beatOffsetSeconds: 0,
+        key: eMin,
+        leadingSilenceSeconds: 0.05,
+        mixInSeconds: 0,
+        energy: 0.78
+    )
+    let brakePlan = DJTransitionPlanner.plan(
+        outgoing: out120,
+        incoming: inColdBanger,
+        outgoingPosition: 180,
+        baseCrossfadeDuration: 5,
+        allowIntroSkip: true,
+        allowCreativeEffects: true
+    )
+    #expect(brakePlan.mode == .vinylBrakeCut)
+    #expect(brakePlan.reason.contains("vinyl brake cut"))
+    let brakeMid = DJTransitionPlanner.mixFrame(progress: 0.56, plan: brakePlan)
+    #expect(brakeMid.outgoingRate < 0.75)
+    #expect(brakeMid.outgoingPitchCents < -500)
+    #expect(brakeMid.outgoingDelayWetMix > 10)
+}
+
+@Test func beatLoopRecorderBuildsSeamlessOneBarLoopAndRejectsSilence() throws {
+    let format = try #require(
+        AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: false)
+    )
+    var recorder = BeatLoopRecorder()
+
+    // Feed 4.0s of 120 BPM harmonic tone followed by 0.3s trailing silence.
+    let totalFrames = 48_000 * 4 + Int(0.3 * 48_000)
+    let chunkSize = 4_800
+    var cursor = 0
+    while cursor < totalFrames {
+        let count = min(chunkSize, totalFrames - cursor)
+        let buf = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)))
+        buf.frameLength = AVAudioFrameCount(count)
+        let left = try #require(buf.floatChannelData?[0])
+        let right = try #require(buf.floatChannelData?[1])
+        for i in 0..<count {
+            let sampleIdx = cursor + i
+            let t = Double(sampleIdx) / 48_000.0
+            let amp: Float = sampleIdx < 48_000 * 4 ? 0.35 : 0.0
+            let val = amp * sin(Float(2.0 * Double.pi * 110.0 * t))
+            left[i] = val
+            right[i] = val * 0.9
+        }
+        recorder.append(buf, ptsSeconds: 180.0 + Double(cursor) / 48_000.0)
+        cursor += count
+    }
+
+    let loopBuffer = try #require(recorder.buildLoopBuffer(bpm: 120.0, beatOffsetSeconds: 0.0))
+    #expect(loopBuffer.frameLength == 96_000) // 1 bar (4 beats) @ 120 BPM = 2.0s
+    #expect(loopBuffer.format.channelCount == 2)
+
+    let outLeft = try #require(loopBuffer.floatChannelData?[0])
+    let seamJump = abs(outLeft[Int(loopBuffer.frameLength) - 1] - outLeft[0])
+    #expect(seamJump < 0.02)
+
+    // Pure silence must never return a loop buffer.
+    var silentRecorder = BeatLoopRecorder()
+    let silentBuf = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 96_000))
+    silentBuf.frameLength = 96_000
+    silentRecorder.append(silentBuf, ptsSeconds: 10.0)
+    silentRecorder.append(silentBuf, ptsSeconds: 12.0)
+    #expect(silentRecorder.buildLoopBuffer(bpm: 120.0, beatOffsetSeconds: 0.0) == nil)
+}
+
+@Test func coreMLBeatTrackerMelExtractionCombScoringThreeQuarterBarAlignmentAndInferenceWork() async {
+    // 1. Accelerate mel spectrogram extraction resamples 24kHz -> 22.05kHz cleanly with finite non-zero values.
+    let rate24k = 24_000.0
+    var toneSamples = [Float](repeating: 0, count: Int(rate24k * 32.0))
+    for i in 0..<toneSamples.count {
+        let t = Double(i) / rate24k
+        toneSamples[i] = 0.4 * sin(Float(2.0 * Double.pi * 220.0 * t))
+    }
+    let mel = CoreMLBeatTracker.extractLogMelFrames(monoSamples: toneSamples, sampleRate: rate24k, startSeconds: 0)
+    #expect(mel.count == 1500 * 128)
+    #expect(mel.allSatisfy { $0.isFinite && $0 >= 0 })
+    #expect((mel.max() ?? 0) > 1.0)
+
+    // 2. Comb-filter activation scorer detects 128 BPM 4/4 beat & downbeat phase cleanly.
+    var beats4 = [Float](repeating: 0.02, count: 1500)
+    var downbeats4 = [Float](repeating: 0.02, count: 1500)
+    let period128 = 60.0 / 128.0
+    for k in 0..<64 {
+        let time = 0.1 + Double(k) * period128
+        let frame = Int((time * 50.0).rounded())
+        guard frame >= 1 && frame < 1499 else { break }
+        beats4[frame] = 0.95
+        beats4[frame - 1] = 0.45
+        beats4[frame + 1] = 0.45
+        if k % 4 == 1 {
+            downbeats4[frame] = 0.92
+        }
+    }
+    let grid4 = CoreMLBeatTracker.scoreActivations(beatProbs: beats4, downbeatProbs: downbeats4, offsetSeconds: 0)
+    #expect(grid4 != nil)
+    if let grid4 {
+        #expect(abs(grid4.bpm - 128.0) < 0.5)
+        #expect(grid4.beatsPerBar == 4)
+        #expect(abs(grid4.beatOffsetSeconds - 0.1) < 0.04)
+        #expect(abs(grid4.downbeatOffsetSeconds - (0.1 + period128)) < 0.05)
+    }
+
+    // 3. Detects 3/4 compound meter cleanly when downbeats land every 3 beats, and planner respects beatsPerBar == 3.
+    var beats3 = [Float](repeating: 0.02, count: 1500)
+    var downbeats3 = [Float](repeating: 0.02, count: 1500)
+    let period150 = 60.0 / 150.0 // 0.4s -> 3 beats/bar = 1.2s bar period
+    for k in 1..<74 {
+        let frame = Int((Double(k) * period150 * 50.0).rounded())
+        guard frame >= 1 && frame < 1499 else { continue }
+        beats3[frame] = 0.95
+        if k % 3 == 0 {
+            downbeats3[frame] = 0.95
+        }
+    }
+    let grid3 = CoreMLBeatTracker.scoreActivations(beatProbs: beats3, downbeatProbs: downbeats3, offsetSeconds: 0)
+    #expect(grid3?.beatsPerBar == 3)
+    #expect(abs((grid3?.bpm ?? 0) - 150.0) < 0.5)
+
+    let aMin = MusicalKey(pitchClass: 9, isMinor: true)
+    let out34 = TrackAudioFeatures(
+        trackID: "out34",
+        bpm: 150,
+        beatConfidence: 0.85,
+        beatOffsetSeconds: 0,
+        key: aMin,
+        leadingSilenceSeconds: 0,
+        downbeatOffsetSeconds: 0,
+        beatsPerBar: 3
+    )
+    let in34 = TrackAudioFeatures(
+        trackID: "in34",
+        bpm: 150,
+        beatConfidence: 0.85,
+        beatOffsetSeconds: 0,
+        key: aMin,
+        leadingSilenceSeconds: 0,
+        downbeatOffsetSeconds: 0,
+        beatsPerBar: 3
+    )
+    // With 3-beat bars (1.2s), at outgoingPosition = 120.2 -> next downbeat is 121.2 -> delay = 1.0s (within 1.6s).
+    let plan34 = DJTransitionPlanner.plan(
+        outgoing: out34,
+        incoming: in34,
+        outgoingPosition: 120.2,
+        baseCrossfadeDuration: 8.0,
+        allowCreativeEffects: true
+    )
+    #expect(abs(plan34.beatAlignmentDelaySeconds - 1.0) < 0.05)
+
+    // 4. Flat noise returns nil confidence.
+    let flatNoise = [Float](repeating: 0.15, count: 1500)
+    #expect(CoreMLBeatTracker.scoreActivations(beatProbs: flatNoise, downbeatProbs: flatNoise) == nil)
+
+    // 5. Real end-to-end CoreML inference + analyzeWithNeuralGrid when BeatThis_small0 is installed locally.
+    let tracker = CoreMLBeatTracker.shared
+    if await tracker.isModelInstalledLocally() {
+        let total = Int(rate24k * 34.0)
+        var drumSamples = [Float](repeating: 0, count: total)
+        let step124 = 60.0 / 124.0
+        let burst = Int(0.08 * rate24k)
+        var beatIdx = 0
+        var bt = 0.0
+        while bt < 33.5 {
+            let start = Int(bt * rate24k)
+            let isDownbeat = (beatIdx % 4 == 0)
+            let gain: Double = isDownbeat ? 0.9 : 0.65
+            for k in 0..<burst where start + k < total {
+                let dt = Double(k) / rate24k
+                let env = exp(-dt * 32.0)
+                let freq = isDownbeat ? 70.0 : 120.0
+                drumSamples[start + k] += Float(gain * env * sin(2.0 * Double.pi * freq * dt))
+            }
+            if beatIdx % 4 == 1 || beatIdx % 4 == 3 {
+                // Crisp backbeat snare burst
+                for k in 0..<Int(0.05 * rate24k) where start + k < total {
+                    let dt = Double(k) / rate24k
+                    let env = exp(-dt * 45.0)
+                    drumSamples[start + k] += Float(0.35 * env * sin(2.0 * Double.pi * 1_800.0 * dt))
+                }
+            }
+            beatIdx += 1
+            bt += step124
+        }
+        let result = await AudioTrackAnalyzer.analyzeWithNeuralGrid(
+            monoSamples: drumSamples,
+            sampleRate: rate24k,
+            trackID: "coreml-124",
+            beatTracker: tracker
+        )
+        #expect(result.features.bpm > 120.0 && result.features.bpm < 128.0)
+        #expect(result.features.beatConfidence > 0.25)
+    }
+}
+
+@Test func indieBandGuardrailsProtectRiffsNaturalFadesAndDriftingTempo() {
+    let sampleRate = 24_000.0
+    let introDuration = 10.0
+    let totalDuration = 34.0
+    let totalSamples = Int(sampleRate * totalDuration)
+    var riffIntroTrack = [Float](repeating: 0, count: totalSamples)
+
+    // Mid-band melodic riff intro (~440 Hz + 880 Hz at ~-9 dB) followed by 120 BPM drums + bass.
+    for i in 0..<totalSamples {
+        let t = Double(i) / sampleRate
+        riffIntroTrack[i] = Float(0.32 * sin(2.0 * Double.pi * 440.0 * t) + 0.16 * sin(2.0 * Double.pi * 880.0 * t))
+    }
+    var beatTime = introDuration
+    while beatTime < totalDuration - 0.1 {
+        let start = Int(beatTime * sampleRate)
+        let burst = Int(0.06 * sampleRate)
+        for i in 0..<burst where start + i < totalSamples {
+            let t = Double(i) / sampleRate
+            riffIntroTrack[start + i] += Float(0.75 * exp(-t * 36.0) * sin(2.0 * Double.pi * 85.0 * t))
+        }
+        beatTime += 0.5
+    }
+    let riffFeatures = AudioTrackAnalyzer.analyze(
+        monoSamples: riffIntroTrack,
+        sampleRate: sampleRate,
+        trackID: "indie-riff"
+    )
+    #expect(riffFeatures.mixInSeconds == 0)
+
+    // Brief 0.2s transient near bodyRMS - 2.5 does not wipe an active .naturalFadeOut, while sustained >=0.8s recovery does.
+    var detector = OutroSilenceDetector()
+    let dur: TimeInterval = 180.0
+    for sec in 20..<148 {
+        detector.observe(ptsSeconds: Double(sec), bufferDuration: 1.0, rmsDB: -12.0, trackDuration: dur, lowBandPulse: 0.10)
+    }
+    for offset in 0..<12 {
+        detector.observe(
+            ptsSeconds: 162.0 + Double(offset),
+            bufferDuration: 1.0,
+            rmsDB: Float(-13.0 - Double(offset) * 0.65),
+            trackDuration: dur,
+            lowBandPulse: 0.04
+        )
+    }
+    #expect(detector.detectedOutroKind == .naturalFadeOut)
+    detector.observe(ptsSeconds: 174.1, bufferDuration: 0.2, rmsDB: -13.5, trackDuration: dur, lowBandPulse: 0.05)
+    #expect(detector.detectedOutroKind == .naturalFadeOut)
+    detector.observe(ptsSeconds: 174.4, bufferDuration: 0.8, rmsDB: -12.5, trackDuration: dur, lowBandPulse: 0.09)
+    #expect(detector.detectedOutroKind == .none)
+
+    // Octave-folded drift and planner guardrails for drifting live drummers and natural fade-outs.
+    #expect(abs(TrackAudioFeatures.octaveFoldedBPMDrift(from: 140.0, to: 71.0) - 2.0) < 0.01)
+
+    let aMin = MusicalKey(pitchClass: 9, isMinor: true)
+    let eMin = MusicalKey(pitchClass: 4, isMinor: true)
+    let driftingOut = TrackAudioFeatures(
+        trackID: "drifting-band",
+        bpm: 120.0,
+        beatConfidence: 0.72,
+        beatOffsetSeconds: 0.0,
+        key: aMin,
+        leadingSilenceSeconds: 0,
+        energy: 0.70,
+        downbeatOffsetSeconds: 0.0,
+        tempoDriftBPM: 1.8
+    )
+    let harmonicIn = TrackAudioFeatures(
+        trackID: "harmonic-in",
+        bpm: 122.0,
+        beatConfidence: 0.75,
+        beatOffsetSeconds: 0.0,
+        key: eMin,
+        leadingSilenceSeconds: 0,
+        energy: 0.72,
+        downbeatOffsetSeconds: 0.0,
+        introVocalPresence: 0.1
+    )
+    let driftBlend = DJTransitionPlanner.plan(
+        outgoing: driftingOut,
+        incoming: harmonicIn,
+        outgoingPosition: 180.0,
+        baseCrossfadeDuration: 8.0,
+        allowCreativeEffects: true
+    )
+    #expect(driftBlend.mode == .harmonicBeatBlend)
+    #expect(driftBlend.durationSeconds <= 5.5)
+
+    // Natural fade-out or drifting live drummer suppresses dubDropCut / vinylBrakeCut -> smooth echoOut.
+    let steadyFadeOut = TrackAudioFeatures(
+        trackID: "steady-fade-out",
+        bpm: 97.4,
+        beatConfidence: 0.80,
+        beatOffsetSeconds: 0.1,
+        key: aMin,
+        leadingSilenceSeconds: 0.2,
+        energy: 0.69
+    )
+    let bigJumpDropIn = TrackAudioFeatures(
+        trackID: "jump-in",
+        bpm: 147.0,
+        beatConfidence: 0.85,
+        beatOffsetSeconds: 0.0,
+        key: eMin,
+        leadingSilenceSeconds: 0.1,
+        mixInSeconds: 20.0,
+        energy: 0.75
+    )
+    let naturalFadeJumpPlan = DJTransitionPlanner.plan(
+        outgoing: steadyFadeOut,
+        incoming: bigJumpDropIn,
+        outgoingPosition: 230.0,
+        baseCrossfadeDuration: 6.0,
+        allowIntroSkip: true,
+        allowCreativeEffects: true,
+        outgoingHasNaturalFadeOut: true,
+        outgoingOutroKind: .naturalFadeOut
+    )
+    #expect(naturalFadeJumpPlan.mode == .echoOut)
+    #expect(naturalFadeJumpPlan.preserveOutgoingFadeOut)
+
+    let driftingJumpPlan = DJTransitionPlanner.plan(
+        outgoing: driftingOut,
+        incoming: bigJumpDropIn,
+        outgoingPosition: 180.0,
+        baseCrossfadeDuration: 6.0,
+        allowIntroSkip: true,
+        allowCreativeEffects: true
+    )
+    #expect(driftingJumpPlan.mode == .echoOut)
 }
