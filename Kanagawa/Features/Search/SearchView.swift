@@ -35,6 +35,7 @@ struct SearchView: View {
     @State private var query = ""
     @State private var scope: SearchCategory = .topResults
     @State private var audioTracksOnly = true
+    @State private var featuredResult: BrowseItem?
     @State private var results: [BrowseItem] = []
     @State private var suggestions: [String] = []
     @State private var submittedQuery = ""
@@ -134,10 +135,12 @@ struct SearchView: View {
                     .listRowSeparator(.hidden)
                 }
 
-                if scope == .topResults, let firstResult = results.first {
-                    resultRow(for: firstResult, isFeatured: true, showingType: true)
-                        .listRowSeparator(.hidden)
-                    ForEach(results.dropFirst()) { item in
+                if scope == .topResults {
+                    if let featuredResult {
+                        resultRow(for: featuredResult, isFeatured: true, showingType: true)
+                            .listRowSeparator(.hidden)
+                    }
+                    ForEach(results) { item in
                         resultRow(for: item, showingType: true)
                     }
                 } else {
@@ -453,14 +456,17 @@ struct SearchView: View {
 
     private var macTopResultsList: some View {
         LazyVStack(spacing: 0) {
+            if let featuredResult {
+                VStack(spacing: 0) {
+                    resultRow(for: featuredResult, isFeatured: true, showingType: true)
+                        .padding(.vertical, 6)
+                    Divider()
+                }
+            }
             ForEach(results) { item in
                 VStack(spacing: 0) {
-                    resultRow(
-                        for: item,
-                        isFeatured: item.id == results.first?.id,
-                        showingType: true
-                    )
-                    .padding(.vertical, 6)
+                    resultRow(for: item, showingType: true)
+                        .padding(.vertical, 6)
 
                     if item.id != results.last?.id {
                         Divider()
@@ -806,6 +812,7 @@ struct SearchView: View {
         let trimmed = newQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             suggestions = []
+            featuredResult = nil
             results = []
             searchError = nil
             submittedQuery = ""
@@ -840,6 +847,7 @@ struct SearchView: View {
     private func runSearch() {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
+            featuredResult = nil
             results = []
             searchError = nil
             submittedQuery = ""
@@ -855,27 +863,32 @@ struct SearchView: View {
         searchTask?.cancel()
         isSearching = true
         searchError = nil
+        featuredResult = nil
+        results = []
         let activeCategory = scope
         let tracksOnly = audioTracksOnly
 
         searchTask = Task {
             do {
                 let fetched: [BrowseItem]
+                let featured: BrowseItem?
                 if activeCategory == .topResults {
-                    fetched = try await playbackStore.backend.searchTopResults(
-                        query: trimmed,
-                        audioTracksOnly: tracksOnly
-                    )
+                    let topResults = try await playbackStore.backend.searchTopResults(query: trimmed)
+                    fetched = topResults.items
+                    featured = topResults.featuredResult
                 } else if let backendScope = activeCategory.backendScope {
                     fetched = try await playbackStore.backend.search(
                         query: trimmed,
                         scope: backendScope,
                         audioTracksOnly: tracksOnly
                     )
+                    featured = nil
                 } else {
                     fetched = []
+                    featured = nil
                 }
                 guard !Task.isCancelled else { return }
+                featuredResult = featured
                 results = fetched
                 isSearching = false
             } catch {

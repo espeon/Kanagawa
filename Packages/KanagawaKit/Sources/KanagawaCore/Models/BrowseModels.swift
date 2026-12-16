@@ -83,6 +83,16 @@ public enum BrowseItem: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
+public struct TopSearchResults: Hashable, Sendable {
+    public let featuredResult: BrowseItem?
+    public let items: [BrowseItem]
+
+    public init(featuredResult: BrowseItem? = nil, items: [BrowseItem]) {
+        self.featuredResult = featuredResult
+        self.items = items
+    }
+}
+
 public struct BrowseShelf: Identifiable, Hashable, Codable, Sendable {
     public let id: String
     public let title: String

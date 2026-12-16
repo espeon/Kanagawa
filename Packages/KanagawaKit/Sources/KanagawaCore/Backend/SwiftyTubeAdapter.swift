@@ -208,6 +208,12 @@ public actor SwiftyTubeAdapter: MusicBackend {
         )
     }
 
+    public func searchTopResults(query: String) async throws -> TopSearchResults {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return TopSearchResults(items: []) }
+        return try await client.searchMusicTopResults(query: trimmed)
+    }
+
     public func fetchHomeFeed() async throws -> [BrowseShelf] {
         try await fetchHomeFeedPage(continuation: nil).shelves
     }
@@ -627,6 +633,145 @@ public actor SwiftyTubeAdapter: MusicBackend {
             }
             return items
         }
+    }
+
+    static func parseTopSearchFeaturedResult(from json: [String: Any]) -> BrowseItem? {
+        var cardShelves = topSearchSections(in: json).compactMap {
+            $0["musicCardShelfRenderer"] as? [String: Any]
+        }
+        if cardShelves.isEmpty {
+            collectRenderers(named: "musicCardShelfRenderer", in: json, into: &cardShelves)
+        }
+        guard let card = cardShelves.first else { return nil }
+
+        for entry in (card["contents"] as? [[String: Any]]) ?? [] {
+            if let renderer = entry["musicResponsiveListItemRenderer"] as? [String: Any],
+               let item = parseTopSearchItem(renderer) {
+                return item
+            }
+            if let renderer = entry["musicTwoRowItemRenderer"] as? [String: Any],
+               let item = parseTwoRowItem(renderer) {
+                return item
+            }
+        }
+
+        var renderers: [[String: Any]] = []
+        collectRenderers(named: "musicResponsiveListItemRenderer", in: card, into: &renderers)
+        for renderer in renderers {
+            if let item = parseTopSearchItem(renderer) {
+                return item
+            }
+        }
+        return nil
+    }
+
+    static func parseTopSearchResults(from json: [String: Any]) -> TopSearchResults {
+        let featuredResult = parseTopSearchFeaturedResult(from: json)
+        var seen = Set<String>()
+        if let featuredResult {
+            seen.insert(featuredResult.id)
+        }
+
+        var items: [BrowseItem] = []
+        for section in topSearchSections(in: json) {
+            let contents = (section["musicShelfRenderer"] as? [String: Any])?["contents"] as? [[String: Any]]
+                ?? (section["musicCarouselShelfRenderer"] as? [String: Any])?["contents"] as? [[String: Any]]
+                ?? (section["musicCardShelfRenderer"] as? [String: Any])?["contents"] as? [[String: Any]]
+                ?? []
+            for entry in contents {
+                let item: BrowseItem?
+                if let renderer = entry["musicResponsiveListItemRenderer"] as? [String: Any] {
+                    item = parseTopSearchItem(renderer)
+                } else if let renderer = entry["musicTwoRowItemRenderer"] as? [String: Any] {
+                    item = parseTwoRowItem(renderer)
+                } else {
+                    item = nil
+                }
+                if let item, seen.insert(item.id).inserted {
+                    items.append(item)
+                }
+            }
+        }
+        return TopSearchResults(featuredResult: featuredResult, items: items)
+    }
+
+    private static func topSearchSections(in json: [String: Any]) -> [[String: Any]] {
+        let contents = (json["contents"] as? [String: Any]) ?? json
+        let twoColumn = contents["twoColumnSearchResultsRenderer"] as? [String: Any]
+        if let primaryContents = twoColumn?["primaryContents"] as? [String: Any],
+           let sectionList = primaryContents["sectionListRenderer"] as? [String: Any],
+           let sections = sectionList["contents"] as? [[String: Any]] {
+            return sections
+        }
+
+        let singleColumn = contents["singleColumnSearchResultsRenderer"] as? [String: Any]
+        if let tabbed = (singleColumn?["tabbedSearchResultsRenderer"] as? [String: Any])
+            ?? (contents["tabbedSearchResultsRenderer"] as? [String: Any]),
+           let tabs = tabbed["tabs"] as? [[String: Any]] {
+            for tab in tabs {
+                guard let tabRenderer = tab["tabRenderer"] as? [String: Any],
+                      let content = tabRenderer["content"] as? [String: Any],
+                      let sectionList = content["sectionListRenderer"] as? [String: Any],
+                      let sections = sectionList["contents"] as? [[String: Any]] else {
+                    continue
+                }
+                return sections
+            }
+        }
+
+        var sectionLists: [[String: Any]] = []
+        collectRenderers(named: "sectionListRenderer", in: json, into: &sectionLists)
+        if let sections = sectionLists.first?["contents"] as? [[String: Any]] {
+            return sections
+        }
+        return []
+    }
+
+    private static func parseTopSearchItem(_ renderer: [String: Any]) -> BrowseItem? {
+        if let track = parseSongRenderer(renderer, audioTracksOnly: false) {
+            return .song(track)
+        }
+        guard let browseID = extractBrowseID(from: renderer) else { return nil }
+
+        let columns = (renderer["flexColumns"] as? [[String: Any]]) ?? []
+        let title = extractColumnText(at: 0, in: columns) ?? "Untitled"
+        let rawSubtitle = extractColumnRuns(at: 1, in: columns)
+        let subtitleParts = cleanSubtitleParts(
+            rawSubtitle.isEmpty ? runsArray(renderer["subtitle"] as? [String: Any]) : rawSubtitle
+        )
+        let artworkURL = ArtworkURLs.artwork(
+            extractThumbnailURL(from: renderer),
+            at: ArtworkURLs.cardPx
+        ).flatMap(URL.init(string:))
+        let browse = ((renderer["navigationEndpoint"] as? [String: Any])?["browseEndpoint"] as? [String: Any])
+        let pageType = ((browse?["browseEndpointContextSupportedConfigs"] as? [String: Any])?["browseEndpointContextMusicConfig"] as? [String: Any])?["pageType"] as? String
+
+        if pageType == "MUSIC_PAGE_TYPE_ARTIST"
+            || pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL"
+            || browseID.hasPrefix("UC")
+            || browseID.hasPrefix("MPLA") {
+            return .artist(ArtistSummary(
+                id: browseID,
+                name: title,
+                subtitle: subtitleParts.joined(separator: " • "),
+                artworkURL: artworkURL
+            ))
+        }
+        if pageType == "MUSIC_PAGE_TYPE_PLAYLIST" || browseID.hasPrefix("VL") {
+            return .playlist(PlaylistSummary(id: browseID, title: title, author: subtitleParts.first, artworkURL: artworkURL))
+        }
+
+        let artist = subtitleParts.first(where: {
+            !["album", "ep", "single"].contains($0.lowercased())
+        }) ?? subtitleParts.first ?? "Unknown Artist"
+        let year = subtitleParts.last(where: { $0.count == 4 && Int($0) != nil })
+        return .album(AlbumSummary(
+            id: browseID,
+            title: title,
+            artist: artist,
+            year: year,
+            artworkURL: artworkURL
+        ))
     }
 
     static func parseFeedShelves(from json: [String: Any]) -> [BrowseShelf] {
@@ -1861,6 +2006,11 @@ private extension InnerTubeClient {
     func searchMusicSongs(query: String, params: String, audioTracksOnly: Bool) async throws -> [Track] {
         let json = try await search(query: query, params: params)
         return SwiftyTubeAdapter.parseSongSearchResults(from: json, audioTracksOnly: audioTracksOnly)
+    }
+
+    func searchMusicTopResults(query: String) async throws -> TopSearchResults {
+        let json = try await search(query: query)
+        return SwiftyTubeAdapter.parseTopSearchResults(from: json)
     }
 
     func searchMusicItems(

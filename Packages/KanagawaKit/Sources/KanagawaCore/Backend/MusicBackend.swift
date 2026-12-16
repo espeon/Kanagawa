@@ -32,7 +32,7 @@ public enum MusicBackendError: Error, LocalizedError, Sendable {
 public protocol MusicBackend: Sendable {
     func searchSongs(query: String, audioTracksOnly: Bool) async throws -> [Track]
     func search(query: String, scope: SearchScope, audioTracksOnly: Bool) async throws -> [BrowseItem]
-    func searchTopResults(query: String, audioTracksOnly: Bool) async throws -> [BrowseItem]
+    func searchTopResults(query: String) async throws -> TopSearchResults
     func fetchHomeFeed() async throws -> [BrowseShelf]
     func fetchExploreFeed() async throws -> [BrowseShelf]
     func fetchHomeFeedPage(continuation: String?) async throws -> BrowseFeedPage
@@ -68,11 +68,11 @@ public extension MusicBackend {
         try await searchSongs(query: query, audioTracksOnly: true)
     }
 
-    func searchTopResults(query: String, audioTracksOnly: Bool) async throws -> [BrowseItem] {
-        async let songs = search(query: query, scope: .songs, audioTracksOnly: audioTracksOnly)
-        async let albums = search(query: query, scope: .albums, audioTracksOnly: audioTracksOnly)
-        async let artists = search(query: query, scope: .artists, audioTracksOnly: audioTracksOnly)
-        async let playlists = search(query: query, scope: .playlists, audioTracksOnly: audioTracksOnly)
+    func searchTopResults(query: String) async throws -> TopSearchResults {
+        async let songs = search(query: query, scope: .songs, audioTracksOnly: false)
+        async let albums = search(query: query, scope: .albums, audioTracksOnly: false)
+        async let artists = search(query: query, scope: .artists, audioTracksOnly: false)
+        async let playlists = search(query: query, scope: .playlists, audioTracksOnly: false)
         let groups = try await (songs, albums, artists, playlists)
 
         var results: [BrowseItem] = []
@@ -82,7 +82,7 @@ public extension MusicBackend {
                 results.append(item)
             }
         }
-        return results
+        return TopSearchResults(items: results)
     }
 
     func restoreSession() async -> AccountProfile? { nil }
