@@ -18,8 +18,11 @@ enum MacSidebarDestination: Hashable {
 
 struct MacMainView: View {
     @Environment(PlaybackStore.self) private var playbackStore
+    @Environment(LibraryStore.self) private var libraryStore
+    @Environment(DownloadStore.self) private var downloadStore
     @Environment(LyricsTranslationStore.self) private var translationStore
     @AppStorage("developerModeEnabled") private var developerModeEnabled = false
+    @State private var targetedSidebarDropKey: String?
 
     @Query(sort: \SavedPlaylistEntity.savedAt, order: .reverse)
     private var savedPlaylists: [SavedPlaylistEntity]
@@ -172,12 +175,36 @@ struct MacMainView: View {
                     .tag(MacSidebarDestination.recentlyAdded)
                 Label("Albums", systemImage: "opticaldisc")
                     .tag(MacSidebarDestination.category(.albums))
+                    .musicDropBorder(targetedSidebarDropKey == "albums", cornerRadius: 6)
+                    .dropDestination(for: MusicDragItem.self) { items, _ in
+                        libraryStore.saveDroppedItems(items, category: .albums, playbackStore: playbackStore)
+                    } isTargeted: { targeted in
+                        targetedSidebarDropKey = targeted ? "albums" : (targetedSidebarDropKey == "albums" ? nil : targetedSidebarDropKey)
+                    }
                 Label("Artists", systemImage: "music.mic")
                     .tag(MacSidebarDestination.category(.artists))
+                    .musicDropBorder(targetedSidebarDropKey == "artists", cornerRadius: 6)
+                    .dropDestination(for: MusicDragItem.self) { items, _ in
+                        libraryStore.saveDroppedItems(items, category: .artists, playbackStore: playbackStore)
+                    } isTargeted: { targeted in
+                        targetedSidebarDropKey = targeted ? "artists" : (targetedSidebarDropKey == "artists" ? nil : targetedSidebarDropKey)
+                    }
                 Label("Tracks", systemImage: "music.note")
                     .tag(MacSidebarDestination.category(.tracks))
+                    .musicDropBorder(targetedSidebarDropKey == "tracks", cornerRadius: 6)
+                    .dropDestination(for: MusicDragItem.self) { items, _ in
+                        libraryStore.saveDroppedItems(items, category: .tracks, playbackStore: playbackStore)
+                    } isTargeted: { targeted in
+                        targetedSidebarDropKey = targeted ? "tracks" : (targetedSidebarDropKey == "tracks" ? nil : targetedSidebarDropKey)
+                    }
                 Label("Downloads", systemImage: "arrow.down.circle")
                     .tag(MacSidebarDestination.category(.downloads))
+                    .musicDropBorder(targetedSidebarDropKey == "downloads", cornerRadius: 6)
+                    .dropDestination(for: MusicDragItem.self) { items, _ in
+                        downloadStore.downloadDroppedItems(items, playbackStore: playbackStore)
+                    } isTargeted: { targeted in
+                        targetedSidebarDropKey = targeted ? "downloads" : (targetedSidebarDropKey == "downloads" ? nil : targetedSidebarDropKey)
+                    }
                 Label("History", systemImage: "clock.arrow.circlepath")
                     .tag(MacSidebarDestination.category(.history))
             }
@@ -185,11 +212,26 @@ struct MacMainView: View {
             Section("Playlists") {
                 Label("All Playlists", systemImage: "music.note.list")
                     .tag(MacSidebarDestination.category(.playlists))
+                    .musicDropBorder(targetedSidebarDropKey == "playlists", cornerRadius: 6)
+                    .dropDestination(for: MusicDragItem.self) { items, _ in
+                        libraryStore.saveDroppedItems(items, category: .playlists, playbackStore: playbackStore)
+                    } isTargeted: { targeted in
+                        targetedSidebarDropKey = targeted ? "playlists" : (targetedSidebarDropKey == "playlists" ? nil : targetedSidebarDropKey)
+                    }
 
                 ForEach(savedPlaylists, id: \.browseID) { entity in
+                    let summary = entity.asSummary
+                    let dropKey = "playlist:\(entity.browseID)"
                     Label(entity.title, systemImage: "music.note.list")
                         .lineLimit(1)
-                        .tag(MacSidebarDestination.playlist(entity.asSummary))
+                        .tag(MacSidebarDestination.playlist(summary))
+                        .musicDropBorder(targetedSidebarDropKey == dropKey, cornerRadius: 6)
+                        .dropDestination(for: MusicDragItem.self) { items, _ in
+                            libraryStore.addDroppedItems(items, toPlaylist: summary, playbackStore: playbackStore)
+                        } isTargeted: { targeted in
+                            targetedSidebarDropKey = targeted ? dropKey : (targetedSidebarDropKey == dropKey ? nil : targetedSidebarDropKey)
+                        }
+                        .draggable(MusicDragItem.playlist(summary))
                 }
             }
         }

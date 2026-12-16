@@ -70,17 +70,22 @@ final class LibraryStore {
         return rows.map(\.asTrack)
     }
 
+    func saveTrack(_ track: Track) {
+        guard !isTrackSaved(track.id) else { return }
+        deleteDislikedTrackEntity(trackID: track.id)
+        saveTrackLocally(track)
+        onTrackRated?(track, .liked)
+        let backend = backend
+        Task {
+            try? await backend.setTrackRating(videoID: track.id, rating: .liked)
+        }
+    }
+
     func toggleSaveTrack(_ track: Track) {
         if isTrackSaved(track.id) {
             removeTrack(trackID: track.id)
         } else {
-            deleteDislikedTrackEntity(trackID: track.id)
-            saveTrackLocally(track)
-            onTrackRated?(track, .liked)
-            let backend = backend
-            Task {
-                try? await backend.setTrackRating(videoID: track.id, rating: .liked)
-            }
+            saveTrack(track)
         }
     }
 
@@ -117,13 +122,18 @@ final class LibraryStore {
         }
     }
 
+    func saveAlbum(_ summary: AlbumSummary) {
+        guard !isAlbumSaved(summary.id) else { return }
+        upsertAlbum(summary, savedAt: Date())
+        try? modelContext.save()
+        savedAlbumIDs.insert(summary.id)
+    }
+
     func toggleSaveAlbum(_ summary: AlbumSummary) {
         if isAlbumSaved(summary.id) {
             removeAlbum(browseID: summary.id)
         } else {
-            upsertAlbum(summary, savedAt: Date())
-            try? modelContext.save()
-            savedAlbumIDs.insert(summary.id)
+            saveAlbum(summary)
         }
     }
 
@@ -139,13 +149,18 @@ final class LibraryStore {
         savedAlbumIDs.remove(browseID)
     }
 
+    func savePlaylist(_ summary: PlaylistSummary) {
+        guard !isPlaylistSaved(summary.id) else { return }
+        upsertPlaylist(summary, savedAt: Date())
+        try? modelContext.save()
+        savedPlaylistIDs.insert(summary.id)
+    }
+
     func toggleSavePlaylist(_ summary: PlaylistSummary) {
         if isPlaylistSaved(summary.id) {
             removePlaylist(browseID: summary.id)
         } else {
-            upsertPlaylist(summary, savedAt: Date())
-            try? modelContext.save()
-            savedPlaylistIDs.insert(summary.id)
+            savePlaylist(summary)
         }
     }
 
@@ -161,18 +176,23 @@ final class LibraryStore {
         savedPlaylistIDs.remove(browseID)
     }
 
+    func saveArtist(_ summary: ArtistSummary, channelID: String? = nil) {
+        guard !isArtistSaved(summary.id) else { return }
+        let targetChannelID = channelID ?? summary.id
+        upsertArtist(summary, channelID: targetChannelID, savedAt: Date())
+        try? modelContext.save()
+        savedArtistIDs.insert(summary.id)
+        let backend = backend
+        Task {
+            try? await backend.setArtistSubscribed(channelID: targetChannelID, subscribed: true)
+        }
+    }
+
     func toggleSaveArtist(_ summary: ArtistSummary, channelID: String? = nil) {
         if isArtistSaved(summary.id) {
             removeArtist(browseID: summary.id, channelID: channelID)
         } else {
-            let targetChannelID = channelID ?? summary.id
-            upsertArtist(summary, channelID: targetChannelID, savedAt: Date())
-            try? modelContext.save()
-            savedArtistIDs.insert(summary.id)
-            let backend = backend
-            Task {
-                try? await backend.setArtistSubscribed(channelID: targetChannelID, subscribed: true)
-            }
+            saveArtist(summary, channelID: channelID)
         }
     }
 

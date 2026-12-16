@@ -16,6 +16,33 @@ public enum CrossfadeMode: String, CaseIterable, Codable, Identifiable, Sendable
     }
 }
 
+public enum DJMixStyle: String, CaseIterable, Codable, Identifiable, Sendable {
+    case chill
+    case balanced
+    case bold
+    case wild
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .chill: "Chill"
+        case .balanced: "Balanced"
+        case .bold: "Bold"
+        case .wild: "Wild"
+        }
+    }
+
+    public var aggression: Double {
+        switch self {
+        case .chill: 0.25
+        case .balanced: 0.65
+        case .bold: 0.90
+        case .wild: 1.00
+        }
+    }
+}
+
 /// Musical key detected from audio chromagram profiles, with Camelot wheel mapping.
 public struct MusicalKey: Codable, Equatable, Hashable, Sendable {
     /// Pitch class in `0..<12` where `0 = C, 1 = C#, ..., 9 = A, 11 = B`.
@@ -96,6 +123,9 @@ public struct TrackTailFeatures: Equatable, Sendable {
 
 /// Cached tempo, beat phase, key, and silence metadata analyzed from decoded track PCM.
 public struct TrackAudioFeatures: Codable, Equatable, Sendable {
+    public static let currentAnalysisVersion = 4
+
+    public let analysisVersion: Int
     public let trackID: String
     public let bpm: Double
     public let beatConfidence: Double
@@ -119,6 +149,7 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
     public let analyzedAt: Date
 
     public init(
+        analysisVersion: Int = TrackAudioFeatures.currentAnalysisVersion,
         trackID: String,
         bpm: Double,
         beatConfidence: Double,
@@ -141,6 +172,7 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
         outroKind: DetectedOutroKind = .none,
         analyzedAt: Date = Date()
     ) {
+        self.analysisVersion = analysisVersion
         self.trackID = trackID
         self.bpm = bpm
         self.beatConfidence = beatConfidence
@@ -166,6 +198,7 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.analysisVersion = try container.decodeIfPresent(Int.self, forKey: .analysisVersion) ?? 1
         self.trackID = try container.decode(String.self, forKey: .trackID)
         self.bpm = try container.decode(Double.self, forKey: .bpm)
         self.beatConfidence = try container.decode(Double.self, forKey: .beatConfidence)
@@ -208,6 +241,7 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
             ? max(tempoDriftBPM, Self.octaveFoldedBPMDrift(from: bpm, to: tailBPM))
             : tempoDriftBPM
         return TrackAudioFeatures(
+            analysisVersion: analysisVersion,
             trackID: trackID,
             bpm: bpm,
             beatConfidence: beatConfidence,
@@ -238,6 +272,7 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
             ? max(tempoDriftBPM, Self.octaveFoldedBPMDrift(from: bpm, to: resolvedTailBPM))
             : tempoDriftBPM
         return TrackAudioFeatures(
+            analysisVersion: analysisVersion,
             trackID: trackID,
             bpm: bpm,
             beatConfidence: beatConfidence,
@@ -287,7 +322,11 @@ public actor TrackAudioFeaturesCache {
 
     public func features(for trackID: String) -> TrackAudioFeatures? {
         loadIfNeeded()
-        return entries[trackID]
+        guard let cached = entries[trackID],
+              cached.analysisVersion >= TrackAudioFeatures.currentAnalysisVersion else {
+            return nil
+        }
+        return cached
     }
 
     public func store(_ features: TrackAudioFeatures) {
@@ -307,7 +346,7 @@ public actor TrackAudioFeaturesCache {
               let decoded = try? JSONDecoder().decode([String: TrackAudioFeatures].self, from: data) else {
             return
         }
-        entries = decoded
+        entries = decoded.filter { $0.value.analysisVersion >= TrackAudioFeatures.currentAnalysisVersion }
     }
 
     private func saveToDisk() {

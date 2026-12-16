@@ -300,12 +300,20 @@ struct LibraryView: View {
                         macAddedCard(artworkURL: album.artworkURL, title: album.title, subtitle: album.artist)
                     }
                     .buttonStyle(.tactile)
+                    .draggable(MusicDragItem.album(album))
+                    .contextMenu {
+                        AlbumMenuItems(album: album)
+                    }
 
                 case let .playlist(playlist):
                     NavigationLink(value: playlist) {
                         macAddedCard(artworkURL: playlist.artworkURL, title: playlist.title, subtitle: playlist.author ?? "Playlist")
                     }
                     .buttonStyle(.tactile)
+                    .draggable(MusicDragItem.playlist(playlist))
+                    .contextMenu {
+                        PlaylistMenuItems(playlist: playlist)
+                    }
 
                 case let .song(track):
                     Button {
@@ -314,12 +322,20 @@ struct LibraryView: View {
                         macAddedCard(artworkURL: track.artworkURL, title: track.title, subtitle: track.artist, isSong: true)
                     }
                     .buttonStyle(.tactile)
+                    .draggable(MusicDragItem.track(track))
+                    .contextMenu {
+                        TrackMenuItems(track: track)
+                    }
 
                 case let .artist(artist):
                     NavigationLink(value: artist) {
                         macAddedCard(artworkURL: artist.artworkURL, title: artist.name, subtitle: artist.subtitle ?? "Artist", isCircle: true)
                     }
                     .buttonStyle(.tactile)
+                    .draggable(MusicDragItem.artist(artist))
+                    .contextMenu {
+                        ArtistMenuItems(artist: artist)
+                    }
                 }
             }
         }
@@ -446,6 +462,7 @@ struct CollectionDetailListView: View {
     @State private var newPlaylistTitle = ""
     @State private var isCreatingPlaylist = false
     @State private var playlistError: String?
+    @State private var isLibraryDropTargeted = false
 
     var body: some View {
         Group {
@@ -460,6 +477,19 @@ struct CollectionDetailListView: View {
             #else
             listView
             #endif
+        }
+        .musicDropBorder(isLibraryDropTargeted && category != .history, cornerRadius: 12)
+        .dropDestination(for: MusicDragItem.self) { items, _ in
+            switch category {
+            case .tracks, .albums, .artists, .playlists:
+                return libraryStore.saveDroppedItems(items, category: category, playbackStore: playbackStore)
+            case .downloads:
+                return downloadStore.downloadDroppedItems(items, playbackStore: playbackStore)
+            case .history:
+                return false
+            }
+        } isTargeted: { targeted in
+            isLibraryDropTargeted = targeted && category != .history
         }
         .toolbar {
             if category == .playlists {
@@ -591,11 +621,9 @@ struct CollectionDetailListView: View {
                                     macCollectionCard(artworkURL: summary.artworkURL, title: summary.title, subtitle: summary.artist)
                                 }
                                 .buttonStyle(.tactile)
+                                .draggable(MusicDragItem.album(summary))
                                 .contextMenu {
-                                    MusicShareLink(album: summary)
-                                    Button("Remove from Library", systemImage: "trash", role: .destructive) {
-                                        libraryStore.removeAlbum(browseID: entity.browseID)
-                                    }
+                                    AlbumMenuItems(album: summary)
                                 }
                             }
                         }
@@ -616,11 +644,9 @@ struct CollectionDetailListView: View {
                                     macCollectionCard(artworkURL: summary.artworkURL, title: summary.name, subtitle: summary.subtitle ?? "Artist", isCircle: true)
                                 }
                                 .buttonStyle(.tactile)
+                                .draggable(MusicDragItem.artist(summary))
                                 .contextMenu {
-                                    MusicShareLink(artist: summary)
-                                    Button("Remove from Library", systemImage: "trash", role: .destructive) {
-                                        libraryStore.removeArtist(browseID: entity.browseID, channelID: entity.channelID)
-                                    }
+                                    ArtistMenuItems(artist: summary, channelID: entity.channelID)
                                 }
                             }
                         }
@@ -640,10 +666,9 @@ struct CollectionDetailListView: View {
                                 macCollectionCard(artworkURL: summary.artworkURL, title: summary.title, subtitle: summary.author ?? "Playlist")
                             }
                             .buttonStyle(.tactile)
+                            .draggable(MusicDragItem.playlist(summary))
                             .contextMenu {
-                                Button("Remove from Library", systemImage: "trash", role: .destructive) {
-                                    libraryStore.removePlaylist(browseID: entity.browseID)
-                                }
+                                PlaylistMenuItems(playlist: summary)
                             }
                         }
                     }
@@ -704,33 +729,9 @@ struct CollectionDetailListView: View {
                         libraryStore.removeTrack(trackID: entity.trackID)
                     }
                 }
+                .draggable(MusicDragItem.track(track))
                 .contextMenu {
-                    MusicShareLink(track: track)
-                    Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
-                        playbackStore.enqueueNext(track)
-                    }
-                    AddToPlaylistMenu(track: track)
-                    let isDownloaded = downloadStore.isDownloaded(track.id)
-                    Button(
-                        isDownloaded ? "Remove Download" : "Download",
-                        systemImage: isDownloaded ? "trash" : "arrow.down.circle"
-                    ) {
-                        if isDownloaded {
-                            downloadStore.removeDownload(trackID: track.id)
-                        } else {
-                            downloadStore.download(track: track)
-                        }
-                    }
-                    Button("Remove from Library", systemImage: "heart.slash", role: .destructive) {
-                        libraryStore.removeTrack(trackID: entity.trackID)
-                    }
-                    let isDisliked = libraryStore.isTrackDisliked(track.id)
-                    Button(
-                        isDisliked ? "Remove Dislike" : "Dislike",
-                        systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
-                    ) {
-                        libraryStore.toggleDislikeTrack(track)
-                    }
+                    TrackMenuItems(track: track)
                 }
             }
         }
@@ -761,11 +762,9 @@ struct CollectionDetailListView: View {
                         libraryStore.removeArtist(browseID: entity.browseID, channelID: entity.channelID)
                     }
                 }
+                .draggable(MusicDragItem.artist(summary))
                 .contextMenu {
-                    MusicShareLink(artist: summary)
-                    Button("Remove from Library", systemImage: "trash", role: .destructive) {
-                        libraryStore.removeArtist(browseID: entity.browseID, channelID: entity.channelID)
-                    }
+                    ArtistMenuItems(artist: summary, channelID: entity.channelID)
                 }
             }
         }
@@ -791,8 +790,9 @@ struct CollectionDetailListView: View {
                         libraryStore.removeAlbum(browseID: entity.browseID)
                     }
                 }
+                .draggable(MusicDragItem.album(summary))
                 .contextMenu {
-                    MusicShareLink(album: summary)
+                    AlbumMenuItems(album: summary)
                 }
             }
         }
@@ -821,6 +821,10 @@ struct CollectionDetailListView: View {
                     Button("Remove", systemImage: "trash", role: .destructive) {
                         libraryStore.removePlaylist(browseID: entity.browseID)
                     }
+                }
+                .draggable(MusicDragItem.playlist(summary))
+                .contextMenu {
+                    PlaylistMenuItems(playlist: summary)
                 }
             }
         }
@@ -870,8 +874,9 @@ struct CollectionDetailListView: View {
                         downloadStore.removeDownload(trackID: entity.trackID)
                     }
                 }
+                .draggable(MusicDragItem.track(track))
                 .contextMenu {
-                    MusicShareLink(track: track)
+                    TrackMenuItems(track: track)
                 }
             }
         }
@@ -900,26 +905,9 @@ struct CollectionDetailListView: View {
                         trackRow(track: track, subtitle: track.album ?? track.artist) {
                             playbackStore.play(track: track, fromQueue: section.tracks, startingAt: index)
                         }
+                        .draggable(MusicDragItem.track(track))
                         .contextMenu {
-                            let isSaved = libraryStore.isTrackSaved(track.id)
-                            let isDisliked = libraryStore.isTrackDisliked(track.id)
-                            MusicShareLink(track: track)
-                            Button(
-                                isSaved ? "Remove from Library" : "Add to Library",
-                                systemImage: isSaved ? "heart.fill" : "heart"
-                            ) {
-                                libraryStore.toggleSaveTrack(track)
-                            }
-                            Button(
-                                isDisliked ? "Remove Dislike" : "Dislike",
-                                systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
-                            ) {
-                                libraryStore.toggleDislikeTrack(track)
-                            }
-                            Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
-                                playbackStore.enqueueNext(track)
-                            }
-                            AddToPlaylistMenu(track: track)
+                            TrackMenuItems(track: track)
                         }
                     }
                 }
@@ -937,26 +925,15 @@ struct CollectionDetailListView: View {
                         trackRow(track: track, subtitle: detail) {
                             playbackStore.play(track: track, fromQueue: tracks, startingAt: index)
                         }
+                        .draggable(MusicDragItem.track(track))
                         .contextMenu {
-                            let isSaved = libraryStore.isTrackSaved(track.id)
-                            let isDisliked = libraryStore.isTrackDisliked(track.id)
-                            MusicShareLink(track: track)
-                            Button(
-                                isSaved ? "Remove from Library" : "Add to Library",
-                                systemImage: isSaved ? "heart.fill" : "heart"
-                            ) {
-                                libraryStore.toggleSaveTrack(track)
-                            }
-                            Button(
-                                isDisliked ? "Remove Dislike" : "Dislike",
-                                systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
-                            ) {
-                                libraryStore.toggleDislikeTrack(track)
-                            }
-                            Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
-                                playbackStore.enqueueNext(track)
-                            }
-                            AddToPlaylistMenu(track: track)
+                            TrackMenuItems(
+                                track: track,
+                                removeLabel: "Remove from Play History",
+                                onRemove: {
+                                    libraryStore.removeHistoryItem(trackID: entity.trackID)
+                                }
+                            )
                         }
                         .swipeActions(edge: .trailing) {
                             Button("Delete", systemImage: "trash", role: .destructive) {

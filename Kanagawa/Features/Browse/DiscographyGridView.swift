@@ -127,9 +127,7 @@ struct DiscographyGridView: View {
     }
 
     private func albumGridCard(_ album: AlbumSummary) -> some View {
-        let isSaved = libraryStore.isAlbumSaved(album.id)
-
-        return NavigationLink(value: album) {
+        NavigationLink(value: album) {
             VStack(alignment: .leading, spacing: 6) {
                 AsyncImage(url: album.artworkURL) { phase in
                     if let image = phase.image {
@@ -156,14 +154,9 @@ struct DiscographyGridView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .buttonStyle(.tactile)
+        .draggable(MusicDragItem.album(album))
         .contextMenu {
-            MusicShareLink(album: album)
-            Button(
-                isSaved ? "Remove from Library" : "Save to Library",
-                systemImage: isSaved ? "checkmark.circle.fill" : "plus.circle"
-            ) {
-                libraryStore.toggleSaveAlbum(album)
-            }
+            AlbumMenuItems(album: album)
         }
     }
 

@@ -124,7 +124,6 @@ struct BrowseShelfView: View {
             LazyHGrid(rows: rows, spacing: 14) {
                 ForEach(tracks) { track in
                     let isHovered = hoveredQuickPickID == track.id
-                    let isSaved = libraryStore.isTrackSaved(track.id)
 
                     Button {
                         playbackStore.playRadio(for: track)
@@ -177,24 +176,9 @@ struct BrowseShelfView: View {
                     .onHover { hovering in
                         hoveredQuickPickID = hovering ? track.id : (hoveredQuickPickID == track.id ? nil : hoveredQuickPickID)
                     }
+                    .draggable(MusicDragItem.track(track))
                     .contextMenu {
-                        let isDisliked = libraryStore.isTrackDisliked(track.id)
-                        Button(
-                            isSaved ? "Remove from Library" : "Add to Library",
-                            systemImage: isSaved ? "heart.fill" : "heart"
-                        ) {
-                            libraryStore.toggleSaveTrack(track)
-                        }
-                        Button(
-                            isDisliked ? "Remove Dislike" : "Dislike",
-                            systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
-                        ) {
-                            libraryStore.toggleDislikeTrack(track)
-                        }
-                        Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
-                            playbackStore.enqueueNext(track)
-                        }
-                        MusicShareLink(track: track)
+                        TrackMenuItems(track: track)
                     }
                 }
             }
@@ -238,8 +222,9 @@ struct BrowseShelfView: View {
                 .frame(width: squareSize, alignment: .leading)
             }
             .buttonStyle(.tactile)
+            .draggable(MusicDragItem.track(track))
             .contextMenu {
-                MusicShareLink(track: track)
+                TrackMenuItems(track: track)
             }
 
         case let .album(album):
@@ -259,12 +244,12 @@ struct BrowseShelfView: View {
                 .frame(width: squareSize, alignment: .leading)
             }
             .buttonStyle(.tactile)
+            .draggable(MusicDragItem.album(album))
             .contextMenu {
-                MusicShareLink(album: album)
+                AlbumMenuItems(album: album)
             }
 
         case let .artist(artist):
-            let isArtistSaved = libraryStore.isArtistSaved(artist.id)
             NavigationLink(value: artist) {
                 VStack(alignment: .center, spacing: 7) {
                     artworkImage(url: artist.artworkURL, isCircle: true)
@@ -283,14 +268,9 @@ struct BrowseShelfView: View {
                 .frame(width: circleSize)
             }
             .buttonStyle(.tactile)
+            .draggable(MusicDragItem.artist(artist))
             .contextMenu {
-                Button(
-                    isArtistSaved ? "Remove Artist from Library" : "Like Artist",
-                    systemImage: isArtistSaved ? "heart.fill" : "heart"
-                ) {
-                    libraryStore.toggleSaveArtist(artist)
-                }
-                MusicShareLink(artist: artist)
+                ArtistMenuItems(artist: artist)
             }
 
         case let .playlist(playlist):
@@ -312,6 +292,10 @@ struct BrowseShelfView: View {
                 .frame(width: squareSize, alignment: .leading)
             }
             .buttonStyle(.tactile)
+            .draggable(MusicDragItem.playlist(playlist))
+            .contextMenu {
+                PlaylistMenuItems(playlist: playlist)
+            }
         }
     }
 

@@ -119,6 +119,18 @@ import Testing
     #expect(loaded?.trackID == "t123")
     #expect(loaded?.bpm == 132.4)
     #expect(loaded?.key == MusicalKey(pitchClass: 9, isMinor: true))
+    #expect(loaded?.analysisVersion == TrackAudioFeatures.currentAnalysisVersion)
+
+    // Stale v1 cached entries are invalidated automatically so updated analysis rules re-run.
+    let staleURL = FileManager.default.temporaryDirectory
+        .appendingPathComponent("kanagawa-features-stale-\(UUID().uuidString).json")
+    defer { try? FileManager.default.removeItem(at: staleURL) }
+    let stalePayload = """
+    {"stale_track":{"trackID":"stale_track","bpm":117.4,"beatConfidence":0.78,"beatOffsetSeconds":0.1,"leadingSilenceSeconds":0,"mixInSeconds":30.8,"analyzedAt":0}}
+    """.data(using: .utf8)!
+    try? stalePayload.write(to: staleURL, options: .atomic)
+    let staleReader = TrackAudioFeaturesCache(fileURL: staleURL, maxEntries: 10)
+    #expect(await staleReader.features(for: "stale_track") == nil)
 }
 
 @Test func djTransitionPlannerSelectsBlendModeAndBassSwapGains() {
@@ -1578,6 +1590,64 @@ import Testing
     )
     #expect(riffFeatures.mixInSeconds == 0)
 
+    // Quiet Verse 1 vocals (~-25 dB in 0..14s) followed by loud -10 dB drum body must NOT skip Verse 1 via isQuietIntro.
+    let verseTotalSamples = Int(sampleRate * 38.0)
+    var quietVerseTrack = [Float](repeating: 0, count: verseTotalSamples)
+    let verseDropSample = Int(14.0 * sampleRate)
+    for i in 0..<verseDropSample {
+        let t = Double(i) / sampleRate
+        quietVerseTrack[i] = Float(0.065 * sin(2.0 * Double.pi * 620.0 * t) + 0.04 * sin(2.0 * Double.pi * 1_240.0 * t))
+    }
+    var vt = 14.0
+    while vt < 37.9 {
+        let start = Int(vt * sampleRate)
+        for k in 0..<Int(0.08 * sampleRate) where start + k < verseTotalSamples {
+            let dt = Double(k) / sampleRate
+            quietVerseTrack[start + k] += Float(0.80 * exp(-dt * 28.0) * sin(2.0 * Double.pi * 90.0 * dt))
+        }
+        vt += 0.5
+    }
+    for i in verseDropSample..<verseTotalSamples {
+        let t = Double(i) / sampleRate
+        quietVerseTrack[i] += Float(0.28 * sin(2.0 * Double.pi * 620.0 * t))
+    }
+    let quietVerseFeatures = AudioTrackAnalyzer.analyze(
+        monoSamples: quietVerseTrack,
+        sampleRate: sampleRate,
+        trackID: "quiet-verse-1"
+    )
+    #expect(quietVerseFeatures.mixInSeconds == 0)
+
+    // Ultra-quiet preamble (0..11s at ~-38 dB) -> quiet Verse 1 vocals (11..25s) -> drums (25..45s): cues ahead of Verse 1 (~8..10s), NOT 0s or 25s!
+    let preVerseTotal = Int(sampleRate * 45.0)
+    var preVerseTrack = [Float](repeating: 0, count: preVerseTotal)
+    let verseOnset = Int(11.0 * sampleRate)
+    let drumOnset = Int(25.0 * sampleRate)
+    for i in 0..<verseOnset {
+        let t = Double(i) / sampleRate
+        preVerseTrack[i] = Float(0.015 * sin(2.0 * Double.pi * 220.0 * t))
+    }
+    for i in verseOnset..<preVerseTotal {
+        let t = Double(i) / sampleRate
+        let amp: Double = i < drumOnset ? 0.08 : 0.28
+        preVerseTrack[i] = Float(amp * sin(2.0 * Double.pi * 620.0 * t) + (amp * 0.5) * sin(2.0 * Double.pi * 1_240.0 * t))
+    }
+    var pvt = 25.0
+    while pvt < 44.9 {
+        let start = Int(pvt * sampleRate)
+        for k in 0..<Int(0.08 * sampleRate) where start + k < preVerseTotal {
+            let dt = Double(k) / sampleRate
+            preVerseTrack[start + k] += Float(0.80 * exp(-dt * 28.0) * sin(2.0 * Double.pi * 90.0 * dt))
+        }
+        pvt += 0.5
+    }
+    let preVerseFeatures = AudioTrackAnalyzer.analyze(
+        monoSamples: preVerseTrack,
+        sampleRate: sampleRate,
+        trackID: "pre-verse-cue"
+    )
+    #expect(preVerseFeatures.mixInSeconds >= 7.0 && preVerseFeatures.mixInSeconds <= 11.0)
+
     // Brief 0.2s transient near bodyRMS - 2.5 does not wipe an active .naturalFadeOut, while sustained >=0.8s recovery does.
     var detector = OutroSilenceDetector()
     let dur: TimeInterval = 180.0
@@ -1678,4 +1748,334 @@ import Testing
         allowCreativeEffects: true
     )
     #expect(driftingJumpPlan.mode == .echoOut)
+}
+
+@Test func boldAutoMixUnlocksBarDelayKeyBendAggressionSmashCutAndChorusCliff() {
+    let aMin = MusicalKey(pitchClass: 9, isMinor: true)     // 8A
+    let bFlatMin = MusicalKey(pitchClass: 10, isMinor: true) // 3A (1 semitone above aMin -> key clash without bend)
+    let eMin = MusicalKey(pitchClass: 4, isMinor: true)     // 9A
+
+    // 1. Sub-150 BPM track waits full barDelay (> 1.6s) to hit downbeat 1 instead of falling back to beat-align.
+    let out110 = TrackAudioFeatures(
+        trackID: "out110",
+        bpm: 110.0,
+        beatConfidence: 0.80,
+        beatOffsetSeconds: 0.0,
+        key: aMin,
+        leadingSilenceSeconds: 0,
+        energy: 0.72,
+        downbeatOffsetSeconds: 0.0
+    )
+    let in110 = TrackAudioFeatures(
+        trackID: "in110",
+        bpm: 110.0,
+        beatConfidence: 0.80,
+        beatOffsetSeconds: 0.0,
+        key: eMin,
+        leadingSilenceSeconds: 0,
+        energy: 0.72,
+        downbeatOffsetSeconds: 0.0
+    )
+    let barPeriod110 = (60.0 / 110.0) * 4.0 // ~2.1818s; position 0.28s -> 1.9018s to next bar
+    let longWaitPlan = DJTransitionPlanner.plan(
+        outgoing: out110,
+        incoming: in110,
+        outgoingPosition: 120.28,
+        baseCrossfadeDuration: 6.0,
+        allowCreativeEffects: true,
+        aggression: DJMixStyle.bold.aggression
+    )
+    #expect(longWaitPlan.reason.contains("bar-aligned"))
+    #expect(longWaitPlan.beatAlignmentDelaySeconds > 1.6)
+    #expect(longWaitPlan.beatAlignmentDelaySeconds <= barPeriod110 + 0.05)
+
+    // 2. Aggression scaling: 11.5% delta (120 -> 135 BPM) locks in Bold (0.90) with extended bar blend, stays FilterSweep in Chill (0.25).
+    let out120 = TrackAudioFeatures(
+        trackID: "out120",
+        bpm: 120.0,
+        beatConfidence: 0.80,
+        beatOffsetSeconds: 0,
+        key: aMin,
+        leadingSilenceSeconds: 0,
+        energy: 0.70,
+        downbeatOffsetSeconds: 0
+    )
+    let in135 = TrackAudioFeatures(
+        trackID: "in135",
+        bpm: 135.0,
+        beatConfidence: 0.80,
+        beatOffsetSeconds: 0,
+        key: eMin,
+        leadingSilenceSeconds: 0,
+        energy: 0.75,
+        downbeatOffsetSeconds: 0
+    )
+    let chillPlan = DJTransitionPlanner.plan(
+        outgoing: out120,
+        incoming: in135,
+        outgoingPosition: 180.0,
+        baseCrossfadeDuration: 8.0,
+        allowCreativeEffects: true,
+        aggression: DJMixStyle.chill.aggression
+    )
+    #expect(chillPlan.mode == .filterSweep)
+
+    let boldTempoPlan = DJTransitionPlanner.plan(
+        outgoing: out120,
+        incoming: in135,
+        outgoingPosition: 180.0,
+        baseCrossfadeDuration: 8.0,
+        allowCreativeEffects: true,
+        aggression: DJMixStyle.bold.aggression
+    )
+    #expect(boldTempoPlan.mode == .harmonicBeatBlend)
+    let splitTargetBPM = 135.0 * Double(boldTempoPlan.incomingInitialRate)
+    let expectedEightBars = 8.0 * (60.0 / splitTargetBPM) * 4.0
+    #expect(abs(boldTempoPlan.durationSeconds - expectedEightBars) < 0.05)
+
+    // 3. ±1 semitone key-bending resolves a semitone clash; naked vocals (>=0.60) split ±50c across both decks.
+    let inSemitoneClash = TrackAudioFeatures(
+        trackID: "in_semitone",
+        bpm: 122.0,
+        beatConfidence: 0.80,
+        beatOffsetSeconds: 0,
+        key: bFlatMin,
+        leadingSilenceSeconds: 0,
+        energy: 0.72,
+        downbeatOffsetSeconds: 0
+    )
+    let keyBentPlan = DJTransitionPlanner.plan(
+        outgoing: out120,
+        incoming: inSemitoneClash,
+        outgoingPosition: 180.0,
+        baseCrossfadeDuration: 8.0,
+        allowCreativeEffects: true,
+        aggression: DJMixStyle.bold.aggression
+    )
+    #expect(keyBentPlan.mode == .harmonicBeatBlend)
+    #expect(keyBentPlan.incomingInitialPitchCents == -100.0 || keyBentPlan.incomingInitialPitchCents == 100.0)
+    #expect(keyBentPlan.outgoingTargetPitchCents == 0.0)
+    #expect(keyBentPlan.reason.contains("key-bend"))
+    #expect(DJTransitionPlanner.mixFrame(progress: 0.5, plan: keyBentPlan).incomingPitchCents == keyBentPlan.incomingInitialPitchCents)
+
+    let inNakedVocalSemitone = TrackAudioFeatures(
+        trackID: "in_vocal_semitone",
+        bpm: 122.0,
+        beatConfidence: 0.80,
+        beatOffsetSeconds: 0,
+        key: bFlatMin,
+        leadingSilenceSeconds: 0,
+        energy: 0.72,
+        downbeatOffsetSeconds: 0,
+        introVocalPresence: 0.72
+    )
+    let splitBendPlan = DJTransitionPlanner.plan(
+        outgoing: out120,
+        incoming: inNakedVocalSemitone,
+        outgoingPosition: 180.0,
+        baseCrossfadeDuration: 8.0,
+        allowCreativeEffects: true,
+        aggression: DJMixStyle.bold.aggression
+    )
+    #expect(splitBendPlan.mode == .harmonicBeatBlend)
+    #expect(abs(splitBendPlan.incomingInitialPitchCents) == 50.0)
+    #expect(splitBendPlan.outgoingTargetPitchCents == -splitBendPlan.incomingInitialPitchCents)
+    #expect(splitBendPlan.reason.contains("±0.5st"))
+    let splitLateFrame = DJTransitionPlanner.mixFrame(progress: 0.8, plan: splitBendPlan)
+    #expect(splitLateFrame.outgoingPitchCents == splitBendPlan.outgoingTargetPitchCents)
+
+    // 4. Punchy drifting-band / low-conf wide jump selects smashCutOnTheOne preserving lead-in hooks and 2.2s bar cap.
+    let driftingBand = TrackAudioFeatures(
+        trackID: "out_drift",
+        bpm: 118.0,
+        beatConfidence: 0.70,
+        beatOffsetSeconds: 0,
+        key: aMin,
+        leadingSilenceSeconds: 0,
+        energy: 0.72,
+        downbeatOffsetSeconds: 0,
+        tempoDriftBPM: 1.9
+    )
+    let coldPunchyIndie = TrackAudioFeatures(
+        trackID: "in_cold_indie",
+        bpm: 146.0,
+        beatConfidence: 0.75,
+        beatOffsetSeconds: 0,
+        key: eMin,
+        leadingSilenceSeconds: 0.30,
+        mixInSeconds: 0,
+        energy: 0.68,
+        downbeatOffsetSeconds: 0
+    )
+    let smashPlan = DJTransitionPlanner.plan(
+        outgoing: driftingBand,
+        incoming: coldPunchyIndie,
+        outgoingPosition: 180.0,
+        baseCrossfadeDuration: 6.0,
+        allowIntroSkip: true,
+        allowCreativeEffects: true,
+        aggression: DJMixStyle.bold.aggression
+    )
+    #expect(smashPlan.mode == .smashCutOnTheOne)
+    #expect(abs(smashPlan.incomingStartSeconds - 0.30) < 0.01)
+    #expect(smashPlan.reason.contains("smash cut on 1"))
+    let preSmash = DJTransitionPlanner.mixFrame(progress: 0.35, plan: smashPlan)
+    #expect(preSmash.outgoingGain == 1.0)
+    #expect(preSmash.incomingGain == 0.0)
+    #expect(preSmash.outgoingDelayWetMix > 10.0)
+    let atSmash = DJTransitionPlanner.mixFrame(progress: 0.52, plan: smashPlan)
+    #expect(atSmash.incomingGain >= 0.99)
+    #expect(atSmash.incomingLowDb == 0.0)
+
+    let lowConfSmashWait = DJTransitionPlanner.plan(
+        outgoing: TrackAudioFeatures(trackID: "out_95", bpm: 95.0, beatConfidence: 0.70, beatOffsetSeconds: 0, key: aMin, leadingSilenceSeconds: 0, energy: 0.70, tempoDriftBPM: 1.8),
+        incoming: TrackAudioFeatures(trackID: "in_145", bpm: 145.0, beatConfidence: 0.70, beatOffsetSeconds: 0, key: eMin, leadingSilenceSeconds: 0.05, energy: 0.68),
+        outgoingPosition: 101.2,
+        baseCrossfadeDuration: 6.0,
+        allowCreativeEffects: true,
+        aggression: DJMixStyle.bold.aggression
+    )
+    #expect(lowConfSmashWait.mode == .smashCutOnTheOne)
+    #expect(lowConfSmashWait.beatAlignmentDelaySeconds <= 0.75)
+
+    // 5. Post-chorus energy cliff ignores brief 1s drum fills & Verse 2 windows, triggering only on sustained >=6s chorus + >=30% flux drop.
+    var briefFillDetector = OutroSilenceDetector()
+    let shortTrackDur: TimeInterval = 90.0
+    for sec in stride(from: 15.0, to: 42.0, by: 1.0) {
+        briefFillDetector.observe(ptsSeconds: sec, bufferDuration: 1.0, rmsDB: -12.0, trackDuration: shortTrackDur, lowBandPulse: 0.10, vocalPresence: 0.5)
+    }
+    // Single 1s drum fill inside Verse 2 window (< 0.68 * 90 = 61.2s) must NOT arm a chorus cliff.
+    briefFillDetector.observe(ptsSeconds: 45.0, bufferDuration: 1.0, rmsDB: -7.5, trackDuration: shortTrackDur, lowBandPulse: 0.14, vocalPresence: 0.5)
+    for sec in stride(from: 46.0, to: 54.0, by: 1.0) {
+        briefFillDetector.observe(ptsSeconds: sec, bufferDuration: 1.0, rmsDB: -12.0, trackDuration: shortTrackDur, lowBandPulse: 0.10, vocalPresence: 0.15)
+    }
+    #expect(briefFillDetector.detectedOutroKind == .none)
+
+    var cliffDetector = OutroSilenceDetector()
+    let cliffDur: TimeInterval = 210.0
+    for sec in stride(from: 20.0, to: 164.0, by: 1.0) {
+        cliffDetector.observe(ptsSeconds: sec, bufferDuration: 1.0, rmsDB: -11.5, trackDuration: cliffDur, lowBandPulse: 0.10, vocalPresence: 0.6)
+    }
+    // Final chorus peaks at -9.5 dB for 12s before stepping down >=3 dB RMS & >=30% pulse at 176s.
+    for sec in stride(from: 164.0, to: 176.0, by: 1.0) {
+        cliffDetector.observe(ptsSeconds: sec, bufferDuration: 1.0, rmsDB: -9.5, trackDuration: cliffDur, lowBandPulse: 0.12, vocalPresence: 0.65)
+    }
+    for offset in 0..<4 {
+        cliffDetector.observe(ptsSeconds: 176.0 + Double(offset), bufferDuration: 1.0, rmsDB: -13.2, trackDuration: cliffDur, lowBandPulse: 0.07, vocalPresence: 0.15)
+    }
+    #expect(cliffDetector.detectedOutroKind == .boring)
+    #expect(cliffDetector.detectedOutroStart == 176.0)
+
+    // 6. Tight-BPM key-clashed pair in Bold mode extends tempoCutBlend to 4 bars with brighter, faster incoming presence.
+    let abMin = MusicalKey(pitchClass: 8, isMinor: true) // 1A
+    let bMin = MusicalKey(pitchClass: 11, isMinor: true) // 10A (3 semitones away -> tempoCutBlend)
+    let out117 = TrackAudioFeatures(trackID: "out117", bpm: 117.0, beatConfidence: 0.81, beatOffsetSeconds: 0, key: abMin, leadingSilenceSeconds: 0, energy: 0.74, downbeatOffsetSeconds: 0)
+    let in117 = TrackAudioFeatures(trackID: "in117", bpm: 117.0, beatConfidence: 0.89, beatOffsetSeconds: 0, key: bMin, leadingSilenceSeconds: 0, energy: 0.78, downbeatOffsetSeconds: 0)
+    let boldCut = DJTransitionPlanner.plan(
+        outgoing: out117,
+        incoming: in117,
+        outgoingPosition: 180.0,
+        baseCrossfadeDuration: 6.0,
+        allowCreativeEffects: true,
+        aggression: DJMixStyle.bold.aggression
+    )
+    #expect(boldCut.mode == .tempoCutBlend)
+    #expect(boldCut.durationSeconds >= 7.5)
+    let boldCutEarly = DJTransitionPlanner.mixFrame(progress: 0.25, plan: boldCut)
+    #expect(boldCutEarly.outgoingGain == 1.0)
+    #expect(boldCutEarly.incomingGain > 0.70)
+    #expect((boldCutEarly.incomingLowPassHz ?? 0) >= 6_000)
+
+    // 7. 180 BPM octave-folds 1/8th delay cleanly from 0.167s -> 0.333s (not off-beat 0.22s clamp).
+    let out180 = TrackAudioFeatures(trackID: "out180", bpm: 180.0, beatConfidence: 0.78, beatOffsetSeconds: 0, key: aMin, leadingSilenceSeconds: 0, energy: 0.70)
+    let in120LowEnergy = TrackAudioFeatures(trackID: "in120_low", bpm: 120.0, beatConfidence: 0.75, beatOffsetSeconds: 0, key: eMin, leadingSilenceSeconds: 0, energy: 0.45)
+    let octaveEchoPlan = DJTransitionPlanner.plan(
+        outgoing: out180,
+        incoming: in120LowEnergy,
+        outgoingPosition: 180.0,
+        baseCrossfadeDuration: 6.0,
+        allowCreativeEffects: true,
+        aggression: DJMixStyle.bold.aggression
+    )
+    #expect(octaveEchoPlan.mode == .echoOut)
+    #expect(abs(octaveEchoPlan.echoDelayTimeSeconds - (1.0 / 3.0)) < 0.005)
+
+    // 8. Quiet -48 dB tape swells are preserved (not trimmed at -45 dB), while -60 dB silence still trims.
+    let fmt = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
+    let swellBuf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 2400)!
+    swellBuf.frameLength = 2400
+    let swellAmp = Float(pow(10.0, -48.0 / 20.0) * sqrt(2.0))
+    for i in 0..<2400 {
+        swellBuf.floatChannelData![0][i] = swellAmp * sin(2.0 * Float.pi * 220.0 * Float(i) / 24_000.0)
+    }
+    #expect(!AudioTrackAnalyzer.isSilentBuffer(swellBuf))
+    let deadBuf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 2400)!
+    deadBuf.frameLength = 2400
+    #expect(AudioTrackAnalyzer.isSilentBuffer(deadBuf))
+
+    // 9. Wide BPM jump into high-energy incoming live band (drift >= 1.2) selects smashCutOnTheOne over echoOut.
+    let out95Steady = TrackAudioFeatures(trackID: "out95_steady", bpm: 95.0, beatConfidence: 0.75, beatOffsetSeconds: 0, key: aMin, leadingSilenceSeconds: 0, energy: 0.72)
+    let inArchieDrift = TrackAudioFeatures(trackID: "in_archie", bpm: 117.0, beatConfidence: 0.89, beatOffsetSeconds: 0, key: bMin, leadingSilenceSeconds: 0.05, mixInSeconds: 0, energy: 0.78, tempoDriftBPM: 1.6)
+    let indieSmashJump = DJTransitionPlanner.plan(
+        outgoing: out95Steady,
+        incoming: inArchieDrift,
+        outgoingPosition: 180.0,
+        baseCrossfadeDuration: 6.0,
+        allowIntroSkip: true,
+        allowCreativeEffects: true,
+        aggression: DJMixStyle.bold.aggression
+    )
+    #expect(indieSmashJump.mode == .smashCutOnTheOne)
+
+    // 10. Wild preset unlocks ±2st key-bending & basslineTeaseBlend on instrumental pairs; rejects ±2st when exposed vocals present.
+    let fMin = MusicalKey(pitchClass: 5, isMinor: true)     // 4A
+    let eFlatMin = MusicalKey(pitchClass: 3, isMinor: true) // 2A (2 semitones apart -> 12A/10A-style ±200c bend)
+    let outWildInst = TrackAudioFeatures(trackID: "out_wild_inst", bpm: 120.0, beatConfidence: 0.80, beatOffsetSeconds: 0, key: fMin, leadingSilenceSeconds: 0, energy: 0.74, introVocalPresence: 0.90)
+    let inWildInst = TrackAudioFeatures(trackID: "in_wild_inst", bpm: 124.0, beatConfidence: 0.80, beatOffsetSeconds: 0, key: eFlatMin, leadingSilenceSeconds: 0, energy: 0.76, introVocalPresence: 0.10)
+    let wildBentPlan = DJTransitionPlanner.plan(
+        outgoing: outWildInst,
+        incoming: inWildInst,
+        outgoingPosition: 180.0,
+        baseCrossfadeDuration: 8.0,
+        allowCreativeEffects: true,
+        outgoingVocalPresence: 0.0, // live tail has no vocals -> vocalClash must be false despite introVocalPresence=0.90!
+        aggression: DJMixStyle.wild.aggression
+    )
+    #expect(!wildBentPlan.vocalClashDetected)
+    #expect(wildBentPlan.mode == .basslineTeaseBlend)
+    #expect(abs(wildBentPlan.incomingInitialPitchCents) == 200.0)
+
+    // 11. Exposed-vocal / energy-drop radio segue selects cleanTailSegue with open highs and zero unity-hold on clashing fades.
+    let inExposedVocalClash = TrackAudioFeatures(trackID: "in_exposed_voc", bpm: 120.0, beatConfidence: 0.80, beatOffsetSeconds: 0, key: eFlatMin, leadingSilenceSeconds: 0.1, energy: 0.45, introVocalPresence: 0.85)
+    let exposedSegue = DJTransitionPlanner.plan(
+        outgoing: outWildInst,
+        incoming: inExposedVocalClash,
+        outgoingPosition: 180.0,
+        baseCrossfadeDuration: 6.0,
+        allowCreativeEffects: true,
+        outgoingHasNaturalFadeOut: true,
+        aggression: DJMixStyle.bold.aggression
+    )
+    #expect(exposedSegue.mode == .cleanTailSegue)
+    #expect(exposedSegue.incomingInitialRate == 1.0)
+    #expect(!exposedSegue.preserveOutgoingFadeOut)
+    let segueMid = DJTransitionPlanner.mixFrame(progress: 0.35, plan: exposedSegue)
+    #expect(segueMid.incomingLowPassHz == nil)
+    #expect(segueMid.incomingLowDb == 0)
+    #expect(segueMid.outgoingGain < 0.75)
+
+    // Compatible harmonic blend with vocalClash also disables p < 0.70 unity hold on outgoing.
+    let harmonicVocClash = DJTransitionPlanner.plan(
+        outgoing: out120,
+        incoming: TrackAudioFeatures(trackID: "in_v_clash", bpm: 120.0, beatConfidence: 0.80, beatOffsetSeconds: 0, key: aMin, leadingSilenceSeconds: 0, energy: 0.65, introVocalPresence: 0.70),
+        outgoingPosition: 180.0,
+        baseCrossfadeDuration: 8.0,
+        allowCreativeEffects: true,
+        outgoingVocalPresence: 0.70,
+        outgoingHasNaturalFadeOut: true,
+        aggression: DJMixStyle.bold.aggression
+    )
+    #expect(harmonicVocClash.vocalClashDetected)
+    #expect(!harmonicVocClash.preserveOutgoingFadeOut)
+    #expect(DJTransitionPlanner.mixFrame(progress: 0.40, plan: harmonicVocClash).outgoingGain < 0.90)
 }

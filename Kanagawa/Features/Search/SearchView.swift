@@ -356,8 +356,6 @@ struct SearchView: View {
                 if case let .song(track) = item {
                     let isHovered = hoveredSongID == track.id
                     let isCurrent = playbackStore.currentTrack?.id == track.id
-                    let isSaved = libraryStore.isTrackSaved(track.id)
-                    let isDownloaded = downloadStore.isDownloaded(track.id)
 
                     HStack(spacing: 12) {
                         ZStack {
@@ -404,6 +402,29 @@ struct SearchView: View {
                         .labelStyle(.iconOnly)
                         .foregroundStyle(.secondary)
                         .buttonStyle(.tactile)
+                        .help("Play Next")
+
+                        Button("Queue Last", systemImage: "text.line.last.and.arrowtriangle.forward") {
+                            playbackStore.enqueueLast(track)
+                        }
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(.secondary)
+                        .buttonStyle(.tactile)
+                        .help("Queue Last")
+
+                        Menu {
+                            TrackMenuItems(track: track)
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 28, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .help("More options for \(track.title)")
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
@@ -418,35 +439,9 @@ struct SearchView: View {
                     .onTapGesture {
                         playbackStore.play(track: track)
                     }
+                    .draggable(MusicDragItem.track(track))
                     .contextMenu {
-                        let isDisliked = libraryStore.isTrackDisliked(track.id)
-                        Button(
-                            isSaved ? "Remove from Library" : "Add to Library",
-                            systemImage: isSaved ? "heart.fill" : "heart"
-                        ) {
-                            libraryStore.toggleSaveTrack(track)
-                        }
-                        Button(
-                            isDisliked ? "Remove Dislike" : "Dislike",
-                            systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
-                        ) {
-                            libraryStore.toggleDislikeTrack(track)
-                        }
-                        Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
-                            playbackStore.enqueueNext(track)
-                        }
-                        MusicShareLink(track: track)
-                        AddToPlaylistMenu(track: track)
-                        Button(
-                            isDownloaded ? "Remove Download" : "Download",
-                            systemImage: isDownloaded ? "trash" : "arrow.down.circle"
-                        ) {
-                            if isDownloaded {
-                                downloadStore.removeDownload(trackID: track.id)
-                            } else {
-                                downloadStore.download(track: track)
-                            }
-                        }
+                        TrackMenuItems(track: track)
                     }
                 }
             }
@@ -510,12 +505,12 @@ struct SearchView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.tactile)
+            .draggable(MusicDragItem.album(album))
             .contextMenu {
-                MusicShareLink(album: album)
+                AlbumMenuItems(album: album)
             }
 
         case let .artist(artist):
-            let isArtistSaved = libraryStore.isArtistSaved(artist.id)
             NavigationLink(value: artist) {
                 VStack(alignment: .center, spacing: 7) {
                     macGridArtwork(url: artist.artworkURL, isCircle: true)
@@ -533,14 +528,9 @@ struct SearchView: View {
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(.tactile)
+            .draggable(MusicDragItem.artist(artist))
             .contextMenu {
-                Button(
-                    isArtistSaved ? "Remove Artist from Library" : "Like Artist",
-                    systemImage: isArtistSaved ? "heart.fill" : "heart"
-                ) {
-                    libraryStore.toggleSaveArtist(artist)
-                }
-                MusicShareLink(artist: artist)
+                ArtistMenuItems(artist: artist)
             }
 
         case let .playlist(playlist):
@@ -561,6 +551,10 @@ struct SearchView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.tactile)
+            .draggable(MusicDragItem.playlist(playlist))
+            .contextMenu {
+                PlaylistMenuItems(playlist: playlist)
+            }
 
         case .song:
             EmptyView()
@@ -596,9 +590,6 @@ struct SearchView: View {
         switch item {
         case let .song(track):
             let isCurrent = playbackStore.currentTrack?.id == track.id
-            let isSaved = libraryStore.isTrackSaved(track.id)
-            let isDisliked = libraryStore.isTrackDisliked(track.id)
-            let isDownloaded = downloadStore.isDownloaded(track.id)
             let artworkSize: CGFloat = isFeatured ? 64 : 48
 
             HStack(spacing: 12) {
@@ -646,33 +637,7 @@ struct SearchView: View {
                 .accessibilityHint("Plays this song and continues through search results")
 
                 Menu {
-                    Button(
-                        isSaved ? "Remove from Library" : "Add to Library",
-                        systemImage: isSaved ? "heart.fill" : "heart"
-                    ) {
-                        libraryStore.toggleSaveTrack(track)
-                    }
-                    Button(
-                        isDisliked ? "Remove Dislike" : "Dislike",
-                        systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
-                    ) {
-                        libraryStore.toggleDislikeTrack(track)
-                    }
-                    Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
-                        playbackStore.enqueueNext(track)
-                    }
-                    MusicShareLink(track: track)
-                    AddToPlaylistMenu(track: track)
-                    Button(
-                        isDownloaded ? "Remove Download" : "Download",
-                        systemImage: isDownloaded ? "trash" : "arrow.down.circle"
-                    ) {
-                        if isDownloaded {
-                            downloadStore.removeDownload(trackID: track.id)
-                        } else {
-                            downloadStore.download(track: track)
-                        }
-                    }
+                    TrackMenuItems(track: track)
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.body.weight(.semibold))
@@ -681,6 +646,10 @@ struct SearchView: View {
                 }
                 .buttonStyle(.tactile)
                 .accessibilityLabel("More options for \(track.title)")
+            }
+            .draggable(MusicDragItem.track(track))
+            .contextMenu {
+                TrackMenuItems(track: track)
             }
 
         case let .album(album):
@@ -704,12 +673,12 @@ struct SearchView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .draggable(MusicDragItem.album(album))
             .contextMenu {
-                MusicShareLink(album: album)
+                AlbumMenuItems(album: album)
             }
 
         case let .artist(artist):
-            let isArtistSaved = libraryStore.isArtistSaved(artist.id)
             let artworkSize: CGFloat = isFeatured ? 64 : 48
             NavigationLink(value: artist) {
                 HStack(spacing: 12) {
@@ -733,14 +702,9 @@ struct SearchView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .draggable(MusicDragItem.artist(artist))
             .contextMenu {
-                Button(
-                    isArtistSaved ? "Remove Artist from Library" : "Like Artist",
-                    systemImage: isArtistSaved ? "heart.fill" : "heart"
-                ) {
-                    libraryStore.toggleSaveArtist(artist)
-                }
-                MusicShareLink(artist: artist)
+                ArtistMenuItems(artist: artist)
             }
 
         case let .playlist(playlist):
@@ -766,6 +730,10 @@ struct SearchView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .draggable(MusicDragItem.playlist(playlist))
+            .contextMenu {
+                PlaylistMenuItems(playlist: playlist)
             }
         }
     }

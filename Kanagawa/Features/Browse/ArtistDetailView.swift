@@ -383,8 +383,9 @@ struct ArtistDetailView: View {
             .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
         }
         .buttonStyle(.tactile)
+        .draggable(MusicDragItem.album(album))
         .contextMenu {
-            MusicShareLink(album: album)
+            AlbumMenuItems(album: album)
         }
     }
 
@@ -449,6 +450,10 @@ struct ArtistDetailView: View {
                     .contentShape(Rectangle())
                     .onTapGesture {
                         playbackStore.play(track: track, fromQueue: songs, startingAt: index)
+                    }
+                    .draggable(MusicDragItem.track(track))
+                    .contextMenu {
+                        TrackMenuItems(track: track)
                     }
 
                     if index < songs.count - 1 {
@@ -591,6 +596,10 @@ struct ArtistDetailView: View {
                     .onTapGesture {
                         playbackStore.play(track: track, fromQueue: songs, startingAt: index)
                     }
+                    .draggable(MusicDragItem.track(track))
+                    .contextMenu {
+                        TrackMenuItems(track: track)
+                    }
                 }
             }
         }
@@ -599,40 +608,8 @@ struct ArtistDetailView: View {
     #endif
 
     private func trackMenu(track: Track) -> some View {
-        let isSaved = libraryStore.isTrackSaved(track.id)
-        let isDownloaded = downloadStore.isDownloaded(track.id)
-        let isDownloading = downloadStore.isDownloadingOrQueued(track.id)
-
-        return Menu {
-            let isDisliked = libraryStore.isTrackDisliked(track.id)
-            Button(
-                isSaved ? "Remove from Library" : "Add to Library",
-                systemImage: isSaved ? "heart.fill" : "heart"
-            ) {
-                libraryStore.toggleSaveTrack(track)
-            }
-            Button(
-                isDisliked ? "Remove Dislike" : "Dislike",
-                systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
-            ) {
-                libraryStore.toggleDislikeTrack(track)
-            }
-            Button(
-                isDownloaded ? "Remove Download" : (isDownloading ? "Downloading…" : "Download for Offline"),
-                systemImage: isDownloaded ? "trash" : "arrow.down.circle"
-            ) {
-                if isDownloaded {
-                    downloadStore.removeDownload(trackID: track.id)
-                } else {
-                    downloadStore.download(track: track)
-                }
-            }
-            .disabled(isDownloading)
-            Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
-                playbackStore.enqueueNext(track)
-            }
-            MusicShareLink(track: track)
-            AddToPlaylistMenu(track: track)
+        Menu {
+            TrackMenuItems(track: track)
         } label: {
             Image(systemName: "ellipsis")
                 .font(.subheadline.weight(.semibold))
@@ -702,8 +679,9 @@ struct ArtistDetailView: View {
                             .frame(width: 152, alignment: .leading)
                         }
                         .buttonStyle(.tactile)
+                        .draggable(MusicDragItem.album(album))
                         .contextMenu {
-                            MusicShareLink(album: album)
+                            AlbumMenuItems(album: album)
                         }
                     }
                 }

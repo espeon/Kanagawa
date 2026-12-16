@@ -98,3 +98,21 @@ private func makeTrack(_ id: String) -> Track {
     #expect(!rejected)
     #expect(queue.items.map(\.track.id) == ["a", "d", "b", "c", "e"])
 }
+
+@Test func enqueueNextAndAppendContentsOfPreserveOrderAndCurrentIndex() {
+    var queue = QueueState()
+    queue.replaceQueue(with: [makeTrack("a"), makeTrack("b"), makeTrack("c")], startingAt: 1)
+
+    queue.enqueueNext(contentsOf: [makeTrack("x"), makeTrack("y")])
+    #expect(queue.items.map(\.track.id) == ["a", "b", "x", "y", "c"])
+    #expect(queue.currentIndex == 1)
+
+    queue.append(contentsOf: [makeTrack("z1"), makeTrack("z2")])
+    #expect(queue.items.map(\.track.id) == ["a", "b", "x", "y", "c", "z1", "z2"])
+    #expect(queue.currentIndex == 1)
+
+    var emptyQueue = QueueState()
+    emptyQueue.append(contentsOf: [makeTrack("first"), makeTrack("second")])
+    #expect(emptyQueue.items.map(\.track.id) == ["first", "second"])
+    #expect(emptyQueue.currentIndex == 0)
+}

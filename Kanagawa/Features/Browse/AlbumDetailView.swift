@@ -19,6 +19,7 @@ struct AlbumDetailView: View {
     @State private var showsNavTitle = false
     @State private var isDescriptionExpanded = false
     @State private var containerWidth: CGFloat = 700
+    @State private var isPlaylistDropTargeted = false
 
     init(summary: AlbumSummary) {
         self.browseID = summary.id
@@ -125,6 +126,21 @@ struct AlbumDetailView: View {
             #else
             .ignoresSafeArea(edges: isPlaylist ? .top : [])
             #endif
+            .musicDropBorder(isPlaylist && isPlaylistDropTargeted, cornerRadius: 12)
+            .dropDestination(for: MusicDragItem.self) { items, _ in
+                guard isPlaylist else { return false }
+                let playlist = PlaylistSummary(
+                    id: browseID,
+                    title: title,
+                    author: subtitle,
+                    artworkURL: artworkURL
+                )
+                return libraryStore.addDroppedItems(items, toPlaylist: playlist, playbackStore: playbackStore) {
+                    Task { await load() }
+                }
+            } isTargeted: { targeted in
+                isPlaylistDropTargeted = isPlaylist && targeted
+            }
             .onGeometryChange(for: CGFloat.self) { geometry in
                 geometry.size.width
             } action: { _, width in
@@ -234,6 +250,11 @@ struct AlbumDetailView: View {
             .frame(width: coverSide, height: coverSide)
             .clipShape(.rect(cornerRadius: 12))
             .glassEffect(.clear, in: .rect(cornerRadius: 12))
+            .draggable(
+                isPlaylist
+                    ? MusicDragItem.playlist(PlaylistSummary(id: browseID, title: title, author: subtitle, artworkURL: artworkURL))
+                    : MusicDragItem.album(AlbumSummary(id: browseID, title: title, artist: subtitle, year: year, artworkURL: artworkURL))
+            )
 
             VStack(alignment: .leading, spacing: 10) {
                 Text(title)
@@ -309,6 +330,47 @@ struct AlbumDetailView: View {
                     .frame(width: 36, height: 36)
                     .background(.white.opacity(0.14), in: .circle)
                     .buttonStyle(.plain)
+
+                    Menu {
+                        if !tracks.isEmpty {
+                            Button("Queue Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
+                                playbackStore.enqueueNext(contentsOf: tracks)
+                            }
+                            Button("Queue Last", systemImage: "text.line.last.and.arrowtriangle.forward") {
+                                playbackStore.enqueueLast(contentsOf: tracks)
+                            }
+                            Divider()
+                        }
+                        if isPlaylist {
+                            MusicShareLink(
+                                playlist: PlaylistSummary(
+                                    id: browseID,
+                                    title: title,
+                                    author: subtitle,
+                                    artworkURL: artworkURL
+                                )
+                            )
+                        } else {
+                            MusicShareLink(
+                                album: AlbumSummary(
+                                    id: browseID,
+                                    title: title,
+                                    artist: subtitle,
+                                    year: year,
+                                    artworkURL: artworkURL
+                                )
+                            )
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(.white.opacity(0.14), in: .circle)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
                 }
                 .padding(.top, 8)
             }
@@ -599,9 +661,7 @@ struct AlbumDetailView: View {
     }
 
     private func trackRow(track: Track, index: Int, tracks: [Track]) -> some View {
-        let isSaved = libraryStore.isTrackSaved(track.id)
         let isDownloaded = downloadStore.isDownloaded(track.id)
-        let isDownloading = downloadStore.isDownloadingOrQueued(track.id)
         let isActiveTrack = playbackStore.currentTrack?.id == track.id
 
         return HStack(spacing: 12) {
@@ -756,34 +816,7 @@ struct AlbumDetailView: View {
             }
 
             Menu {
-                let isDisliked = libraryStore.isTrackDisliked(track.id)
-                Button(
-                    isSaved ? "Remove from Library" : "Add to Library",
-                    systemImage: isSaved ? "heart.fill" : "heart"
-                ) {
-                    libraryStore.toggleSaveTrack(track)
-                }
-                Button(
-                    isDisliked ? "Remove Dislike" : "Dislike",
-                    systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
-                ) {
-                    libraryStore.toggleDislikeTrack(track)
-                }
-                AddToPlaylistMenu(track: track)
-                Button(
-                    isDownloaded ? "Remove Download" : (isDownloading ? "Downloading…" : "Download for Offline"),
-                    systemImage: isDownloaded ? "trash" : "arrow.down.circle"
-                ) {
-                    if isDownloaded {
-                        downloadStore.removeDownload(trackID: track.id)
-                    } else {
-                        downloadStore.download(track: track)
-                    }
-                }
-                .disabled(isDownloading)
-                Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
-                    playbackStore.enqueueNext(track)
-                }
+                TrackMenuItems(track: track)
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.subheadline.weight(.semibold))
@@ -802,35 +835,9 @@ struct AlbumDetailView: View {
         .onTapGesture {
             playbackStore.play(track: track, fromQueue: tracks, startingAt: index)
         }
+        .draggable(MusicDragItem.track(track))
         .contextMenu {
-            let isDisliked = libraryStore.isTrackDisliked(track.id)
-            MusicShareLink(track: track)
-            Button(
-                isSaved ? "Remove from Library" : "Add to Library",
-                systemImage: isSaved ? "heart.fill" : "heart"
-            ) {
-                libraryStore.toggleSaveTrack(track)
-            }
-            Button(
-                isDisliked ? "Remove Dislike" : "Dislike",
-                systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
-            ) {
-                libraryStore.toggleDislikeTrack(track)
-            }
-            AddToPlaylistMenu(track: track)
-            Button(
-                isDownloaded ? "Remove Download" : "Download for Offline",
-                systemImage: isDownloaded ? "trash" : "arrow.down.circle"
-            ) {
-                if isDownloaded {
-                    downloadStore.removeDownload(trackID: track.id)
-                } else {
-                    downloadStore.download(track: track)
-                }
-            }
-            Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
-                playbackStore.enqueueNext(track)
-            }
+            TrackMenuItems(track: track)
         }
     }
 

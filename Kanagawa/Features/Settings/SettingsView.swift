@@ -370,6 +370,15 @@ private struct PlaybackSettingsView: View {
                 }
                 .pickerStyle(.menu)
 
+                if store.crossfadeMode == .auto {
+                    Picker("Mix Style", selection: $store.djMixStyle) {
+                        ForEach(DJMixStyle.allCases) { style in
+                            Text(style.displayName).tag(style)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                }
+
                 if store.crossfadeMode == .timed || developerModeEnabled {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {

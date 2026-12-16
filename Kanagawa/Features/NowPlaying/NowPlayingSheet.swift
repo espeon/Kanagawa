@@ -1330,6 +1330,9 @@ private struct MacNowPlayingMoreMenuItems: View {
         if let track = playbackStore.currentTrack {
             let isSaved = libraryStore.isTrackSaved(track.id)
             let isDisliked = libraryStore.isTrackDisliked(track.id)
+            Button("Start Radio", systemImage: "dot.radiowaves.left.and.right") {
+                playbackStore.playRadio(for: track)
+            }
             Button(
                 isSaved ? "Remove from Library" : "Add to Library",
                 systemImage: isSaved ? "heart.fill" : "heart"

@@ -65,6 +65,12 @@ final class PlaybackStore {
             syncPipelineCrossfadeDuration()
         }
     }
+    var djMixStyle: DJMixStyle {
+        didSet {
+            UserDefaults.standard.set(djMixStyle.rawValue, forKey: Self.djMixStyleDefaultsKey)
+            syncPipelineCrossfadeDuration()
+        }
+    }
     var crossfadeDurationSeconds: Double {
         didSet {
             let clamped = min(max(crossfadeDurationSeconds, 1.0), 12.0)
@@ -120,6 +126,7 @@ final class PlaybackStore {
     private static let persistedPlaybackKey = "kanagawa.persistedPlayback"
     private static let crossfadeEnabledDefaultsKey = "kanagawa.crossfadeEnabled"
     private static let crossfadeModeDefaultsKey = "kanagawa.crossfadeMode"
+    private static let djMixStyleDefaultsKey = "kanagawa.djMixStyle"
     private static let crossfadeDurationDefaultsKey = "kanagawa.crossfadeDurationSeconds"
     private static let crossfadeSkipSameAlbumDefaultsKey = "kanagawa.crossfadeSkipSameAlbum"
 
@@ -166,6 +173,12 @@ final class PlaybackStore {
             self.crossfadeMode = .auto
         } else {
             self.crossfadeMode = .off
+        }
+        if let rawStyle = defaults.string(forKey: Self.djMixStyleDefaultsKey),
+           let parsedStyle = DJMixStyle(rawValue: rawStyle) {
+            self.djMixStyle = parsedStyle
+        } else {
+            self.djMixStyle = .bold
         }
         if defaults.object(forKey: Self.crossfadeDurationDefaultsKey) != nil {
             self.crossfadeDurationSeconds = min(max(defaults.double(forKey: Self.crossfadeDurationDefaultsKey), 1.0), 12.0)
@@ -308,6 +321,93 @@ final class PlaybackStore {
             queueState.enqueueNext(track)
             preloadNextIfNeeded()
         }
+    }
+
+    func enqueueLast(_ track: Track) {
+        if queueState.currentTrack == nil {
+            play(track: track)
+        } else {
+            queueState.append(track)
+            preloadNextIfNeeded()
+        }
+    }
+
+    func enqueueNext(contentsOf tracks: [Track]) {
+        guard !tracks.isEmpty else { return }
+        if queueState.currentTrack == nil {
+            play(track: tracks[0], fromQueue: tracks, startingAt: 0)
+        } else {
+            queueState.enqueueNext(contentsOf: tracks)
+            preloadNextIfNeeded()
+        }
+    }
+
+    func enqueueLast(contentsOf tracks: [Track]) {
+        guard !tracks.isEmpty else { return }
+        if queueState.currentTrack == nil {
+            play(track: tracks[0], fromQueue: tracks, startingAt: 0)
+        } else {
+            queueState.append(contentsOf: tracks)
+            preloadNextIfNeeded()
+        }
+    }
+
+    func insertTracks(_ tracks: [Track], afterTrackID: String?) {
+        guard !tracks.isEmpty else { return }
+        if queueState.currentTrack == nil {
+            play(track: tracks[0], fromQueue: tracks, startingAt: 0)
+        } else {
+            queueState.insert(tracks, afterTrackID: afterTrackID)
+            preloadNextIfNeeded()
+        }
+    }
+
+    func playCollection(browseID: String, shuffle: Bool = false) async {
+        let tracks = await loadCollectionTracks(browseID: browseID)
+        guard !tracks.isEmpty else { return }
+        let ordered = shuffle ? tracks.shuffled() : tracks
+        play(track: ordered[0], fromQueue: ordered, startingAt: 0)
+    }
+
+    func enqueueCollectionNext(browseID: String) async {
+        let tracks = await loadCollectionTracks(browseID: browseID)
+        enqueueNext(contentsOf: tracks)
+    }
+
+    func enqueueCollectionLast(browseID: String) async {
+        let tracks = await loadCollectionTracks(browseID: browseID)
+        enqueueLast(contentsOf: tracks)
+    }
+
+    func playArtistTopSongs(browseID: String) async {
+        guard let detail = try? await backend.fetchArtist(browseID: browseID),
+              !detail.topSongs.isEmpty else { return }
+        play(track: detail.topSongs[0], fromQueue: detail.topSongs, startingAt: 0)
+    }
+
+    func enqueueArtistNext(browseID: String) async {
+        guard let detail = try? await backend.fetchArtist(browseID: browseID) else { return }
+        enqueueNext(contentsOf: detail.topSongs)
+    }
+
+    func enqueueArtistLast(browseID: String) async {
+        guard let detail = try? await backend.fetchArtist(browseID: browseID) else { return }
+        enqueueLast(contentsOf: detail.topSongs)
+    }
+
+    func loadCollectionTracks(browseID: String) async -> [Track] {
+        if let detail = try? await backend.fetchAlbum(browseID: browseID), !detail.tracks.isEmpty {
+            return detail.tracks
+        }
+        if !browseID.hasPrefix("VL"), !browseID.hasPrefix("OLAK"),
+           let detail = try? await backend.fetchAlbum(browseID: "VL\(browseID)"), !detail.tracks.isEmpty {
+            return detail.tracks
+        }
+        return []
+    }
+
+    func loadArtistTopTracks(browseID: String) async -> [Track] {
+        (try? await backend.fetchArtist(browseID: browseID))?.topSongs ?? []
     }
 
     func togglePlayPause() {
@@ -502,9 +602,11 @@ final class PlaybackStore {
             nextTrack: queueState.nextItem?.track
         )
         let allowIntroSkip = effectiveMode == .auto
+        let aggression = djMixStyle.aggression
         Task { [pipeline] in
             await pipeline.setCrossfadeMode(effectiveMode)
             await pipeline.setAllowIntroSkip(allowIntroSkip)
+            await pipeline.setMixAggression(aggression)
             await pipeline.setCrossfadeDuration(effective)
         }
     }

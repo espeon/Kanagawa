@@ -13,6 +13,7 @@ struct MiniPlayerView: View {
 
     @State private var swipeOffset: CGFloat = 0
     @State private var skipHapticTrigger = 0
+    @State private var isDropTargeted = false
 
     private var isLoadingTrack: Bool {
         switch playbackStore.playbackState {
@@ -76,6 +77,7 @@ struct MiniPlayerView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(track.map { "Now Playing, \($0.title)" } ?? "Open Now Playing")
             .accessibilityHint("Shows the full player")
+            .optionalTrackDraggable(track)
 
             Spacer(minLength: 8)
 
@@ -109,6 +111,12 @@ struct MiniPlayerView: View {
         }
         .padding(.horizontal, isInline ? 8 : 12)
         .padding(.vertical, 6)
+        .musicDropBorder(isDropTargeted, cornerRadius: 22)
+        .dropDestination(for: MusicDragItem.self) { items, _ in
+            playbackStore.enqueue(dragItems: items, placement: .next)
+        } isTargeted: { targeted in
+            isDropTargeted = targeted
+        }
         .overlay(alignment: .bottom) {
             if !isInline {
                 let duration = max(playbackStore.playbackState.duration, 0)
@@ -166,5 +174,16 @@ struct MiniPlayerView: View {
         #if os(iOS)
         .matchedTransitionSource(id: "now-playing", in: namespace)
         #endif
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func optionalTrackDraggable(_ track: Track?) -> some View {
+        if let track {
+            draggable(MusicDragItem.track(track))
+        } else {
+            self
+        }
     }
 }

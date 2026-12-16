@@ -76,18 +76,28 @@ public struct QueueState: Equatable, Sendable {
     }
 
     public mutating func enqueueNext(_ track: Track) {
-        let newItem = QueueItem(track: track)
+        enqueueNext(contentsOf: [track])
+    }
+
+    public mutating func enqueueNext<S: Sequence>(contentsOf tracks: S) where S.Element == Track {
+        let newItems = tracks.map { QueueItem(track: $0) }
+        guard !newItems.isEmpty else { return }
         guard let currentIndex, items.indices.contains(currentIndex) else {
-            items = [newItem]
+            items = newItems
             self.currentIndex = 0
             return
         }
-        items.insert(newItem, at: currentIndex + 1)
+        items.insert(contentsOf: newItems, at: currentIndex + 1)
     }
 
     public mutating func append(_ track: Track) {
-        let newItem = QueueItem(track: track)
-        items.append(newItem)
+        append(contentsOf: [track])
+    }
+
+    public mutating func append<S: Sequence>(contentsOf tracks: S) where S.Element == Track {
+        let newItems = tracks.map { QueueItem(track: $0) }
+        guard !newItems.isEmpty else { return }
+        items.append(contentsOf: newItems)
         if currentIndex == nil {
             currentIndex = 0
         }

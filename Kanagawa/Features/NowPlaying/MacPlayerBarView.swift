@@ -26,6 +26,7 @@ struct MacPlayerBarView: View {
     @State private var isDraggingScrubber = false
     @State private var dragProgress: Double = 0
     @State private var isVolumePresented = false
+    @State private var isDropTargeted = false
 
     private var currentTrack: Track? {
         playbackStore.playbackState.currentTrack
@@ -79,6 +80,19 @@ struct MacPlayerBarView: View {
         }
         .contentShape(.capsule)
         .glassEffect(.regular, in: .capsule)
+        .overlay {
+            if isDropTargeted {
+                Capsule()
+                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                    .background(Color.accentColor.opacity(0.12), in: .capsule)
+                    .allowsHitTesting(false)
+            }
+        }
+        .dropDestination(for: MusicDragItem.self) { items, _ in
+            playbackStore.enqueue(dragItems: items, placement: .next)
+        } isTargeted: { targeted in
+            isDropTargeted = targeted
+        }
         .shadow(color: .black.opacity(0.28), radius: 18, y: 8)
     }
 
@@ -184,6 +198,7 @@ struct MacPlayerBarView: View {
                         isHoveringArtwork = hovering
                     }
                     .help("Open Full Player")
+                    .draggable(MusicDragItem.track(track))
 
                     VStack(alignment: .leading, spacing: 1) {
                         Button {
@@ -200,6 +215,7 @@ struct MacPlayerBarView: View {
                             isHoveringTitle = hovering
                         }
                         .help("Open Full Player")
+                    .draggable(MusicDragItem.track(track))
 
                         if let error = playbackStore.failureMessage {
                             Text(error)

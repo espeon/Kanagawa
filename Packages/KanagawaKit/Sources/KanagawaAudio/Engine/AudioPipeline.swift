@@ -47,6 +47,7 @@ public actor AudioPipeline {
     private var crossfadeDuration: TimeInterval = 0
     private var crossfadeMode: CrossfadeMode = .auto
     private var allowIntroSkip = false
+    private var mixAggression: Double = 0.90
     private var queuedNextStream: ResolvedStream?
     private var crossfadeTask: Task<Void, Never>?
     private var fadeOutTask: Task<Void, Never>?
@@ -247,6 +248,10 @@ public actor AudioPipeline {
                 _ = await CoreMLBeatTracker.shared.ensureModelAvailableIfNeeded()
             }
         }
+    }
+
+    public func setMixAggression(_ aggression: Double) {
+        mixAggression = min(max(aggression, 0.0), 1.0)
     }
 
     public func setNextStreamForCrossfade(_ stream: ResolvedStream?) async {
@@ -634,8 +639,8 @@ public actor AudioPipeline {
                     if crossfadeDuration > 0 {
                         activeLoopRecorder.append(pcm, ptsSeconds: packet.ptsSeconds)
                     }
-                    if remainingToEnd <= 15.0, let chunkVocal = liveVocal {
-                        outgoingTailVocalPresence = outgoingTailVocalPresence * 0.75 + chunkVocal * 0.25
+                    if remainingToEnd <= 28.0, let chunkVocal = liveVocal {
+                        outgoingTailVocalPresence = outgoingTailVocalPresence * 0.80 + chunkVocal * 0.20
                     }
                 }
 
@@ -1016,25 +1021,45 @@ public actor AudioPipeline {
         }
     }
 
-    private func easeDeckRateToUnity(deck: DeckID, from startRate: Float, generation: UUID) {
+    private func easeDeckRateAndPitchToUnity(
+        deck: DeckID,
+        fromRate startRate: Float,
+        fromPitchCents startPitchCents: Float,
+        generation: UUID
+    ) {
         rateEaseTask?.cancel()
         rateEaseTask = Task { [weak self] in
-            await self?.runRateEaseLoop(deck: deck, from: startRate, generation: generation)
+            await self?.runRateEaseLoop(
+                deck: deck,
+                fromRate: startRate,
+                fromPitchCents: startPitchCents,
+                generation: generation
+            )
         }
     }
 
-    private func runRateEaseLoop(deck: DeckID, from startRate: Float, generation: UUID) async {
-        // Glide back to 1.0x at ~0.4%/s (3s...14s) so the recovery is imperceptible to the listener.
-        let glideSeconds = min(max(Double(abs(startRate - 1.0)) / 0.004, 3.0), 14.0)
+    private func runRateEaseLoop(
+        deck: DeckID,
+        fromRate startRate: Float,
+        fromPitchCents startPitchCents: Float,
+        generation: UUID
+    ) async {
+        // Glide rate (~0.4%/s) and key-bend pitch (~14 cents/s) back to neutral over 3s...14s.
+        let rateSeconds = Double(abs(startRate - 1.0)) / 0.004
+        let pitchSeconds = Double(abs(startPitchCents)) / 14.0
+        let glideSeconds = min(max(max(rateSeconds, pitchSeconds), 3.0), 14.0)
         let steps = max(20, Int((glideSeconds / 0.05).rounded()))
         for step in 1...steps {
             try? await Task.sleep(for: .milliseconds(50))
             guard !Task.isCancelled, playbackGeneration == generation else { return }
             let t = Float(step) / Float(steps)
             let rate = startRate + (1.0 - startRate) * t
+            let pitch = startPitchCents + (0.0 - startPitchCents) * t
             engineController.setDeckPlaybackRate(rate, on: deck)
+            engineController.setDeckPitchCents(pitch, on: deck)
         }
         engineController.setDeckPlaybackRate(1.0, on: deck)
+        engineController.setDeckPitchCents(0.0, on: deck)
     }
 
     private func runProgressLoop(trackID: String, generation: UUID) async {
@@ -1068,7 +1093,8 @@ public actor AudioPipeline {
                         outgoingVocalPresence: outgoingTailVocalPresence,
                         outgoingHasNaturalFadeOut: hasNaturalFadeOut,
                         outgoingOutroKind: effectiveOutroKind,
-                        liveOutgoingBeatOffsetSeconds: liveBeatOffset
+                        liveOutgoingBeatOffsetSeconds: liveBeatOffset,
+                        aggression: mixAggression
                     )
                     let defaultFadeStart = currentDuration - previewPlan.durationSeconds
                     let targetFadeStart: TimeInterval
@@ -1089,8 +1115,9 @@ public actor AudioPipeline {
                         outroTriggerLabel = nil
                     }
                     let remaining = currentDuration - currentPosition
+                    let preloadLead = max(1.5, previewPlan.beatAlignmentDelaySeconds + 0.5)
                     if previewPlan.durationSeconds > 0,
-                       currentPosition >= targetFadeStart - 1.5 && remaining > 0.6 {
+                       currentPosition >= targetFadeStart - preloadLead && remaining > 0.6 {
                         if targetFadeStart < defaultFadeStart - 0.5, let triggerKind = outroTriggerLabel {
                             AppLogStore.shared.log(
                                 "Outro trigger (\(triggerKind)) \(trackID): fadeAt=\(String(format: "%.1f", targetFadeStart))s (default=\(String(format: "%.1f", defaultFadeStart))s, dur=\(String(format: "%.1f", currentDuration))s)",
@@ -1184,11 +1211,12 @@ public actor AudioPipeline {
                 outgoingVocalPresence: outgoingTailVocalPresence,
                 outgoingHasNaturalFadeOut: hasNaturalFadeOut,
                 outgoingOutroKind: effectiveOutroKind,
-                liveOutgoingBeatOffsetSeconds: liveBeatOffset
+                liveOutgoingBeatOffsetSeconds: liveBeatOffset,
+                aggression: mixAggression
             )
 
             let standbyTargetStart: TimeInterval = (
-                plan.incomingStartSeconds > 0.5
+                plan.incomingStartSeconds > 0.20
                     && (incomingDuration <= 0 || plan.incomingStartSeconds < incomingDuration - 20.0)
             ) ? plan.incomingStartSeconds : 0
             if standbyTargetStart > 0 {
@@ -1207,6 +1235,7 @@ public actor AudioPipeline {
             )
             engineController.setDeckFadeGain(0.0, on: incomingDeck)
             engineController.setDeckPlaybackRate(plan.incomingInitialRate, on: incomingDeck)
+            engineController.setDeckPitchCents(plan.incomingInitialPitchCents, on: incomingDeck)
             engineController.setDeckFadeGain(1.0, on: outgoingDeck)
             applyMixFrame(
                 DJTransitionPlanner.mixFrame(progress: 0, plan: plan),
@@ -1355,8 +1384,9 @@ public actor AudioPipeline {
             isCrossfading = false
 
             let loopTag = armedLoopBuffer != nil ? " loopExtender=1bar" : ""
+            let pitchTag = abs(plan.incomingInitialPitchCents) >= 1.0 ? " inPitch=\(Int(plan.incomingInitialPitchCents.rounded()))c" : ""
             AppLogStore.shared.log(
-                "Transition \(plan.mode.rawValue) [\(fromTrackID) -> \(nextStream.trackID)] dur=\(String(format: "%.1f", rampDuration))s outRate=\(String(format: "%.3f", plan.outgoingTargetRate)) inRate=\(String(format: "%.3f", plan.incomingInitialRate)) align=\(String(format: "%.2f", plan.beatAlignmentDelaySeconds))s mixIn=\(String(format: "%.1f", promotedStartPTS))s clash=\(plan.vocalClashDetected) (outVoc=\(String(format: "%.2f", outgoingTailVocalPresence))) echo=\(String(format: "%.2f", plan.echoDelayTimeSeconds))s\(loopTag) | \(plan.reason) | out=(\(Self.describeFeatures(outgoingFeatures))) -> in=(\(Self.describeFeatures(incomingFeatures)))",
+                "Transition \(plan.mode.rawValue) [\(fromTrackID) -> \(nextStream.trackID)] dur=\(String(format: "%.1f", rampDuration))s outRate=\(String(format: "%.3f", plan.outgoingTargetRate)) inRate=\(String(format: "%.3f", plan.incomingInitialRate))\(pitchTag) align=\(String(format: "%.2f", plan.beatAlignmentDelaySeconds))s mixIn=\(String(format: "%.1f", promotedStartPTS))s clash=\(plan.vocalClashDetected) (outVoc=\(String(format: "%.2f", outgoingTailVocalPresence))) echo=\(String(format: "%.2f", plan.echoDelayTimeSeconds))s\(loopTag) | \(plan.reason) | out=(\(Self.describeFeatures(outgoingFeatures))) -> in=(\(Self.describeFeatures(incomingFeatures)))",
                 level: .info,
                 category: "Mix"
             )
@@ -1439,7 +1469,7 @@ public actor AudioPipeline {
                 incomingDeck: incomingDeck,
                 echoDelayTime: plan.echoDelayTimeSeconds
             )
-            if plan.mode == .vinylBrakeCut || abs(plan.outgoingTargetRate - 1.0) > 0.001 {
+            if plan.mode == .vinylBrakeCut || abs(plan.outgoingTargetRate - 1.0) > 0.001 || abs(plan.outgoingTargetPitchCents) > 0.5 {
                 engineController.setDeckPlaybackRate(frame.outgoingRate, on: outgoingDeck)
                 engineController.setDeckPitchCents(frame.outgoingPitchCents, on: outgoingDeck)
             }
@@ -1467,12 +1497,17 @@ public actor AudioPipeline {
         engineController.setDeckHighPass(frequencyHz: nil, on: incomingDeck)
         engineController.setDeckLowPass(frequencyHz: nil, on: incomingDeck)
         engineController.setDeckEchoDelay(delayTime: 0, wetDryMix: 0, on: incomingDeck)
-        engineController.setDeckPitchCents(0.0, on: incomingDeck)
 
-        if abs(plan.incomingInitialRate - 1.0) > 0.002 {
-            easeDeckRateToUnity(deck: incomingDeck, from: plan.incomingInitialRate, generation: activeGeneration)
+        if abs(plan.incomingInitialRate - 1.0) > 0.002 || abs(plan.incomingInitialPitchCents) > 0.5 {
+            easeDeckRateAndPitchToUnity(
+                deck: incomingDeck,
+                fromRate: plan.incomingInitialRate,
+                fromPitchCents: plan.incomingInitialPitchCents,
+                generation: activeGeneration
+            )
         } else {
             engineController.setDeckPlaybackRate(1.0, on: incomingDeck)
+            engineController.setDeckPitchCents(0.0, on: incomingDeck)
         }
     }
 

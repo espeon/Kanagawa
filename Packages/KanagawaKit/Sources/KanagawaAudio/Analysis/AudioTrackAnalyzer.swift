@@ -8,8 +8,10 @@ public struct OutroSilenceDetector: Sendable, Equatable {
     private struct RMSSecondBucket: Equatable, Sendable {
         let sec: Int
         var sum: Float
+        var pulseSum: Float
         var count: Int
         var average: Float { count > 0 ? sum / Float(count) : -120 }
+        var pulseAverage: Float { count > 0 ? pulseSum / Float(count) : 0 }
     }
 
     public let windowFromEndSeconds: TimeInterval
@@ -26,6 +28,9 @@ public struct OutroSilenceDetector: Sendable, Equatable {
     private var boringRunStart: TimeInterval?
     private var boringRunDuration: TimeInterval = 0
     private var fadeResetLoudDuration: TimeInterval = 0
+    private var closingShelfBuckets: [RMSSecondBucket] = []
+    private var sustainedChorusPeakRMSDB: Float = -120.0
+    private var sustainedChorusPeakPulse: Float = 0
 
     private var bodyWeightedRMSSum: Double = 0
     private var bodyRMSWeightSeconds: Double = 0
@@ -118,11 +123,13 @@ public struct OutroSilenceDetector: Sendable, Equatable {
             }
 
             let bucketSec = Int(floor(ptsSeconds))
+            let pulseVal = lowBandPulse ?? 0
             if let lastIdx = closingRMSBuckets.indices.last, closingRMSBuckets[lastIdx].sec == bucketSec {
                 closingRMSBuckets[lastIdx].sum += rmsDB
+                closingRMSBuckets[lastIdx].pulseSum += pulseVal
                 closingRMSBuckets[lastIdx].count += 1
             } else {
-                closingRMSBuckets.append(RMSSecondBucket(sec: bucketSec, sum: rmsDB, count: 1))
+                closingRMSBuckets.append(RMSSecondBucket(sec: bucketSec, sum: rmsDB, pulseSum: pulseVal, count: 1))
                 if closingRMSBuckets.count > 15 {
                     closingRMSBuckets.removeFirst(closingRMSBuckets.count - 15)
                 }
@@ -163,18 +170,72 @@ public struct OutroSilenceDetector: Sendable, Equatable {
             }
         }
 
-        // Check boring outro (sustained winding-down energy plateau with low vocals) in the closing 38s.
+        // Check boring outro / sustained post-chorus energy cliff in the closing tail window.
+        let tailWindowStart = max(trackDuration * 0.68, trackDuration - 52.0)
         if trackDuration >= 60.0,
-           ptsSeconds >= trackDuration - 38.0,
+           ptsSeconds >= tailWindowStart,
+           rmsDB > -55.0 {
+            let sec = Int(floor(ptsSeconds))
+            let pulseVal = lowBandPulse ?? 0
+            if let lastIdx = closingShelfBuckets.indices.last, closingShelfBuckets[lastIdx].sec == sec {
+                closingShelfBuckets[lastIdx].sum += rmsDB
+                closingShelfBuckets[lastIdx].pulseSum += pulseVal
+                closingShelfBuckets[lastIdx].count += 1
+            } else {
+                closingShelfBuckets.append(RMSSecondBucket(sec: sec, sum: rmsDB, pulseSum: pulseVal, count: 1))
+                if closingShelfBuckets.count > 12 {
+                    closingShelfBuckets.removeFirst(closingShelfBuckets.count - 12)
+                }
+            }
+            if closingShelfBuckets.count >= 6 {
+                let shelfSlice = closingShelfBuckets.suffix(6)
+                let firstSec = shelfSlice.first!.sec
+                let lastSec = shelfSlice.last!.sec
+                if lastSec - firstSec <= 6 {
+                    let shelfRMS = shelfSlice.reduce(Float(0)) { $0 + $1.average } / 6.0
+                    if shelfRMS >= effectiveBodyRMSDB - 1.0, shelfRMS > sustainedChorusPeakRMSDB {
+                        sustainedChorusPeakRMSDB = shelfRMS
+                        let shelfPulse = shelfSlice.reduce(Float(0)) { $0 + $1.pulseAverage } / 6.0
+                        if shelfPulse > 0 {
+                            sustainedChorusPeakPulse = shelfPulse
+                        }
+                    }
+                }
+            }
+        }
+        if trackDuration >= 60.0,
+           ptsSeconds >= max(trackDuration * 0.72, trackDuration - 44.0),
            bodyRMSWeightSeconds >= 6.0 {
             let bodyRMS = effectiveBodyRMSDB
             let lowVocals = vocalPresence.map { $0 < 0.30 } ?? true
-            if rmsDB <= bodyRMS - 2.5 && rmsDB > thresholdDB && lowVocals {
+            let hasSustainedChorus = sustainedChorusPeakRMSDB >= bodyRMS - 1.0
+            let pulseDropped: Bool = if let pulse = lowBandPulse, sustainedChorusPeakPulse > 1e-4 {
+                pulse <= sustainedChorusPeakPulse * 0.70
+            } else {
+                true
+            }
+            let bodyPulseRef = effectiveBodyLowBandPulse
+            let isDrumsGoneBeatless = if let pulse = lowBandPulse, bodyPulseRef > 0.008 {
+                pulse <= bodyPulseRef * 0.22
+            } else {
+                false
+            }
+            // Chorus cliffs drop >=3 dB from the chorus peak into an active lower-flux vamp, not a -12 dB breakdown or beatless drum exit.
+            let isChorusCliff = hasSustainedChorus
+                && !isDrumsGoneBeatless
+                && rmsDB <= sustainedChorusPeakRMSDB - 3.0
+                && rmsDB >= sustainedChorusPeakRMSDB - 8.5
+                && pulseDropped
+            let isPlateauBoring = ptsSeconds >= trackDuration - 38.0
+                && !isDrumsGoneBeatless
+                && rmsDB <= bodyRMS - 2.5
+            let sustainedRequired: TimeInterval = isChorusCliff ? 3.2 : 5.5
+            if (isPlateauBoring || isChorusCliff) && rmsDB > thresholdDB && lowVocals {
                 if boringRunStart == nil {
                     boringRunStart = ptsSeconds
                 }
                 boringRunDuration += bufferDuration
-                if boringRunDuration >= 5.5, detectedOutroStart == nil {
+                if boringRunDuration >= sustainedRequired, detectedOutroStart == nil {
                     detectedOutroStart = boringRunStart
                     detectedOutroKind = .boring
                 }
@@ -489,7 +550,7 @@ public enum AudioTrackAnalyzer {
         return 20.0 * log10(combinedRMS)
     }
 
-    public static func isSilentBuffer(_ buffer: AVAudioPCMBuffer, thresholdDB: Float = -45.0) -> Bool {
+    public static func isSilentBuffer(_ buffer: AVAudioPCMBuffer, thresholdDB: Float = -54.0) -> Bool {
         rmsDB(of: buffer) < thresholdDB
     }
 
@@ -768,6 +829,7 @@ public enum AudioTrackAnalyzer {
                 frameRMSDB: frameRMSDB,
                 frameLowFlux: frameLowFlux,
                 frameMidBandRatio: frameMidRatio,
+                frameVocalScore: frameVocalScore,
                 frameRate: frameRate
             )
         }
@@ -1119,20 +1181,33 @@ public enum AudioTrackAnalyzer {
                 resolvedKind = .quiet
             }
 
-            // Detect extended low-energy / non-vocal winding-down outro ("boring end") so we mix out early.
+            // Detect extended low-energy vamp or post-chorus energy cliff in the final ~48s so we mix out early.
             if rawRelativeOutroIdx == nil {
-                let searchStart = max(anchorEnd, totalTailSeconds - 38)
-                if activeEndIdx - searchStart >= 6 {
-                    for s in searchStart...(activeEndIdx - 5) {
+                let searchStart = max(anchorEnd, totalTailSeconds - 48)
+                if activeEndIdx - searchStart >= 3 {
+                    for s in searchStart...(activeEndIdx - 2) {
                         let tailWindow = s...activeEndIdx
-                        let allDepressedAndInstrumental = tailWindow.allSatisfy {
-                            smoothRMS[$0] <= bodyRMSDB - 2.2 && bucketVocal[$0] < 0.30
+                        let vals = tailWindow.map { Double(bucketRMSDB[$0]) }
+                        let mean = vals.reduce(0, +) / Double(vals.count)
+                        let variance = vals.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(vals.count)
+                        let meanVocal = tailWindow.reduce(0.0) { $0 + bucketVocal[$1] } / Double(tailWindow.count)
+                        if tailWindow.count >= 6 {
+                            let allDepressedAndInstrumental = tailWindow.allSatisfy {
+                                smoothRMS[$0] <= bodyRMSDB - 2.2 && bucketVocal[$0] < 0.30
+                            }
+                            if allDepressedAndInstrumental, sqrt(variance) <= 1.6 {
+                                rawRelativeOutroIdx = s
+                                resolvedKind = .boring
+                                break
+                            }
                         }
-                        if allDepressedAndInstrumental {
-                            let vals = tailWindow.map { Double(bucketRMSDB[$0]) }
-                            let mean = vals.reduce(0, +) / Double(vals.count)
-                            let variance = vals.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(vals.count)
-                            if sqrt(variance) <= 1.6 {
+
+                        if tailWindow.count >= 3, s >= 6, meanVocal < 0.32, sqrt(variance) <= 1.8 {
+                            let preMeanRMS = (s - 6..<s).reduce(0.0) { $0 + Double(smoothRMS[$1]) } / 6.0
+                            let preMeanFlux = (s - 6..<s).reduce(0.0) { $0 + smoothFlux[$1] } / 6.0
+                            let postMeanFlux = tailWindow.reduce(0.0) { $0 + smoothFlux[$1] } / Double(tailWindow.count)
+                            let fluxDropped = preMeanFlux <= 1e-4 || postMeanFlux <= preMeanFlux * 0.70
+                            if preMeanRMS >= Double(bodyRMSDB) - 1.0, mean <= preMeanRMS - 3.0, fluxDropped {
                                 rawRelativeOutroIdx = s
                                 resolvedKind = .boring
                                 break
@@ -1410,6 +1485,7 @@ public enum AudioTrackAnalyzer {
         frameRMSDB: [Float],
         frameLowFlux: [Double],
         frameMidBandRatio: [Double]? = nil,
+        frameVocalScore: [Double]? = nil,
         frameRate: Double
     ) -> Int {
         guard frameRate > 0 else { return 0 }
@@ -1419,7 +1495,9 @@ public enum AudioTrackAnalyzer {
         var bucketRMSDB = [Float](repeating: -120, count: totalSeconds)
         var bucketLowFlux = [Double](repeating: 0, count: totalSeconds)
         var bucketMidRatio = [Double](repeating: 0, count: totalSeconds)
+        var bucketVocal = [Double](repeating: 0, count: totalSeconds)
         let hasMidRatio = frameMidBandRatio?.count == frameRMSDB.count
+        let hasVocalScore = frameVocalScore?.count == frameRMSDB.count
 
         for s in 0..<totalSeconds {
             let lo = min(frameRMSDB.count, Int(Double(s) * frameRate))
@@ -1428,16 +1506,21 @@ public enum AudioTrackAnalyzer {
             var rmsSum: Float = 0
             var fluxSum = 0.0
             var midSum = 0.0
+            var vocalSum = 0.0
             for idx in lo..<hi {
                 rmsSum += frameRMSDB[idx]
                 fluxSum += frameLowFlux[idx]
                 if let frameMidBandRatio, hasMidRatio {
                     midSum += frameMidBandRatio[idx]
                 }
+                if let frameVocalScore, hasVocalScore {
+                    vocalSum += frameVocalScore[idx]
+                }
             }
             bucketRMSDB[s] = rmsSum / Float(count)
             bucketLowFlux[s] = fluxSum / Double(count)
             bucketMidRatio[s] = midSum / Double(count)
+            bucketVocal[s] = vocalSum / Double(count)
         }
 
         let bodyStart = max(12, totalSeconds / 2)
@@ -1478,6 +1561,40 @@ public enum AudioTrackAnalyzer {
         let introMidValues = Array(bucketMidRatio[0..<detectedEntry]).sorted()
         let introMidRatio = introMidValues[introMidValues.count / 2]
 
+        // Protect Verse 1 openings: never skip over active singing, though trim long dead/ultra-quiet air before Verse 1 starts.
+        if hasVocalScore {
+            let vocalActiveSeconds = (0..<detectedEntry).filter {
+                bucketRMSDB[$0] > -42.0 && bucketVocal[$0] >= 0.28
+            }.count
+            let introVocalP75Values = Array(bucketVocal[0..<detectedEntry]).sorted()
+            let vocalP75Idx = min(introVocalP75Values.count - 1, Int(floor(Double(introVocalP75Values.count - 1) * 0.75)))
+            if vocalActiveSeconds >= 3 || introVocalP75Values[vocalP75Idx] >= 0.35 {
+                func isAudibleMusicOrVocal(_ sec: Int) -> Bool {
+                    let loudMusic = bucketRMSDB[sec] >= bodyRMSDB - 14.0 && bucketRMSDB[sec] > -34.0
+                    let activeVocal = bucketRMSDB[sec] > -40.0 && bucketVocal[sec] >= 0.25
+                    return loudMusic || activeVocal
+                }
+                var firstAudibleSec: Int?
+                if detectedEntry >= 8 {
+                    for s in 0...(detectedEntry - 2) {
+                        if isAudibleMusicOrVocal(s) && isAudibleMusicOrVocal(s + 1) {
+                            firstAudibleSec = s
+                            break
+                        }
+                    }
+                }
+                if let musicStart = firstAudibleSec, musicStart >= 8 {
+                    let preRMSValues = Array(bucketRMSDB[0..<musicStart]).sorted()
+                    let preRMS = preRMSValues[preRMSValues.count / 2]
+                    if (bodyRMSDB - preRMS) >= 14.0 || preRMS <= -30.0 {
+                        // Step 2s ahead of first sung/audible frame so beat-snapping never clips Verse 1's opening syllable.
+                        return max(6, musicStart - 2)
+                    }
+                }
+                return 0
+            }
+        }
+
         let isQuietIntro = (bodyRMSDB - introRMSDB) >= 8.0 && (bucketRMSDB[detectedEntry] - introRMSDB) >= 5.0
         // Keep melodic guitar/synth riffs intact when they carry mid-band content near body volume.
         let looksLikeMelodicRiffIntro = hasMidRatio
@@ -1500,7 +1617,7 @@ public enum AudioTrackAnalyzer {
             monoSamples.withUnsafeBufferPointer { ptr in
                 vDSP_rmsqv(ptr.baseAddress! + index, 1, &rms, vDSP_Length(windowSamples))
             }
-            if rms > 1e-6, 20.0 * log10(rms) >= -45.0 {
+            if rms > 1e-6, 20.0 * log10(rms) >= -54.0 {
                 return min(Double(index) / sampleRate, 10.0)
             }
             index += windowSamples

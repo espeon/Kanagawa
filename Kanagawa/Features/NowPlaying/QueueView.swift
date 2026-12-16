@@ -5,6 +5,8 @@ import SwiftUI
 struct QueueView: View {
     @Environment(PlaybackStore.self) private var playbackStore
     @Environment(\.colorScheme) private var colorScheme
+    @State private var targetedRowID: String?
+    @State private var isContainerDropTargeted = false
 
     private var ink: Color {
         colorScheme == .light ? .black : .white
@@ -22,9 +24,17 @@ struct QueueView: View {
             ContentUnavailableView(
                 "Up Next Is Empty",
                 systemImage: "list.bullet",
-                description: Text("Search for a song or tap Play Next to build a queue.")
+                description: Text("Search for a song, tap Play Next, or drop music here to build a queue.")
             )
             .foregroundStyle(ink)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .musicDropBorder(isContainerDropTargeted, cornerRadius: 12)
+            .dropDestination(for: MusicDragItem.self) { items, _ in
+                playbackStore.enqueue(dragItems: items, placement: .last)
+            } isTargeted: { targeted in
+                isContainerDropTargeted = targeted
+            }
         } else {
             VStack(spacing: 0) {
                 headerControls
@@ -71,7 +81,31 @@ struct QueueView: View {
                         .accessibilityLabel("\(item.track.title), \(item.track.artist)")
                         .accessibilityHint("Plays this song from Up Next")
                         .contextMenu {
-                            MusicShareLink(track: item.track)
+                            TrackMenuItems(
+                                track: item.track,
+                                removeLabel: index == currentIndex ? nil : "Remove from Up Next",
+                                removeSystemImage: "minus.circle",
+                                onRemove: index == currentIndex ? nil : {
+                                    playbackStore.removeQueueItem(at: index)
+                                }
+                            )
+                        }
+                        .overlay(alignment: .bottom) {
+                            if targetedRowID == item.track.id {
+                                Capsule()
+                                    .fill(Color.accentColor)
+                                    .frame(height: 2.5)
+                            }
+                        }
+                        .draggable(MusicDragItem.track(item.track))
+                        .dropDestination(for: MusicDragItem.self) { dropped, _ in
+                            playbackStore.enqueue(dragItems: dropped, placement: .afterTrackID(item.track.id))
+                        } isTargeted: { targeted in
+                            if targeted {
+                                targetedRowID = item.track.id
+                            } else if targetedRowID == item.track.id {
+                                targetedRowID = nil
+                            }
                         }
                         .listRowBackground(Color.clear)
                     }
@@ -86,6 +120,12 @@ struct QueueView: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
+            }
+            .musicDropBorder(isContainerDropTargeted && targetedRowID == nil, cornerRadius: 12)
+            .dropDestination(for: MusicDragItem.self) { dropped, _ in
+                playbackStore.enqueue(dragItems: dropped, placement: .last)
+            } isTargeted: { targeted in
+                isContainerDropTargeted = targeted
             }
         }
     }

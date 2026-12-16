@@ -34,6 +34,16 @@ struct MusicShareLink: View {
         )
     }
 
+    init(playlist: PlaylistSummary) {
+        self.init(
+            title: playlist.title,
+            message: playlist.author.map { "Listen to \(playlist.title) by \($0) on YouTube Music" }
+                ?? "Listen to \(playlist.title) on YouTube Music",
+            kind: "Playlist",
+            url: Self.playlistURL(playlist.id)
+        )
+    }
+
     private init(title: String, message: String, kind: String, url: URL?) {
         self.title = title
         self.message = message
@@ -71,6 +81,20 @@ struct MusicShareLink: View {
         components.host = "music.youtube.com"
         components.path = "/browse/\(id)"
         return components.url
+    }
+
+    private static func playlistURL(_ id: String) -> URL? {
+        guard !id.isEmpty else { return nil }
+        let listID = id.hasPrefix("VL") ? String(id.dropFirst(2)) : id
+        if listID.hasPrefix("PL") || listID.hasPrefix("OL") || listID.hasPrefix("RD") || id.hasPrefix("VL") {
+            var components = URLComponents()
+            components.scheme = "https"
+            components.host = "music.youtube.com"
+            components.path = "/playlist"
+            components.queryItems = [URLQueryItem(name: "list", value: listID)]
+            return components.url
+        }
+        return browseURL(id)
     }
 
     private static func artistURL(_ id: String) -> URL? {
