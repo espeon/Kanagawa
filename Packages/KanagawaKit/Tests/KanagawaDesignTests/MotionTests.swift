@@ -26,3 +26,24 @@ import Testing
 
     #expect(VelocityProjection.project(velocity: 0) == 0)
 }
+
+@Test func phaseRingShapeGeneratesClosedLoopWithinBoundsAndDJShadersResolve() {
+    let calm = PhaseRingShape(warp: 1.5, phase: 0.4, lobes: 3, skew: 0.2, inset: 7.0)
+    let calmPath = calm.path(in: CGRect(x: 0, y: 0, width: 84, height: 84))
+    let bounds = calmPath.boundingRect
+    #expect(!calmPath.isEmpty)
+    #expect(bounds.width > 60 && bounds.height > 60)
+
+    let speaking = PhaseRingShape(warp: 8.5, phase: 2.1, lobes: 5, skew: -0.9, inset: 7.0)
+    let speakingPath = speaking.path(in: CGRect(x: 0, y: 0, width: 84, height: 84))
+    #expect(speakingPath.boundingRect.width > bounds.width)
+
+    _ = KanagawaShaders.djRingDispersion(size: CGSize(width: 120, height: 120), time: 1.25, intensity: 0.65)
+    _ = KanagawaShaders.djArtworkShockwave(
+        size: CGSize(width: 400, height: 800),
+        ringCenter: CGPoint(x: 200, y: 260),
+        ringRadius: 42,
+        time: 1.25,
+        intensity: 0.65
+    )
+}

@@ -200,7 +200,118 @@ private func makeStubSession() -> URLSession {
     let emptyJSON = Data("{}".utf8)
     let config = try JSONDecoder().decode(LyricsTranslationConfig.self, from: emptyJSON)
     #expect(config.isEnabled == false)
+    #expect(config.romanizeCJK == false)
     #expect(config.provider == .apple)
     #expect(config.apiEndpoint == OpenAICompatibleLyricsTranslator.openRouterEndpoint)
     #expect(config.model == OpenAICompatibleLyricsTranslator.defaultModel)
+}
+
+@Test func openAICompatibleTranslatorDecodesRomanizationsWhenRequested() async throws {
+    let host = "or-roman-\(UUID().uuidString.lowercased()).test"
+    defer { StubTranslationURLProtocol.unregister(host: host) }
+
+    let captured = Mutex<[StubTranslationURLProtocol.CapturedRequest]>([])
+    StubTranslationURLProtocol.register(host: host) { req in
+        captured.withLock { $0.append(req) }
+        let payload = Data(
+            #"{"choices":[{"message":{"content":"{\"translations\":[{\"i\":0,\"t\":\"I miss you\",\"r\":\"wǒ hǎo xiǎng nǐ\"},{\"i\":1,\"t\":\"\",\"r\":\"\"}]}"}}]}"#.utf8
+        )
+        return (200, payload)
+    }
+
+    let translator = OpenAICompatibleLyricsTranslator(session: makeStubSession())
+    let result = try await translator.translateDetailed(
+        lines: ["我好想你", "See you soon"],
+        targetLanguageName: "English",
+        trackTitle: nil,
+        trackArtist: nil,
+        includeRomanization: true,
+        apiKey: "sk-or-test-key",
+        endpoint: "https://\(host)/api/v1",
+        model: "google/gemini-2.5-flash-lite"
+    )
+
+    #expect(result.count == 2)
+    #expect(result[0] == LyricsTranslatedLine(translation: "I miss you", romanization: "wǒ hǎo xiǎng nǐ"))
+    #expect(result[1] == LyricsTranslatedLine(translation: "", romanization: ""))
+
+    let requests = captured.withLock { $0 }
+    let requestJSON = try JSONSerialization.jsonObject(with: requests[0].body) as? [String: Any]
+    let messages = requestJSON?["messages"] as? [[String: Any]]
+    let systemContent = messages?.first?["content"] as? String ?? ""
+    #expect(systemContent.contains(#"{"translations": [{"i": 0, "t": "...", "r": "..."}]}"#))
+}
+
+@Test func granularLanguageDetectorFindsChineseChorusInEnglishSong() {
+    let lines: [(id: String, text: String)] = [
+        ("0", "Walking down the empty street tonight"),
+        ("1", "Thinking about the words you said"),
+        ("2", "Yeah I still remember every sign"),
+        ("3", "我好想你"),
+        ("4", "在這座城市裡等著你"),
+        ("5", "Waiting for you 在這座城市裡")
+    ]
+
+    let analyses = LyricsLanguageDetector.analyzeLines(lines, targetLanguageCode: "en")
+    #expect(analyses.count == 6)
+
+    // English lines match target -> skipped
+    #expect(analyses[0].sourceLanguageIdentifier == nil)
+    #expect(analyses[0].cjkLanguage == nil)
+    #expect(analyses[1].sourceLanguageIdentifier == nil)
+    #expect(analyses[2].sourceLanguageIdentifier == nil)
+
+    // Pure Chinese & mixed English+Chinese chorus lines -> detected as Chinese
+    #expect(analyses[3].cjkLanguage == .chineseTraditional)
+    #expect(analyses[3].sourceLanguageIdentifier == "zh-Hant")
+    #expect(analyses[4].cjkLanguage == .chineseTraditional)
+    #expect(analyses[4].sourceLanguageIdentifier == "zh-Hant")
+    #expect(analyses[5].cjkLanguage == .chineseTraditional)
+    #expect(analyses[5].sourceLanguageIdentifier == "zh-Hant")
+}
+
+@Test func granularLanguageDetectorSeparatesJapaneseKoreanAndChineseAndTargetInverses() {
+    let lines: [(id: String, text: String)] = [
+        ("0", "世界でいちばんおひめさま"),
+        ("1", "今夜"),
+        ("2", "안녕하세요 오늘 밤"),
+        ("3", "Don't stop dancing tonight")
+    ]
+
+    let toEnglish = LyricsLanguageDetector.analyzeLines(lines, targetLanguageCode: "en")
+    #expect(toEnglish[0].cjkLanguage == .japanese)
+    #expect(toEnglish[0].sourceLanguageIdentifier == "ja")
+    // Pure kanji "今夜" inside a Japanese song (with Kana present) stays Japanese
+    #expect(toEnglish[1].cjkLanguage == .japanese)
+    #expect(toEnglish[1].sourceLanguageIdentifier == "ja")
+    #expect(toEnglish[2].cjkLanguage == .korean)
+    #expect(toEnglish[2].sourceLanguageIdentifier == "ko")
+    #expect(toEnglish[3].sourceLanguageIdentifier == nil)
+
+    // When target is Japanese, Japanese lines are skipped while English & Korean are detected
+    let toJapanese = LyricsLanguageDetector.analyzeLines(lines, targetLanguageCode: "ja")
+    #expect(toJapanese[0].sourceLanguageIdentifier == nil)
+    #expect(toJapanese[1].sourceLanguageIdentifier == nil)
+    #expect(toJapanese[2].sourceLanguageIdentifier == "ko")
+    #expect(toJapanese[3].sourceLanguageIdentifier == "en")
+}
+
+@Test func cjkRomanizerHandlesJapaneseChineseKoreanAndSkipsPlainLatin() {
+    #expect(LyricsRomanizer.romanize("Walking down the street") == nil)
+
+    let jaMixed = LyricsRomanizer.romanize("待ってる vs 今夜", language: .japanese) ?? ""
+    #expect(jaMixed.contains("matteru"))
+    #expect(jaMixed.contains("vs"))
+    #expect(!jaMixed.contains("buiesu"))
+
+    let jaParticles = LyricsRomanizer.romanize("私はあなたを愛してる", language: .japanese) ?? ""
+    #expect(jaParticles.contains(" wa "))
+
+    let zhMixed = LyricsRomanizer.romanize("100分的愛 (Oh yeah)", language: .chineseTraditional) ?? ""
+    #expect(zhMixed.contains("100 fēn de ài"))
+    #expect(zhMixed.contains("(Oh yeah)"))
+
+    let koLine = LyricsRomanizer.romanize("사랑해 오늘 밤", language: .korean) ?? ""
+    #expect(!koLine.isEmpty)
+    #expect(!LyricsRomanizer.containsCJK(koLine))
 }

@@ -738,10 +738,29 @@ import Testing
     )
     #expect(echoPlan.mode == .echoOut)
     #expect(echoPlan.reason.contains("echo-out"))
+    #expect(echoPlan.durationSeconds >= 4.8 && echoPlan.durationSeconds <= 5.8)
     #expect(echoPlan.echoDelayTimeSeconds >= 0.22 && echoPlan.echoDelayTimeSeconds <= 0.45)
-    let echoMid = DJTransitionPlanner.mixFrame(progress: 0.55, plan: echoPlan)
-    #expect(echoMid.outgoingDelayWetMix > 0 && echoMid.outgoingDelayWetMix <= 26.0)
+    let echoMid = DJTransitionPlanner.mixFrame(progress: 0.48, plan: echoPlan)
+    #expect(echoMid.outgoingGain == 0.0)
+    #expect(echoMid.outgoingDelayWetMix >= 35.0 && echoMid.outgoingDelayWetMix <= 42.0)
     #expect((echoMid.outgoingHighPassHz ?? 0) > 25 && (echoMid.outgoingHighPassHz ?? 9999) <= 900)
+    // FX tail decays gradually across p=0.55->1.0 instead of holding peak and chopping at EOF.
+    let echoTail = DJTransitionPlanner.mixFrame(progress: 0.85, plan: echoPlan)
+    #expect(echoTail.outgoingGain == 0.0)
+    #expect(echoTail.outgoingDelayWetMix > 5.0 && echoTail.outgoingDelayWetMix < echoMid.outgoingDelayWetMix)
+    let echoEnd = DJTransitionPlanner.mixFrame(progress: 1.0, plan: echoPlan)
+    #expect(echoEnd.outgoingDelayWetMix == 0.0)
+    #expect(echoEnd.outgoingReverbWetMix == 0.0)
+    let wildEchoPlan = DJTransitionPlanner.plan(
+        outgoing: out120,
+        incoming: in90,
+        outgoingPosition: 120,
+        baseCrossfadeDuration: 8,
+        allowCreativeEffects: true,
+        aggression: DJMixStyle.wild.aggression
+    )
+    #expect(wildEchoPlan.durationSeconds >= 5.5 && wildEchoPlan.durationSeconds <= 6.5)
+    #expect(DJTransitionPlanner.mixFrame(progress: 0.48, plan: wildEchoPlan).outgoingDelayWetMix >= 48.0)
 
     // 4. Creative effects disabled leaves both as plain cleanCrossfade.
     #expect(
@@ -1286,7 +1305,7 @@ import Testing
     let sweepShield = DJTransitionPlanner.bassSwapGains(progress: 0.10, mode: .filterSweep)
     #expect(sweepShield.incomingLowDb <= -14.0)
 
-    // 6. Boring-outro early cut detection in live OutroSilenceDetector & offline analyzeTail, plus vinylBrakeCut.
+    // 6. Boring-outro early cut detection in live OutroSilenceDetector & offline analyzeTail, plus submergeDrop.
     var boringDetector = OutroSilenceDetector()
     let longDur: TimeInterval = 210.0
     for sec in stride(from: 20.0, to: 165.0, by: 1.0) {
@@ -1360,7 +1379,7 @@ import Testing
         ).mode == .basslineTeaseBlend
     )
 
-    // Wide BPM jump (>16%) into cold beat-1 drop triggers vinylBrakeCut with rate/pitch slowdown.
+    // Wide BPM jump (>16%) into cold beat-1 instrumental drop triggers 8-beat bar-aligned submergeDrop (underwater LPF pull-back into Beat 5 drop).
     let inColdBanger = TrackAudioFeatures(
         trackID: "in_cold",
         bpm: 170,
@@ -1371,7 +1390,7 @@ import Testing
         mixInSeconds: 0,
         energy: 0.78
     )
-    let brakePlan = DJTransitionPlanner.plan(
+    let submergePlan = DJTransitionPlanner.plan(
         outgoing: out120,
         incoming: inColdBanger,
         outgoingPosition: 180,
@@ -1379,12 +1398,83 @@ import Testing
         allowIntroSkip: true,
         allowCreativeEffects: true
     )
-    #expect(brakePlan.mode == .vinylBrakeCut)
-    #expect(brakePlan.reason.contains("vinyl brake cut"))
-    let brakeMid = DJTransitionPlanner.mixFrame(progress: 0.56, plan: brakePlan)
-    #expect(brakeMid.outgoingRate < 0.75)
-    #expect(brakeMid.outgoingPitchCents < -500)
-    #expect(brakeMid.outgoingDelayWetMix > 10)
+    #expect(submergePlan.mode == .submergeDrop)
+    #expect(abs(submergePlan.durationSeconds - 4.0) < 0.01) // 8 beats @ 120 BPM = 4.0s (drop lands on beat 5 @ p=0.50)
+    #expect(submergePlan.reason.contains("submerge drop"))
+    let submergeMid = DJTransitionPlanner.mixFrame(progress: 0.46, plan: submergePlan)
+    #expect((submergeMid.outgoingLowPassHz ?? 20_000) < 550)
+    #expect(submergeMid.outgoingRate == 1.0)
+    #expect(submergeMid.outgoingPitchCents == 0.0)
+    #expect(submergeMid.outgoingDelayWetMix > 15)
+    #expect(submergeMid.outgoingReverbWetMix > 15)
+    let submergeDrop = DJTransitionPlanner.mixFrame(progress: 0.52, plan: submergePlan)
+    #expect(submergeDrop.outgoingGain == 0.0)
+    #expect(submergeDrop.incomingGain >= 0.99)
+    #expect(submergeDrop.incomingLowDb == 0.0)
+    let submergeDone = DJTransitionPlanner.mixFrame(progress: 0.90, plan: submergePlan)
+    #expect(submergeDone.outgoingGain == 0.0)
+    #expect(submergeDone.incomingGain == 1.0)
+    #expect(submergeDone.outgoingDelayWetMix == 0.0)
+
+    // Vocal-heavy opener should not trigger submergeDrop (routes to smashCutOnTheOne instead).
+    let inVocalOpener = TrackAudioFeatures(
+        trackID: "in_vocal_opener",
+        bpm: 170,
+        beatConfidence: 0.75,
+        beatOffsetSeconds: 0,
+        key: eMin,
+        leadingSilenceSeconds: 0.05,
+        mixInSeconds: 0,
+        energy: 0.78,
+        introVocalPresence: 0.85
+    )
+    #expect(
+        DJTransitionPlanner.plan(
+            outgoing: out120,
+            incoming: inVocalOpener,
+            outgoingPosition: 180,
+            baseCrossfadeDuration: 5,
+            allowIntroSkip: true,
+            allowCreativeEffects: true
+        ).mode == .smashCutOnTheOne
+    )
+
+    // Quiet or fading live tails must suppress deliberate cuts (submergeDrop / dubDropCut / loopRollDrop / smashCutOnTheOne).
+    var quietTailDetector = OutroSilenceDetector()
+    for sec in stride(from: 20.0, to: 150.0, by: 1.0) {
+        quietTailDetector.observe(ptsSeconds: sec, bufferDuration: 1.0, rmsDB: -11.0, trackDuration: 180.0, lowBandPulse: 0.12)
+    }
+    #expect(!quietTailDetector.isTailQuietOrFading)
+    for sec in stride(from: 170.0, to: 174.0, by: 1.0) {
+        quietTailDetector.observe(ptsSeconds: sec, bufferDuration: 1.0, rmsDB: -21.0, trackDuration: 180.0, lowBandPulse: 0.04)
+    }
+    #expect(quietTailDetector.isTailQuietOrFading)
+    let quietTailPlan = DJTransitionPlanner.plan(
+        outgoing: out120,
+        incoming: inColdBanger,
+        outgoingPosition: 175.0,
+        baseCrossfadeDuration: 5.0,
+        allowIntroSkip: true,
+        allowCreativeEffects: true,
+        outgoingIsQuietOrFading: true,
+        aggression: DJMixStyle.wild.aggression
+    )
+    #expect(quietTailPlan.mode != .submergeDrop && quietTailPlan.mode != .loopRollDrop && quietTailPlan.mode != .dubDropCut && quietTailPlan.mode != .smashCutOnTheOne)
+
+    // 6s leading silence on incoming skips via incomingStartSeconds even outside smashCutOnTheOne/allowIntroSkip, and quiet outro shortens fade-in.
+    let inSixSecSilence = TrackAudioFeatures(trackID: "in_6s_silence", bpm: 100.0, beatConfidence: 0.75, beatOffsetSeconds: 0, key: eMin, leadingSilenceSeconds: 6.0, energy: 0.65)
+    let skipSilencePlan = DJTransitionPlanner.plan(
+        outgoing: out120,
+        incoming: inSixSecSilence,
+        outgoingPosition: 175.0,
+        baseCrossfadeDuration: 6.0,
+        allowIntroSkip: false,
+        allowCreativeEffects: true,
+        outgoingOutroKind: .quiet,
+        outgoingIsQuietOrFading: true
+    )
+    #expect(skipSilencePlan.incomingStartSeconds == 6.0)
+    #expect(skipSilencePlan.durationSeconds <= 2.0)
 }
 
 @Test func beatLoopRecorderBuildsSeamlessOneBarLoopAndRejectsSilence() throws {
@@ -1706,7 +1796,7 @@ import Testing
     #expect(driftBlend.mode == .harmonicBeatBlend)
     #expect(driftBlend.durationSeconds <= 5.5)
 
-    // Natural fade-out or drifting live drummer suppresses dubDropCut / vinylBrakeCut -> smooth echoOut.
+    // Natural fade-out or drifting live drummer suppresses dubDropCut / submergeDrop -> smooth echoOut.
     let steadyFadeOut = TrackAudioFeatures(
         trackID: "steady-fade-out",
         bpm: 97.4,
@@ -2045,11 +2135,11 @@ import Testing
     #expect(wildBentPlan.mode == .basslineTeaseBlend)
     #expect(abs(wildBentPlan.incomingInitialPitchCents) == 200.0)
 
-    // 11. Exposed-vocal / energy-drop radio segue selects cleanTailSegue with open highs and zero unity-hold on clashing fades.
-    let inExposedVocalClash = TrackAudioFeatures(trackID: "in_exposed_voc", bpm: 120.0, beatConfidence: 0.80, beatOffsetSeconds: 0, key: eFlatMin, leadingSilenceSeconds: 0.1, energy: 0.45, introVocalPresence: 0.85)
+    // 11. True steep energy drops (>= 0.32) trigger cleanTailSegue in bold/wild, while moderate drops (e.g. 0.23) & flat key clashes stay FX/beat-blended.
+    let inExposedVocalDrop = TrackAudioFeatures(trackID: "in_exposed_voc_drop", bpm: 120.0, beatConfidence: 0.80, beatOffsetSeconds: 0, key: aMin, leadingSilenceSeconds: 0.1, energy: 0.40, introVocalPresence: 0.85)
     let exposedSegue = DJTransitionPlanner.plan(
         outgoing: outWildInst,
-        incoming: inExposedVocalClash,
+        incoming: inExposedVocalDrop,
         outgoingPosition: 180.0,
         baseCrossfadeDuration: 6.0,
         allowCreativeEffects: true,
@@ -2063,6 +2153,46 @@ import Testing
     #expect(segueMid.incomingLowPassHz == nil)
     #expect(segueMid.incomingLowDb == 0)
     #expect(segueMid.outgoingGain < 0.75)
+
+    // Moderate drop (0.81 -> 0.58 = 0.23 < 0.32) in same key (3B -> 3B) keeps harmonicBeatBlend in bold/wild.
+    let out130Loud = TrackAudioFeatures(trackID: "out130_loud", bpm: 130.0, beatConfidence: 0.70, beatOffsetSeconds: 0, key: aMin, leadingSilenceSeconds: 0, energy: 0.81, introVocalPresence: 1.0)
+    let in140ModDrop = TrackAudioFeatures(trackID: "in140_mod_drop", bpm: 140.0, beatConfidence: 0.79, beatOffsetSeconds: 0, key: aMin, leadingSilenceSeconds: 0.05, energy: 0.58, introVocalPresence: 1.0)
+    #expect(
+        DJTransitionPlanner.plan(
+            outgoing: out130Loud,
+            incoming: in140ModDrop,
+            outgoingPosition: 180.0,
+            baseCrossfadeDuration: 6.0,
+            allowCreativeEffects: true,
+            outgoingVocalPresence: 0.0,
+            aggression: DJMixStyle.bold.aggression
+        ).mode == .harmonicBeatBlend
+    )
+
+    // Without a true energy drop (>= 0.32), bold/wild do NOT override key-clashing tracks into cleanTailSegue (keeps tempoCutBlend), while balanced still does.
+    let inExposedSameEnergyClash = TrackAudioFeatures(trackID: "in_exposed_same_e", bpm: 124.0, beatConfidence: 0.80, beatOffsetSeconds: 0, key: eFlatMin, leadingSilenceSeconds: 0.1, energy: 0.76, introVocalPresence: 0.85)
+    #expect(
+        DJTransitionPlanner.plan(
+            outgoing: outWildInst,
+            incoming: inExposedSameEnergyClash,
+            outgoingPosition: 180.0,
+            baseCrossfadeDuration: 6.0,
+            allowCreativeEffects: true,
+            outgoingVocalPresence: 0.0,
+            aggression: DJMixStyle.bold.aggression
+        ).mode == .tempoCutBlend
+    )
+    #expect(
+        DJTransitionPlanner.plan(
+            outgoing: outWildInst,
+            incoming: inExposedSameEnergyClash,
+            outgoingPosition: 180.0,
+            baseCrossfadeDuration: 6.0,
+            allowCreativeEffects: true,
+            outgoingVocalPresence: 0.0,
+            aggression: DJMixStyle.balanced.aggression
+        ).mode == .cleanTailSegue
+    )
 
     // Compatible harmonic blend with vocalClash also disables p < 0.70 unity hold on outgoing.
     let harmonicVocClash = DJTransitionPlanner.plan(
@@ -2078,4 +2208,280 @@ import Testing
     #expect(harmonicVocClash.vocalClashDetected)
     #expect(!harmonicVocClash.preserveOutgoingFadeOut)
     #expect(DJTransitionPlanner.mixFrame(progress: 0.40, plan: harmonicVocClash).outgoingGain < 0.90)
+}
+
+@Test func wildModeUnlocksLoopRollDropWideTempoSyncAndAggressiveFilterSweeps() throws {
+    let aMin = MusicalKey(pitchClass: 9, isMinor: true)      // 8A
+    let eMin = MusicalKey(pitchClass: 4, isMinor: true)      // 9A
+    let fMaj = MusicalKey(pitchClass: 5, isMinor: false)     // 7B (unbendable from 8A within ±2st)
+
+    // 1. BeatLoopRecorder.buildStutterRollBuffer emits an accelerating ~4.5-beat buffer.
+    var recorder = BeatLoopRecorder()
+    let sampleRate = 48_000.0
+    let format = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 2, interleaved: false))
+    for chunk in 0..<8 {
+        let frames = Int(0.5 * sampleRate)
+        let buf = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)))
+        buf.frameLength = AVAudioFrameCount(frames)
+        for ch in 0..<2 {
+            let ptr = buf.floatChannelData![ch]
+            for i in 0..<frames {
+                let t = Double(i) / sampleRate + Double(chunk) * 0.5
+                ptr[i] = Float(0.35 * sin(2.0 * Double.pi * 110.0 * t))
+            }
+        }
+        recorder.append(buf, ptsSeconds: 100.0 + Double(chunk) * 0.5)
+    }
+    let rollBuf = try #require(recorder.buildStutterRollBuffer(bpm: 120.0, beatOffsetSeconds: 0.0))
+    let rollSeconds = Double(rollBuf.frameLength) / sampleRate
+    #expect(rollSeconds >= 2.0 && rollSeconds <= 2.5)
+    #expect(AudioTrackAnalyzer.rmsDB(of: rollBuf) > -18.0)
+
+    // Quiet trailing fade-out tails (~-32 dB) must be skipped in favor of earlier loud groove, and fast BPM extends via minimumDurationSeconds.
+    var tailFadedRecorder = BeatLoopRecorder()
+    for chunk in 0..<12 {
+        let frames = Int(0.5 * sampleRate)
+        let buf = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)))
+        buf.frameLength = AVAudioFrameCount(frames)
+        let amp: Float = chunk < 6 ? 0.35 : 0.028
+        for ch in 0..<2 {
+            let ptr = buf.floatChannelData![ch]
+            for i in 0..<frames {
+                let t = Double(i) / sampleRate + Double(chunk) * 0.5
+                ptr[i] = amp * Float(sin(2.0 * Double.pi * 110.0 * t))
+            }
+        }
+        tailFadedRecorder.append(buf, ptsSeconds: 150.0 + Double(chunk) * 0.5)
+    }
+    let fastExtendedRoll = try #require(
+        tailFadedRecorder.buildStutterRollBuffer(bpm: 170.0, beatOffsetSeconds: 0.0, minimumDurationSeconds: 2.8)
+    )
+    #expect(Double(fastExtendedRoll.frameLength) / sampleRate >= 2.8)
+    #expect(AudioTrackAnalyzer.rmsDB(of: fastExtendedRoll) > -18.0)
+
+    var allWhisperRecorder = BeatLoopRecorder()
+    let whisperBuf = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(sampleRate * 3)))
+    whisperBuf.frameLength = AVAudioFrameCount(sampleRate * 3)
+    for ch in 0..<2 {
+        let ptr = whisperBuf.floatChannelData![ch]
+        for i in 0..<Int(sampleRate * 3) {
+            ptr[i] = 0.028 * Float(sin(2.0 * Double.pi * 110.0 * Double(i) / sampleRate))
+        }
+    }
+    allWhisperRecorder.append(whisperBuf, ptsSeconds: 180.0)
+    #expect(allWhisperRecorder.buildStutterRollBuffer(bpm: 120.0, beatOffsetSeconds: 0.0) == nil)
+
+    // 2. Wild unlocks ±18% two-deck tempo sync (120 -> 140 BPM locks in Wild, falls back to FilterSweep in Bold).
+    let out120 = TrackAudioFeatures(trackID: "out120", bpm: 120.0, beatConfidence: 0.80, beatOffsetSeconds: 0, key: aMin, leadingSilenceSeconds: 0, energy: 0.72)
+    let in140 = TrackAudioFeatures(trackID: "in140", bpm: 140.0, beatConfidence: 0.80, beatOffsetSeconds: 0, key: eMin, leadingSilenceSeconds: 0, energy: 0.78)
+    #expect(
+        DJTransitionPlanner.plan(
+            outgoing: out120,
+            incoming: in140,
+            outgoingPosition: 180.0,
+            baseCrossfadeDuration: 8.0,
+            allowCreativeEffects: true,
+            aggression: DJMixStyle.bold.aggression
+        ).mode == .filterSweep
+    )
+    let wildSynced = DJTransitionPlanner.plan(
+        outgoing: out120,
+        incoming: in140,
+        outgoingPosition: 180.0,
+        baseCrossfadeDuration: 8.0,
+        allowCreativeEffects: true,
+        aggression: DJMixStyle.wild.aggression
+    )
+    #expect(wildSynced.mode == .harmonicBeatBlend)
+    #expect(wildSynced.outgoingTargetRate > 1.04)
+    #expect(wildSynced.incomingInitialRate < 0.92)
+
+    // 3. Wild triggers loopRollDrop on energetic drop climaxes with unbendable key clash or >25% BPM jump,
+    // without over-triggering on flat-energy clashing tracks (like 97 -> 175 E=0.75 -> E=0.76).
+    let flat97 = TrackAudioFeatures(trackID: "out97", bpm: 97.0, beatConfidence: 0.94, beatOffsetSeconds: 0, key: aMin, leadingSilenceSeconds: 0, energy: 0.75)
+    let flat175 = TrackAudioFeatures(trackID: "in175", bpm: 175.0, beatConfidence: 0.92, beatOffsetSeconds: 0, key: fMaj, leadingSilenceSeconds: 0, energy: 0.76, introVocalPresence: 0.17)
+    #expect(
+        DJTransitionPlanner.plan(
+            outgoing: flat97,
+            incoming: flat175,
+            outgoingPosition: 180.0,
+            baseCrossfadeDuration: 8.0,
+            allowCreativeEffects: true,
+            aggression: DJMixStyle.wild.aggression
+        ).mode == .tempoCutBlend
+    )
+
+    let buildVerse = TrackAudioFeatures(trackID: "out_build", bpm: 120.0, beatConfidence: 0.80, beatOffsetSeconds: 0, key: aMin, leadingSilenceSeconds: 0, energy: 0.66)
+    let dropBanger = TrackAudioFeatures(trackID: "in_drop", bpm: 132.0, beatConfidence: 0.80, beatOffsetSeconds: 0, key: fMaj, leadingSilenceSeconds: 0, energy: 0.80, introVocalPresence: 0.1)
+    let wildRollClash = DJTransitionPlanner.plan(
+        outgoing: buildVerse,
+        incoming: dropBanger,
+        outgoingPosition: 180.0,
+        baseCrossfadeDuration: 8.0,
+        allowCreativeEffects: true,
+        aggression: DJMixStyle.wild.aggression
+    )
+    #expect(wildRollClash.mode == .loopRollDrop)
+    let rollBuild = DJTransitionPlanner.mixFrame(progress: 0.62, plan: wildRollClash)
+    #expect(rollBuild.outgoingRate > 1.08)
+    #expect((rollBuild.outgoingHighPassHz ?? 0) > 1_800)
+    #expect(rollBuild.outgoingDelayWetMix >= 40.0)
+    let rollDrop = DJTransitionPlanner.mixFrame(progress: 0.75, plan: wildRollClash)
+    #expect(rollDrop.incomingGain >= 0.99)
+    #expect(rollDrop.incomingLowDb == 0.0)
+
+    let wideClubDrop = TrackAudioFeatures(trackID: "in_172", bpm: 172.0, beatConfidence: 0.80, beatOffsetSeconds: 0, key: eMin, leadingSilenceSeconds: 0.05, energy: 0.80, introVocalPresence: 0.1)
+    let wildWideRoll = DJTransitionPlanner.plan(
+        outgoing: buildVerse,
+        incoming: wideClubDrop,
+        outgoingPosition: 180.0,
+        baseCrossfadeDuration: 6.0,
+        allowIntroSkip: true,
+        allowCreativeEffects: true,
+        aggression: DJMixStyle.wild.aggression
+    )
+    #expect(wildWideRoll.mode == .loopRollDrop)
+
+    // 4. Wild FilterSweep boosts HPF ceiling, bass swap, and echo wash.
+    let lowConfIn140 = TrackAudioFeatures(trackID: "in_lowconf_140", bpm: 140.0, beatConfidence: 0.40, beatOffsetSeconds: 0, key: eMin, leadingSilenceSeconds: 0, energy: 0.55)
+    let wildSweep = DJTransitionPlanner.plan(
+        outgoing: out120,
+        incoming: lowConfIn140,
+        outgoingPosition: 180.0,
+        baseCrossfadeDuration: 6.0,
+        allowCreativeEffects: true,
+        aggression: DJMixStyle.wild.aggression
+    )
+    #expect(wildSweep.mode == .filterSweep)
+    #expect(wildSweep.reason.contains("wild filter sweep"))
+    let sweepLate = DJTransitionPlanner.mixFrame(progress: 0.85, plan: wildSweep)
+    #expect((sweepLate.outgoingHighPassHz ?? 0) > 2_000)
+    #expect(sweepLate.outgoingReverbWetMix > 10.0)
+
+    // 5. EchoOut tail reverb smoothly decays toward 0 at p=0.85 while incoming 1-bar intro-loop builder checks levels & vocals.
+    let wildEchoReverb = DJTransitionPlanner.mixFrame(
+        progress: 0.48,
+        plan: DJTransitionPlan(
+            mode: .echoOut,
+            durationSeconds: 6.0,
+            incomingInitialRate: 1.0,
+            useBassSwap: false,
+            beatAlignmentDelaySeconds: 0,
+            echoDelayTimeSeconds: 0.30,
+            aggression: DJMixStyle.wild.aggression
+        )
+    )
+    #expect(wildEchoReverb.outgoingReverbWetMix >= 18.0)
+    let openerFmt = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: false))
+    let barFrames = Int(2.5 * 48_000)
+    let bassIntroBuf = try #require(AVAudioPCMBuffer(pcmFormat: openerFmt, frameCapacity: AVAudioFrameCount(barFrames)))
+    bassIntroBuf.frameLength = AVAudioFrameCount(barFrames)
+    for ch in 0..<2 {
+        let ptr = try #require(bassIntroBuf.floatChannelData?[ch])
+        for i in 0..<barFrames {
+            let t = Double(i) / 48_000.0
+            ptr[i] = 0.30 * sin(2.0 * Float.pi * 80.0 * Float(t))
+        }
+    }
+    let builtIntro = try #require(AudioTrackAnalyzer.buildIncomingIntroLoopBuffer(from: [bassIntroBuf], bpm: 120.0, beatsPerBar: 4))
+    #expect(builtIntro.frameLength == 96_000) // 1 bar @ 120 BPM = 2.0s
+    #expect(AudioTrackAnalyzer.rmsDB(of: builtIntro) > -18.0)
+
+    // Quiet opener must be rejected instead of looping near-silence into the incoming track.
+    let quietIntroBuf = try #require(AVAudioPCMBuffer(pcmFormat: openerFmt, frameCapacity: AVAudioFrameCount(barFrames)))
+    quietIntroBuf.frameLength = AVAudioFrameCount(barFrames)
+    for ch in 0..<2 {
+        let ptr = try #require(quietIntroBuf.floatChannelData?[ch])
+        for i in 0..<barFrames {
+            ptr[i] = 0.01 * sin(2.0 * Float.pi * 110.0 * Float(i) / 48_000.0)
+        }
+    }
+    #expect(AudioTrackAnalyzer.buildIncomingIntroLoopBuffer(from: [quietIntroBuf], bpm: 120.0, beatsPerBar: 4) == nil)
+}
+
+@Test func severeTempoDriftAndBoringOutrosBlockSmashCutOnTheOneAndBarAlignment() {
+    let eFlatMaj = MusicalKey(pitchClass: 3, isMinor: false) // 3B? 5B; use eFlat min or bMin cleanly
+    let aMin = MusicalKey(pitchClass: 9, isMinor: true)
+    let fSharpMin = MusicalKey(pitchClass: 6, isMinor: true)
+
+    // Reproduce 157 BPM (drift=52.1) -> 97 BPM (drift=21.6) pair: non-octave drift must block smashCutOnTheOne and bar-alignment waits.
+    let severeDriftOut = TrackAudioFeatures(
+        trackID: "out_severe_157",
+        bpm: 157.0,
+        beatConfidence: 0.91,
+        beatOffsetSeconds: 0.1,
+        key: aMin,
+        leadingSilenceSeconds: 0.0,
+        energy: 0.83,
+        downbeatOffsetSeconds: 0.1,
+        tempoDriftBPM: 52.1
+    )
+    let severeDriftIn = TrackAudioFeatures(
+        trackID: "in_severe_97",
+        bpm: 97.0,
+        beatConfidence: 0.52,
+        beatOffsetSeconds: 0.0,
+        key: fSharpMin,
+        leadingSilenceSeconds: 0.0,
+        energy: 0.83,
+        downbeatOffsetSeconds: 0.0,
+        tempoDriftBPM: 21.6
+    )
+
+    let plan = DJTransitionPlanner.plan(
+        outgoing: severeDriftOut,
+        incoming: severeDriftIn,
+        outgoingPosition: 185.0,
+        baseCrossfadeDuration: 6.0,
+        allowIntroSkip: true,
+        allowCreativeEffects: true,
+        outgoingVocalPresence: 0.41,
+        aggression: DJMixStyle.wild.aggression
+    )
+    #expect(plan.mode == .echoOut)
+    #expect(plan.beatAlignmentDelaySeconds == 0.0)
+    #expect(!plan.reason.contains("smash cut"))
+    #expect(!plan.reason.contains("bar-aligned"))
+
+    // Boring early-outro detection must never emit an abrupt 2s smashCutOnTheOne.
+    let steadyOut = TrackAudioFeatures(
+        trackID: "out_steady_140",
+        bpm: 140.0,
+        beatConfidence: 0.88,
+        beatOffsetSeconds: 0.0,
+        key: aMin,
+        leadingSilenceSeconds: 0.0,
+        energy: 0.82
+    )
+    let steadyIn = TrackAudioFeatures(
+        trackID: "in_steady_96",
+        bpm: 96.0,
+        beatConfidence: 0.85,
+        beatOffsetSeconds: 0.0,
+        key: eFlatMaj,
+        leadingSilenceSeconds: 0.0,
+        energy: 0.83
+    )
+    let boringOutPlan = DJTransitionPlanner.plan(
+        outgoing: steadyOut,
+        incoming: steadyIn,
+        outgoingPosition: 170.0,
+        baseCrossfadeDuration: 6.0,
+        allowIntroSkip: true,
+        allowCreativeEffects: true,
+        outgoingOutroKind: .boring,
+        aggression: DJMixStyle.wild.aggression
+    )
+    #expect(boringOutPlan.mode != .smashCutOnTheOne)
+
+    // Neural grid overwrite replaces noisy vDSP head drift when two windows agree cleanly.
+    let clearedNeural = severeDriftOut.withBeatGrid(
+        bpm: 157.0,
+        beatConfidence: 0.91,
+        beatOffsetSeconds: 0.1,
+        downbeatOffsetSeconds: 0.1,
+        beatsPerBar: 4,
+        tempoDriftBPM: 0.0
+    )
+    #expect(clearedNeural.tempoDriftBPM == 0.0)
 }

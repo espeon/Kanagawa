@@ -120,3 +120,101 @@ using namespace metal;
 
     return color * mix(half(1.0h), half(0.42h), half(sweepEdge));
 }
+
+// Micro-harmonic fluid warp + radial primary-shaded tonal dispersion on DJ phase ring.
+[[ stitchable ]] half4 djRingDispersion(
+    float2 position,
+    SwiftUI::Layer layer,
+    float2 size,
+    float time,
+    float intensity,
+    half4 outerTint,
+    half4 innerTint,
+    float sharpness
+) {
+    if (size.x <= 0.0 || size.y <= 0.0) {
+        return half4(0.0h);
+    }
+
+    float clampedIntensity = clamp(intensity, 0.0, 1.0);
+    float clampedSharpness = clamp(sharpness, 0.0, 1.0);
+    float2 center = size * 0.5;
+    float2 delta = position - center;
+    float dist = length(delta);
+    float2 dir = dist > 0.001 ? (delta / dist) : float2(0.0);
+    float angle = atan2(delta.y, delta.x);
+
+    float microRipple = sin(angle * 3.0 + time * 3.2) * cos(angle * 2.0 - time * 2.2);
+    // Keep the center dot steady while allowing subtle fluid dispersion on the outer rim.
+    float rimFocus = smoothstep(size.x * 0.12, size.x * 0.34, dist);
+    float radialWarp = microRipple * (0.45 + clampedIntensity * 1.6) * rimFocus;
+
+    float2 warpedPos = position + (dir * radialWarp);
+
+    // Higher sharpness pulls dispersion tighter into the ring silhouette and crisps the halo.
+    float spreadFactor = 1.45 - clampedSharpness * 1.05;
+    float fringeGain = 1.15 - clampedSharpness * 0.65;
+    float aberration = clampedIntensity * (1.5 + abs(microRipple) * 2.0) * spreadFactor * rimFocus;
+    float2 outerOffset = dir * aberration;
+    float2 innerOffset = -dir * aberration;
+
+    half4 outerSample = layer.sample(warpedPos + outerOffset);
+    half4 coreSample = layer.sample(warpedPos);
+    half4 innerSample = layer.sample(warpedPos + innerOffset);
+
+    half3 outerBase = outerTint.a > 0.001h ? (outerTint.rgb / outerTint.a) : half3(0.75h);
+    half3 innerBase = innerTint.a > 0.001h ? (innerTint.rgb / innerTint.a) : half3(0.98h);
+
+    half outerWeight = outerSample.a * half(0.72 * fringeGain) * (half(1.0h) - coreSample.a);
+    half innerWeight = innerSample.a * half(0.68 * fringeGain) * (half(1.0h) - coreSample.a);
+
+    half3 rgb = coreSample.rgb + (outerBase * outerWeight) + (innerBase * innerWeight);
+    half alpha = clamp(coreSample.a + (outerWeight + innerWeight) * half(0.85h), half(0.0h), half(1.0h));
+    rgb = min(rgb, half3(alpha));
+    return half4(rgb, alpha);
+}
+
+// Acoustic shockwave lens that refracts cover art pixels behind the DJ phase ring.
+[[ stitchable ]] half4 djArtworkShockwave(
+    float2 position,
+    SwiftUI::Layer layer,
+    float2 size,
+    float2 ringCenter,
+    float ringRadius,
+    float time,
+    float intensity
+) {
+    if (size.x <= 0.0 || size.y <= 0.0 || ringRadius <= 0.0) {
+        return layer.sample(position);
+    }
+
+    float clampedIntensity = clamp(intensity, 0.0, 1.0);
+    float2 delta = position - ringCenter;
+    float dist = length(delta);
+    float2 dir = dist > 0.001 ? (delta / dist) : float2(0.0);
+    float angle = atan2(delta.y, delta.x);
+
+    float lobeOffset = sin(3.0 * angle + time * 2.1) * (1.2 + clampedIntensity * 2.6);
+    float targetR = ringRadius + lobeOffset;
+
+    float bandDelta = dist - targetR;
+    float lensMask = exp(-(bandDelta * bandDelta) / (2.0 * 20.0 * 20.0));
+
+    float outwardDist = max(dist - targetR, 0.0);
+    float rippleEnvelope = exp(-outwardDist / 105.0) * smoothstep(0.0, 14.0, outwardDist);
+    float outwardWave = sin(outwardDist * 0.065 - time * 2.0) * rippleEnvelope * (1.0 + clampedIntensity * 3.4);
+
+    float refractStrength = lensMask * (2.5 + clampedIntensity * 6.5) * (-bandDelta / 20.0) + outwardWave;
+    float2 offset = dir * refractStrength;
+    float wavePrismMask = max(lensMask, rippleEnvelope * 0.30);
+    float2 prism = dir * (wavePrismMask * clampedIntensity * 1.3);
+
+    float2 minBound = float2(0.5);
+    float2 maxBound = max(size - float2(0.5), minBound);
+
+    half r = layer.sample(clamp(position + offset + prism, minBound, maxBound)).r;
+    half4 g = layer.sample(clamp(position + offset, minBound, maxBound));
+    half b = layer.sample(clamp(position + offset - prism, minBound, maxBound)).b;
+
+    return half4(r, g.g, b, g.a);
+}

@@ -3,10 +3,25 @@ import Foundation
 public struct QueueItem: Identifiable, Hashable, Codable, Sendable {
     public let id: UUID
     public let track: Track
+    public var isDJOwned: Bool
 
-    public init(id: UUID = UUID(), track: Track) {
+    public init(id: UUID = UUID(), track: Track, isDJOwned: Bool = false) {
         self.id = id
         self.track = track
+        self.isDJOwned = isDJOwned
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case track
+        case isDJOwned
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(UUID.self, forKey: .id)
+        self.track = try container.decode(Track.self, forKey: .track)
+        self.isDJOwned = try container.decodeIfPresent(Bool.self, forKey: .isDJOwned) ?? false
     }
 }
 
@@ -66,8 +81,16 @@ public struct QueueState: Equatable, Sendable {
         return Array(items[(currentIndex + 1)...])
     }
 
-    public mutating func replaceQueue(with tracks: [Track], startingAt index: Int = 0) {
-        items = tracks.map { QueueItem(track: $0) }
+    public var ownsAllUpcoming: Bool {
+        !upNext.isEmpty && upNext.allSatisfy(\.isDJOwned)
+    }
+
+    public var hasUserQueuedUpcoming: Bool {
+        upNext.contains { !$0.isDJOwned }
+    }
+
+    public mutating func replaceQueue(with tracks: [Track], startingAt index: Int = 0, djOwned: Bool = false) {
+        items = tracks.map { QueueItem(track: $0, isDJOwned: djOwned) }
         if items.isEmpty {
             currentIndex = nil
         } else {
@@ -90,12 +113,12 @@ public struct QueueState: Equatable, Sendable {
         items.insert(contentsOf: newItems, at: currentIndex + 1)
     }
 
-    public mutating func append(_ track: Track) {
-        append(contentsOf: [track])
+    public mutating func append(_ track: Track, djOwned: Bool = false) {
+        append(contentsOf: [track], djOwned: djOwned)
     }
 
-    public mutating func append<S: Sequence>(contentsOf tracks: S) where S.Element == Track {
-        let newItems = tracks.map { QueueItem(track: $0) }
+    public mutating func append<S: Sequence>(contentsOf tracks: S, djOwned: Bool = false) where S.Element == Track {
+        let newItems = tracks.map { QueueItem(track: $0, isDJOwned: djOwned) }
         guard !newItems.isEmpty else { return }
         items.append(contentsOf: newItems)
         if currentIndex == nil {
@@ -189,28 +212,38 @@ public struct QueueState: Equatable, Sendable {
         items.removeSubrange((current + 1)...)
     }
 
-    public mutating func replaceUpcoming(with tracks: [Track]) {
+    public mutating func restoreUpcoming(with upcomingItems: [QueueItem]) {
         guard let current = currentIndex, items.indices.contains(current) else {
-            replaceQueue(with: tracks, startingAt: 0)
+            items = upcomingItems
+            currentIndex = items.isEmpty ? nil : 0
             return
         }
         let prefix = Array(items[...current])
-        items = prefix + tracks.map { QueueItem(track: $0) }
+        items = prefix + upcomingItems
     }
 
-    public mutating func insertNext(_ tracks: [Track]) {
-        guard !tracks.isEmpty else { return }
+    public mutating func replaceUpcoming(with tracks: [Track], djOwned: Bool = false) {
         guard let current = currentIndex, items.indices.contains(current) else {
-            replaceQueue(with: tracks, startingAt: 0)
+            replaceQueue(with: tracks, startingAt: 0, djOwned: djOwned)
             return
         }
-        items.insert(contentsOf: tracks.map { QueueItem(track: $0) }, at: current + 1)
+        let prefix = Array(items[...current])
+        items = prefix + tracks.map { QueueItem(track: $0, isDJOwned: djOwned) }
     }
 
-    public mutating func insert(_ tracks: [Track], afterTrackID: String?) {
+    public mutating func insertNext(_ tracks: [Track], djOwned: Bool = false) {
         guard !tracks.isEmpty else { return }
         guard let current = currentIndex, items.indices.contains(current) else {
-            replaceQueue(with: tracks, startingAt: 0)
+            replaceQueue(with: tracks, startingAt: 0, djOwned: djOwned)
+            return
+        }
+        items.insert(contentsOf: tracks.map { QueueItem(track: $0, isDJOwned: djOwned) }, at: current + 1)
+    }
+
+    public mutating func insert(_ tracks: [Track], afterTrackID: String?, djOwned: Bool = false) {
+        guard !tracks.isEmpty else { return }
+        guard let current = currentIndex, items.indices.contains(current) else {
+            replaceQueue(with: tracks, startingAt: 0, djOwned: djOwned)
             return
         }
         var idsToDedupe = Set(tracks.map(\.id))
@@ -222,7 +255,7 @@ public struct QueueState: Equatable, Sendable {
             let remaining = items[(current + 1)...].filter { !idsToDedupe.contains($0.track.id) }
             items = prefix + remaining
         }
-        let newItems = tracks.map { QueueItem(track: $0) }
+        let newItems = tracks.map { QueueItem(track: $0, isDJOwned: djOwned) }
         if let afterTrackID,
            let anchorIndex = items[current...].firstIndex(where: { $0.track.id == afterTrackID }) {
             items.insert(contentsOf: newItems, at: anchorIndex + 1)

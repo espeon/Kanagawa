@@ -15,6 +15,7 @@ public struct TactileScrubber: View {
     private let style: ScrubberStyle
     private let onSeek: (TimeInterval) -> Void
     private let onLongPressElapsed: (() -> Void)?
+    private let onDragStateChange: ((Bool) -> Void)?
 
     private var ink: Color {
         colorScheme == .light ? .black : .white
@@ -34,7 +35,8 @@ public struct TactileScrubber: View {
         isPlaying: Bool,
         style: ScrubberStyle = .apple,
         onSeek: @escaping (TimeInterval) -> Void,
-        onLongPressElapsed: (() -> Void)? = nil
+        onLongPressElapsed: (() -> Void)? = nil,
+        onDragStateChange: ((Bool) -> Void)? = nil
     ) {
         self.position = position
         self.duration = duration
@@ -42,6 +44,7 @@ public struct TactileScrubber: View {
         self.style = style
         self.onSeek = onSeek
         self.onLongPressElapsed = onLongPressElapsed
+        self.onDragStateChange = onDragStateChange
     }
 
     private var playbackProgress: Double {
@@ -149,6 +152,7 @@ public struct TactileScrubber: View {
         if dragStartProgress == nil {
             dragStartProgress = playbackProgress
             isDragging = true
+            onDragStateChange?(true)
             atLowerBoundary = playbackProgress <= 0
             atUpperBoundary = playbackProgress >= 1
         }
@@ -188,6 +192,7 @@ public struct TactileScrubber: View {
 
         dragStartProgress = nil
         isDragging = false
+        onDragStateChange?(false)
 
         if reduceMotion {
             rubberOvershootOffset = 0

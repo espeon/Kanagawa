@@ -34,6 +34,7 @@ public actor AudioPipeline {
     private var currentDuration: TimeInterval = 0
     private var currentPosition: TimeInterval = 0
     private var seekAnchorSeconds: TimeInterval = 0
+    private var playbackTimeBiasSeconds: TimeInterval = 0
     private var pendingSeekTarget: TimeInterval = 0
     private var hasStartedPlayback = false
     private var inFlightDuration: TimeInterval = 0
@@ -65,6 +66,10 @@ public actor AudioPipeline {
     private var standbyFirstScheduledPTS: TimeInterval = 0
     private var standbyFirstBufferReady = false
     private var standbyFailedOrEnded = false
+    private var standbyIntroHoldLoopBeats: Double = 0
+    private var standbyIntroHoldBPM: Double = 0
+    private var standbyIntroHoldBeatsPerBar: Int = 4
+    private var standbyIntroHoldOffsetSeconds: TimeInterval = 0
     private var isCrossfading = false
     private var activeAnalysis: PCMAnalysisAccumulator?
     private var standbyAnalysis: PCMAnalysisAccumulator?
@@ -173,6 +178,7 @@ public actor AudioPipeline {
         let targetStart = max(0, startTime)
         pendingSeekTarget = targetStart
         seekAnchorSeconds = targetStart
+        playbackTimeBiasSeconds = 0
         currentPosition = targetStart
         currentDuration = duration ?? 0
 
@@ -229,15 +235,17 @@ public actor AudioPipeline {
 
     public func setCrossfadeDuration(_ seconds: TimeInterval) {
         crossfadeDuration = min(max(seconds, 0), 12)
-        if crossfadeDuration <= 0, isCrossfading {
+        if crossfadeDuration <= 0 {
             cancelCrossfade()
+            cancelFadeOut()
         }
     }
 
     public func setCrossfadeMode(_ mode: CrossfadeMode) {
         crossfadeMode = mode
-        if mode == .off, isCrossfading {
+        if mode == .off {
             cancelCrossfade()
+            cancelFadeOut()
         }
     }
 
@@ -312,6 +320,7 @@ public actor AudioPipeline {
         hasStartedPlayback = false
         pendingSeekTarget = clamped
         seekAnchorSeconds = clamped
+        playbackTimeBiasSeconds = 0
         currentPosition = clamped
         inFlightDuration = 0
         remainingCodecDelaySamples = 0
@@ -344,6 +353,7 @@ public actor AudioPipeline {
         hasStartedPlayback = false
         pendingSeekTarget = 0
         seekAnchorSeconds = 0
+        playbackTimeBiasSeconds = 0
         currentPosition = 0
         currentDuration = 0
         activeAnalysis = nil
@@ -379,12 +389,20 @@ public actor AudioPipeline {
         }
     }
 
-    public nonisolated func playDJVoice(data: Data, duckMusic: Bool = true) async throws {
-        try await engineController.playVoiceAudio(data: data, duckMusic: duckMusic)
+    public nonisolated func playDJVoice(
+        data: Data,
+        duckMusic: Bool = true,
+        onLevel: (@Sendable (Double) -> Void)? = nil
+    ) async throws {
+        try await engineController.playVoiceAudio(data: data, duckMusic: duckMusic, onLevel: onLevel)
     }
 
     public nonisolated func stopDJVoice() {
         engineController.stopVoiceAudio()
+    }
+
+    public nonisolated func setVoiceDucking(_ ducked: Bool) {
+        engineController.setVoiceDucking(ducked)
     }
 
     // MARK: - Private Pipeline Mechanics
@@ -436,6 +454,8 @@ public actor AudioPipeline {
         fadeOutInFlightDuration = 0
         fadeOutLoopBuffer = nil
         if wasFadingOut {
+            rateEaseTask?.cancel()
+            rateEaseTask = nil
             engineController.stop(deck: engineController.standbyDeck)
             engineController.resetDeckMixControls(on: engineController.activeDeck)
         }
@@ -454,6 +474,10 @@ public actor AudioPipeline {
         standbyFirstScheduledPTS = 0
         standbyFirstBufferReady = false
         standbyFailedOrEnded = false
+        standbyIntroHoldLoopBeats = 0
+        standbyIntroHoldBPM = 0
+        standbyIntroHoldBeatsPerBar = 4
+        standbyIntroHoldOffsetSeconds = 0
         standbyAnalysis = nil
         if isCrossfading {
             engineController.stop(deck: engineController.standbyDeck)
@@ -480,12 +504,69 @@ public actor AudioPipeline {
         standbySeekTarget: TimeInterval = 0
     ) async {
         let targetLookaheadSeconds: TimeInterval = 5.0
-        let maxSilenceSkipSeconds: TimeInterval = 4.0
+        let maxSilenceSkipSeconds: TimeInterval = 10.0
         let analysisWindowSeconds: TimeInterval = 18.0
         var reachedEOF = false
         var skippedSilenceSeconds: TimeInterval = 0
         var hasDeliveredStandbyBuffer = false
         var localCodecDelay = startsAsStandby ? 0 : remainingCodecDelaySamples
+        var pendingStandbyIntro: [(pcm: AVAudioPCMBuffer, pts: TimeInterval, duration: TimeInterval)] = []
+        var pendingStandbyIntroDuration: TimeInterval = 0
+        let introHoldWaitDeadline = ContinuousClock.now + .milliseconds(750)
+        let shouldHoldStandbyIntro = startsAsStandby && standbyIntroHoldLoopBeats > 0 && standbyIntroHoldBPM > 0
+        let requiredIntroHoldDuration = shouldHoldStandbyIntro
+            ? min(3.0, (60.0 / standbyIntroHoldBPM) * standbyIntroHoldLoopBeats + 0.25)
+            : 0
+
+        func flushStandbyIntroIfNeeded(force: Bool) {
+            guard startsAsStandby, !hasDeliveredStandbyBuffer, !pendingStandbyIntro.isEmpty else { return }
+            let ready = force || pendingStandbyIntroDuration >= requiredIntroHoldDuration || ContinuousClock.now >= introHoldWaitDeadline
+            guard ready else { return }
+
+            let firstPTS = pendingStandbyIntro[0].pts
+            var holdOffset: TimeInterval = 0
+            if shouldHoldStandbyIntro,
+               pendingStandbyIntroDuration >= (60.0 / standbyIntroHoldBPM) * min(2.0, standbyIntroHoldLoopBeats),
+               let introLoop = AudioTrackAnalyzer.buildIncomingIntroLoopBuffer(
+                   from: pendingStandbyIntro.map(\.pcm),
+                   bpm: standbyIntroHoldBPM,
+                   beatsPerBar: standbyIntroHoldBeatsPerBar
+               ) {
+                let singleLoopDuration = Double(introLoop.frameLength) / introLoop.format.sampleRate
+                let repeatCount = singleLoopDuration <= 2.4 ? 2 : 1
+                for _ in 0..<repeatCount {
+                    standbyInFlightDuration += singleLoopDuration
+                    holdOffset += singleLoopDuration
+                    engineController.scheduleBuffer(introLoop, on: deck) { [weak self] in
+                        Task {
+                            await self?.handleBufferCompleted(
+                                generation: generation,
+                                duration: singleLoopDuration
+                            )
+                        }
+                    }
+                }
+            }
+
+            standbyIntroHoldOffsetSeconds = holdOffset
+            hasDeliveredStandbyBuffer = true
+            standbyFirstScheduledPTS = firstPTS
+            standbyFirstBufferReady = true
+
+            for item in pendingStandbyIntro {
+                standbyInFlightDuration += item.duration
+                let itemDuration = item.duration
+                engineController.scheduleBuffer(item.pcm, on: deck) { [weak self] in
+                    Task {
+                        await self?.handleBufferCompleted(
+                            generation: generation,
+                            duration: itemDuration
+                        )
+                    }
+                }
+            }
+            pendingStandbyIntro.removeAll(keepingCapacity: false)
+        }
 
         while !Task.isCancelled {
             let isActiveGen = (playbackGeneration == generation)
@@ -528,6 +609,10 @@ public actor AudioPipeline {
                     }
                     return
                 } else if !hasDeliveredStandbyBuffer {
+                    if !pendingStandbyIntro.isEmpty {
+                        flushStandbyIntroIfNeeded(force: true)
+                        continue
+                    }
                     standbyFailedOrEnded = true
                     return
                 }
@@ -603,6 +688,12 @@ public actor AudioPipeline {
                        skippedSilenceSeconds < maxSilenceSkipSeconds,
                        AudioTrackAnalyzer.isSilentBuffer(pcm) {
                         skippedSilenceSeconds += bufferDuration
+                        continue
+                    }
+                    if shouldHoldStandbyIntro {
+                        pendingStandbyIntro.append((pcm: pcm, pts: packet.ptsSeconds, duration: bufferDuration))
+                        pendingStandbyIntroDuration += bufferDuration
+                        flushStandbyIntroIfNeeded(force: false)
                         continue
                     }
                     hasDeliveredStandbyBuffer = true
@@ -1081,6 +1172,9 @@ public actor AudioPipeline {
                         ? activeOutroDetector.detectedOutroKind
                         : (outFeatures?.outroKind ?? .none)
                     let hasNaturalFadeOut = effectiveOutroKind == .naturalFadeOut
+                    let isEndingQuietOrFading = activeOutroDetector.isTailQuietOrFading
+                        || effectiveOutroKind == .quiet
+                        || hasNaturalFadeOut
                     let liveBeatOffset = activeBeatPhaseTracker.estimatedBeatOffsetSeconds(bpm: outFeatures?.bpm ?? 0)
                     let previewPlan = DJTransitionPlanner.plan(
                         outgoing: outFeatures,
@@ -1093,29 +1187,70 @@ public actor AudioPipeline {
                         outgoingVocalPresence: outgoingTailVocalPresence,
                         outgoingHasNaturalFadeOut: hasNaturalFadeOut,
                         outgoingOutroKind: effectiveOutroKind,
+                        outgoingIsQuietOrFading: isEndingQuietOrFading,
                         liveOutgoingBeatOffsetSeconds: liveBeatOffset,
                         aggression: mixAggression
                     )
+                    let preloadLead = max(1.5, previewPlan.beatAlignmentDelaySeconds + 0.5)
                     let defaultFadeStart = currentDuration - previewPlan.durationSeconds
                     let targetFadeStart: TimeInterval
                     let outroTriggerLabel: String?
+                    let isWildStyle = mixAggression >= 0.95 && currentDuration >= 70.0
+                    let isPunchyCutMode = previewPlan.mode == .submergeDrop
+                        || previewPlan.mode == .loopRollDrop
+                        || previewPlan.mode == .dubDropCut
+                        || previewPlan.mode == .smashCutOnTheOne
+                    let isExpressiveThrowMode = (previewPlan.mode == .echoOut && mixAggression >= 0.65)
+                        || ((previewPlan.mode == .basslineTeaseBlend || previewPlan.mode == .tempoCutBlend) && mixAggression >= 0.85)
+                    let maxSmashEarly: TimeInterval = isWildStyle ? 11.0 : 8.5
                     if crossfadeMode == .auto,
                        let outMix = outFeatures?.mixOutSeconds,
                        outMix > 0 {
-                        let maxEarly = outFeatures?.outroKind == .boring ? 40.0 : 32.0
-                        targetFadeStart = min(defaultFadeStart, max(currentDuration - maxEarly, outMix))
+                        let rawMaxEarly: TimeInterval = if outFeatures?.outroKind == .boring {
+                            isWildStyle ? 48.0 : 40.0
+                        } else {
+                            isWildStyle ? 38.0 : 32.0
+                        }
+                        let maxEarly = previewPlan.mode == .smashCutOnTheOne ? min(rawMaxEarly, maxSmashEarly) : rawMaxEarly
+                        let quietPreLead: TimeInterval = outFeatures?.outroKind == .quiet
+                            ? min(previewPlan.durationSeconds * 0.60, 3.5)
+                            : 0
+                        targetFadeStart = min(defaultFadeStart, max(currentDuration - maxEarly, outMix - quietPreLead))
                         outroTriggerLabel = outFeatures?.outroKind.rawValue
                     } else if crossfadeMode == .auto,
                               let outroStart = activeOutroDetector.detectedOutroStart {
-                        let maxEarly = activeOutroDetector.detectedOutroKind == .boring ? 38.0 : 24.0
-                        targetFadeStart = min(defaultFadeStart, max(currentDuration - maxEarly, outroStart))
+                        let rawMaxEarly: TimeInterval = if activeOutroDetector.detectedOutroKind == .boring {
+                            isWildStyle ? 44.0 : 38.0
+                        } else {
+                            isWildStyle ? 30.0 : 24.0
+                        }
+                        let maxEarly = previewPlan.mode == .smashCutOnTheOne ? min(rawMaxEarly, maxSmashEarly) : rawMaxEarly
+                        let quietPreLead: TimeInterval = activeOutroDetector.detectedOutroKind == .quiet
+                            ? min(previewPlan.durationSeconds * 0.60, 3.5)
+                            : 0
+                        targetFadeStart = min(defaultFadeStart, max(currentDuration - maxEarly, outroStart - quietPreLead))
                         outroTriggerLabel = activeOutroDetector.detectedOutroKind.rawValue
+                    } else if crossfadeMode == .auto,
+                              allowIntroSkip,
+                              currentDuration >= 65.0,
+                              !isEndingQuietOrFading,
+                              isPunchyCutMode || isExpressiveThrowMode {
+                        // Only fire deliberate cuts/throws early once tail vocals subside inside the closing window; never chop active vocals at T-8.5s.
+                        let isShortSmash = previewPlan.mode == .smashCutOnTheOne
+                        let windowEarly: TimeInterval = isShortSmash ? 8.5 : (isPunchyCutMode ? 12.0 : 10.5)
+                        let vocalLimit: Double = isShortSmash ? 0.30 : (isPunchyCutMode ? 0.38 : 0.42)
+                        if currentPosition >= currentDuration - windowEarly, outgoingTailVocalPresence < vocalLimit {
+                            targetFadeStart = min(defaultFadeStart, currentPosition + preloadLead)
+                            outroTriggerLabel = "deliberate-\(previewPlan.mode.rawValue)"
+                        } else {
+                            targetFadeStart = defaultFadeStart
+                            outroTriggerLabel = nil
+                        }
                     } else {
                         targetFadeStart = defaultFadeStart
                         outroTriggerLabel = nil
                     }
                     let remaining = currentDuration - currentPosition
-                    let preloadLead = max(1.5, previewPlan.beatAlignmentDelaySeconds + 0.5)
                     if previewPlan.durationSeconds > 0,
                        currentPosition >= targetFadeStart - preloadLead && remaining > 0.6 {
                         if targetFadeStart < defaultFadeStart - 0.5, let triggerKind = outroTriggerLabel {
@@ -1198,6 +1333,9 @@ public actor AudioPipeline {
                 ? activeOutroDetector.detectedOutroKind
                 : (outgoingFeatures?.outroKind ?? .none)
             let hasNaturalFadeOut = effectiveOutroKind == .naturalFadeOut
+            let isEndingQuietOrFading = activeOutroDetector.isTailQuietOrFading
+                || effectiveOutroKind == .quiet
+                || hasNaturalFadeOut
             let liveBeatLock = activeBeatPhaseTracker.estimatedBeatLock(bpm: outgoingFeatures?.bpm ?? 0)
             let liveBeatOffset = liveBeatLock?.offset
             let plan = DJTransitionPlanner.plan(
@@ -1211,6 +1349,7 @@ public actor AudioPipeline {
                 outgoingVocalPresence: outgoingTailVocalPresence,
                 outgoingHasNaturalFadeOut: hasNaturalFadeOut,
                 outgoingOutroKind: effectiveOutroKind,
+                outgoingIsQuietOrFading: isEndingQuietOrFading,
                 liveOutgoingBeatOffsetSeconds: liveBeatOffset,
                 aggression: mixAggression
             )
@@ -1227,6 +1366,30 @@ public actor AudioPipeline {
                 }
             }
 
+            if allowIntroSkip,
+               mixAggression >= 0.85,
+               (plan.mode == .basslineTeaseBlend || (plan.mode == .harmonicBeatBlend && plan.durationSeconds >= 10.0)),
+               let inFeatures = incomingFeatures,
+               inFeatures.bpm >= 75.0,
+               inFeatures.bpm <= 155.0,
+               inFeatures.beatConfidence >= 0.65,
+               inFeatures.introVocalPresence < 0.15,
+               (incomingDuration <= 0 || standbyTargetStart < incomingDuration - 25.0) {
+                let inBeat = 60.0 / inFeatures.bpm
+                let barBeats = Double(max(2, inFeatures.beatsPerBar))
+                standbyIntroHoldLoopBeats = (inBeat * barBeats) <= 2.4 ? barBeats : 2.0
+                standbyIntroHoldBPM = inFeatures.bpm
+                standbyIntroHoldBeatsPerBar = inFeatures.beatsPerBar
+            } else {
+                standbyIntroHoldLoopBeats = 0
+                standbyIntroHoldBPM = 0
+                standbyIntroHoldBeatsPerBar = 4
+            }
+            standbyIntroHoldOffsetSeconds = 0
+
+            // Clear any leftover fade-out before configuring incomingDeck (still standbyDeck here).
+            cancelFadeOut()
+
             engineController.stop(deck: incomingDeck)
             engineController.applyLoudnessNormalization(
                 loudnessDb: nextStream.loudnessDb,
@@ -1236,13 +1399,6 @@ public actor AudioPipeline {
             engineController.setDeckFadeGain(0.0, on: incomingDeck)
             engineController.setDeckPlaybackRate(plan.incomingInitialRate, on: incomingDeck)
             engineController.setDeckPitchCents(plan.incomingInitialPitchCents, on: incomingDeck)
-            engineController.setDeckFadeGain(1.0, on: outgoingDeck)
-            applyMixFrame(
-                DJTransitionPlanner.mixFrame(progress: 0, plan: plan),
-                outgoingDeck: outgoingDeck,
-                incomingDeck: incomingDeck,
-                echoDelayTime: plan.echoDelayTimeSeconds
-            )
 
             standbyFeederTask = Task { [weak self] in
                 await self?.runFeederLoop(
@@ -1302,11 +1458,25 @@ public actor AudioPipeline {
             updateMeasuredPosition()
             let remainingBeforeStart = max(0, currentDuration - currentPosition)
             let loopAnchorOffset = liveBeatOffset ?? outgoingFeatures?.beatOffsetSeconds ?? 0
-            let stableLoopTempo = (outgoingFeatures?.tempoDriftBPM ?? 0) <= 1.0 && (liveBeatLock?.sharpness ?? 2.0) >= 1.55
-            let armedLoopBuffer: AVAudioPCMBuffer? = if remainingBeforeStart < plan.durationSeconds - 0.35,
+            let stableLoopTempo = (outgoingFeatures?.tempoDriftBPM ?? 0) <= 1.0 && (liveBeatLock?.sharpness ?? 2.0) >= 1.35
+            let stutterRollBuffer: AVAudioPCMBuffer? = if plan.mode == .loopRollDrop,
+                                                          allowIntroSkip,
+                                                          stableLoopTempo,
+                                                          let outBPM = outgoingFeatures?.bpm,
+                                                          outBPM > 0 {
+                activeLoopRecorder.buildStutterRollBuffer(
+                    bpm: outBPM,
+                    beatOffsetSeconds: loopAnchorOffset,
+                    minimumDurationSeconds: plan.durationSeconds * 0.92
+                )
+            } else {
+                nil
+            }
+            let armedLoopBuffer: AVAudioPCMBuffer? = if stutterRollBuffer == nil,
+                                                         remainingBeforeStart < plan.durationSeconds - 0.35,
                                                          allowIntroSkip,
                                                          stableLoopTempo,
-                                                         plan.mode != .vinylBrakeCut,
+                                                         plan.mode != .submergeDrop,
                                                          !plan.preserveOutgoingFadeOut,
                                                          let outBPM = outgoingFeatures?.bpm,
                                                          outBPM > 0,
@@ -1315,17 +1485,38 @@ public actor AudioPipeline {
             } else {
                 nil
             }
-            let rampDuration: TimeInterval = if armedLoopBuffer != nil {
-                max(1.0, plan.durationSeconds)
+            // Never mute incoming until p=0.66 in loopRollDrop if no stutter/loop buffer actually armed.
+            let activePlan: DJTransitionPlan = if plan.mode == .loopRollDrop,
+                                                  stutterRollBuffer == nil,
+                                                  armedLoopBuffer == nil {
+                DJTransitionPlan(
+                    mode: .echoOut,
+                    durationSeconds: plan.durationSeconds,
+                    incomingInitialRate: 1.0,
+                    outgoingTargetRate: 1.0,
+                    incomingInitialPitchCents: plan.incomingInitialPitchCents,
+                    outgoingTargetPitchCents: 0,
+                    useBassSwap: plan.useBassSwap,
+                    beatAlignmentDelaySeconds: plan.beatAlignmentDelaySeconds,
+                    incomingStartSeconds: plan.incomingStartSeconds,
+                    echoDelayTimeSeconds: plan.echoDelayTimeSeconds,
+                    vocalClashDetected: plan.vocalClashDetected,
+                    preserveOutgoingFadeOut: plan.preserveOutgoingFadeOut,
+                    preserveIncomingFadeIn: plan.preserveIncomingFadeIn,
+                    aggression: plan.aggression,
+                    reason: "\(plan.reason) [stutter unavailable -> echoOut]"
+                )
             } else {
-                max(1.0, min(plan.durationSeconds, max(1.0, remainingBeforeStart - 0.25)))
+                plan
             }
-
-            try engineController.startDeckIfNeeded(incomingDeck)
+            let rampDuration: TimeInterval = if armedLoopBuffer != nil || stutterRollBuffer != nil {
+                max(1.0, activePlan.durationSeconds)
+            } else {
+                max(1.0, min(activePlan.durationSeconds, max(1.0, remainingBeforeStart - 0.25)))
+            }
 
             // Promote the incoming deck right as the crossfade starts so the UI, lyrics, and scrubber
             // switch immediately while the outgoing deck fades out cleanly in the background.
-            cancelFadeOut()
             let outgoingFeeder = feederTask
             let outgoingDemuxer = currentDemuxer
             let outgoingDecoder = currentDecoder
@@ -1337,17 +1528,41 @@ public actor AudioPipeline {
             let promotedDecoder = standbyDecoder
             let promotedInFlight = standbyInFlightDuration
             let promotedStartPTS = standbyFirstScheduledPTS
+            let promotedIntroHoldOffset = standbyIntroHoldOffsetSeconds
             let promotedAnalysis = standbyAnalysis
 
             progressTask?.cancel()
             progressTask = nil
 
             fadeOutGeneration = generation
-            fadeOutFeederTask = outgoingFeeder
-            fadeOutDemuxer = outgoingDemuxer
-            fadeOutDecoder = outgoingDecoder
-            fadeOutInFlightDuration = outgoingInFlight
-            fadeOutLoopBuffer = armedLoopBuffer
+            if let stutterRollBuffer {
+                outgoingFeeder?.cancel()
+                fadeOutFeederTask = nil
+                fadeOutDemuxer = nil
+                fadeOutDecoder = nil
+                fadeOutInFlightDuration = Double(stutterRollBuffer.frameLength) / stutterRollBuffer.format.sampleRate
+                fadeOutLoopBuffer = nil
+                engineController.stop(deck: outgoingDeck)
+                engineController.scheduleBuffer(stutterRollBuffer, on: outgoingDeck) {}
+                try engineController.startDeckIfNeeded(outgoingDeck)
+            } else {
+                fadeOutFeederTask = outgoingFeeder
+                fadeOutDemuxer = outgoingDemuxer
+                fadeOutDecoder = outgoingDecoder
+                fadeOutInFlightDuration = outgoingInFlight
+                fadeOutLoopBuffer = armedLoopBuffer
+            }
+
+            let initialFrame = DJTransitionPlanner.mixFrame(progress: 0, plan: activePlan)
+            engineController.setDeckFadeGain(initialFrame.outgoingGain, on: outgoingDeck)
+            engineController.setDeckFadeGain(initialFrame.incomingGain, on: incomingDeck)
+            applyMixFrame(
+                initialFrame,
+                outgoingDeck: outgoingDeck,
+                incomingDeck: incomingDeck,
+                echoDelayTime: activePlan.echoDelayTimeSeconds
+            )
+            try engineController.startDeckIfNeeded(incomingDeck)
 
             engineController.setActiveDeck(incomingDeck)
             playbackGeneration = standbyGen
@@ -1360,10 +1575,12 @@ public actor AudioPipeline {
             inFlightDuration = promotedInFlight
             currentDuration = incomingDuration
             seekAnchorSeconds = promotedStartPTS
+            playbackTimeBiasSeconds = promotedIntroHoldOffset
             currentPosition = promotedStartPTS
             hasStartedPlayback = true
             pendingSeekTarget = 0
             remainingCodecDelaySamples = 0
+            let preResetOutVocal = outgoingTailVocalPresence
             activeOutroDetector = OutroSilenceDetector()
             activeBeatPhaseTracker.reset()
             activeLoopRecorder.reset()
@@ -1378,15 +1595,26 @@ public actor AudioPipeline {
             standbyFirstScheduledPTS = 0
             standbyFirstBufferReady = false
             standbyFailedOrEnded = false
+            standbyIntroHoldLoopBeats = 0
+            standbyIntroHoldBPM = 0
+            standbyIntroHoldBeatsPerBar = 4
+            standbyIntroHoldOffsetSeconds = 0
             standbyAnalysis = nil
             queuedNextStream = nil
             crossfadeTask = nil
             isCrossfading = false
 
-            let loopTag = armedLoopBuffer != nil ? " loopExtender=1bar" : ""
-            let pitchTag = abs(plan.incomingInitialPitchCents) >= 1.0 ? " inPitch=\(Int(plan.incomingInitialPitchCents.rounded()))c" : ""
+            let loopTag = if stutterRollBuffer != nil {
+                " stutterRoll=4.5beat"
+            } else if armedLoopBuffer != nil {
+                " loopExtender=1bar"
+            } else {
+                ""
+            }
+            let pitchTag = abs(activePlan.incomingInitialPitchCents) >= 1.0 ? " inPitch=\(Int(activePlan.incomingInitialPitchCents.rounded()))c" : ""
+            let holdTag = promotedIntroHoldOffset > 0.05 ? " introHold=+\(String(format: "%.1f", promotedIntroHoldOffset))s" : ""
             AppLogStore.shared.log(
-                "Transition \(plan.mode.rawValue) [\(fromTrackID) -> \(nextStream.trackID)] dur=\(String(format: "%.1f", rampDuration))s outRate=\(String(format: "%.3f", plan.outgoingTargetRate)) inRate=\(String(format: "%.3f", plan.incomingInitialRate))\(pitchTag) align=\(String(format: "%.2f", plan.beatAlignmentDelaySeconds))s mixIn=\(String(format: "%.1f", promotedStartPTS))s clash=\(plan.vocalClashDetected) (outVoc=\(String(format: "%.2f", outgoingTailVocalPresence))) echo=\(String(format: "%.2f", plan.echoDelayTimeSeconds))s\(loopTag) | \(plan.reason) | out=(\(Self.describeFeatures(outgoingFeatures))) -> in=(\(Self.describeFeatures(incomingFeatures)))",
+                "Transition \(activePlan.mode.rawValue) [\(fromTrackID) -> \(nextStream.trackID)] dur=\(String(format: "%.1f", rampDuration))s outRate=\(String(format: "%.3f", activePlan.outgoingTargetRate)) inRate=\(String(format: "%.3f", activePlan.incomingInitialRate))\(pitchTag) align=\(String(format: "%.2f", activePlan.beatAlignmentDelaySeconds))s mixIn=\(String(format: "%.1f", promotedStartPTS))s clash=\(activePlan.vocalClashDetected) (outVoc=\(String(format: "%.2f", preResetOutVocal))) echo=\(String(format: "%.2f", activePlan.echoDelayTimeSeconds))s\(loopTag)\(holdTag) | \(activePlan.reason) | out=(\(Self.describeFeatures(outgoingFeatures))) -> in=(\(Self.describeFeatures(incomingFeatures)))",
                 level: .info,
                 category: "Mix"
             )
@@ -1398,7 +1626,7 @@ public actor AudioPipeline {
                     fadeOutGeneration: generation,
                     activeGeneration: standbyGen,
                     duration: rampDuration,
-                    plan: plan
+                    plan: activePlan
                 )
             }
 
@@ -1469,7 +1697,7 @@ public actor AudioPipeline {
                 incomingDeck: incomingDeck,
                 echoDelayTime: plan.echoDelayTimeSeconds
             )
-            if plan.mode == .vinylBrakeCut || abs(plan.outgoingTargetRate - 1.0) > 0.001 || abs(plan.outgoingTargetPitchCents) > 0.5 {
+            if plan.mode == .loopRollDrop || abs(plan.outgoingTargetRate - 1.0) > 0.001 || abs(plan.outgoingTargetPitchCents) > 0.5 {
                 engineController.setDeckPlaybackRate(frame.outgoingRate, on: outgoingDeck)
                 engineController.setDeckPitchCents(frame.outgoingPitchCents, on: outgoingDeck)
             }
@@ -1497,6 +1725,7 @@ public actor AudioPipeline {
         engineController.setDeckHighPass(frequencyHz: nil, on: incomingDeck)
         engineController.setDeckLowPass(frequencyHz: nil, on: incomingDeck)
         engineController.setDeckEchoDelay(delayTime: 0, wetDryMix: 0, on: incomingDeck)
+        engineController.setDeckReverb(wetDryMix: 0, on: incomingDeck)
 
         if abs(plan.incomingInitialRate - 1.0) > 0.002 || abs(plan.incomingInitialPitchCents) > 0.5 {
             easeDeckRateAndPitchToUnity(
@@ -1522,12 +1751,14 @@ public actor AudioPipeline {
         engineController.setDeckMidGain(frame.outgoingMidDb, on: outgoingDeck)
         engineController.setDeckMidGain(frame.incomingMidDb, on: incomingDeck)
         engineController.setDeckHighPass(frequencyHz: frame.outgoingHighPassHz, on: outgoingDeck)
+        engineController.setDeckLowPass(frequencyHz: frame.outgoingLowPassHz, on: outgoingDeck)
         engineController.setDeckLowPass(frequencyHz: frame.incomingLowPassHz, on: incomingDeck)
         engineController.setDeckEchoDelay(
             delayTime: echoDelayTime,
             wetDryMix: frame.outgoingDelayWetMix,
             on: outgoingDeck
         )
+        engineController.setDeckReverb(wetDryMix: frame.outgoingReverbWetMix, on: outgoingDeck)
     }
 
     private func updateMeasuredPosition() {
@@ -1535,7 +1766,7 @@ public actor AudioPipeline {
               let played = engineController.currentDeckPlayedSeconds(on: engineController.activeDeck) else {
             return
         }
-        let nextPos = seekAnchorSeconds + played
+        let nextPos = seekAnchorSeconds + max(0, played - playbackTimeBiasSeconds)
         currentPosition = currentDuration > 0 ? min(nextPos, currentDuration) : max(0, nextPos)
     }
 }

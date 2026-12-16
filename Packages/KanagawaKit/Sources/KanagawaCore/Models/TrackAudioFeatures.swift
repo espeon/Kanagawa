@@ -235,11 +235,13 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
         beatConfidence: Double,
         beatOffsetSeconds: Double,
         downbeatOffsetSeconds: Double,
-        beatsPerBar: Int
+        beatsPerBar: Int,
+        tempoDriftBPM: Double? = nil
     ) -> TrackAudioFeatures {
+        let baseDrift = tempoDriftBPM ?? self.tempoDriftBPM
         let updatedDrift = tailBPM > 0
-            ? max(tempoDriftBPM, Self.octaveFoldedBPMDrift(from: bpm, to: tailBPM))
-            : tempoDriftBPM
+            ? max(baseDrift, Self.octaveFoldedBPMDrift(from: bpm, to: tailBPM))
+            : baseDrift
         return TrackAudioFeatures(
             analysisVersion: analysisVersion,
             trackID: trackID,

@@ -82,7 +82,8 @@ public final class NowPlayingBridge {
         track: Track?,
         position: TimeInterval,
         duration: TimeInterval,
-        isPlaying: Bool
+        isPlaying: Bool,
+        subtitleOverride: String? = nil
     ) {
         guard let track else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -90,15 +91,24 @@ public final class NowPlayingBridge {
             return
         }
 
+        let cleanSubtitle = subtitleOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayedArtist: String = if let cleanSubtitle, !cleanSubtitle.isEmpty {
+            cleanSubtitle
+        } else {
+            track.artist
+        }
+
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
-            MPMediaItemPropertyArtist: track.artist,
+            MPMediaItemPropertyArtist: displayedArtist,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
         ]
-        if let album = track.album {
+        if let cleanSubtitle, !cleanSubtitle.isEmpty {
+            info[MPMediaItemPropertyAlbumTitle] = "\(track.artist) · Kanagawa DJ"
+        } else if let album = track.album {
             info[MPMediaItemPropertyAlbumTitle] = album
         }
         if cachedArtworkTrackID == track.id, let cachedArtwork {

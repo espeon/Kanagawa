@@ -1,6 +1,5 @@
 import Foundation
 import KanagawaCore
-import NaturalLanguage
 import Observation
 import Translation
 
@@ -41,6 +40,7 @@ final class LyricsTranslationStore {
         let cacheKey: String
         let trackID: String
         let isSynced: Bool
+        let sourceLanguage: Locale.Language
         let lines: [PendingAppleLine]
     }
 
@@ -61,7 +61,9 @@ final class LyricsTranslationStore {
     }
 
     private(set) var syncedTranslationsByKey: [String: [String: String]] = [:]
-    private(set) var plainTranslationsByKey: [String: String] = [:]
+    private(set) var plainTranslationsByKey: [String: [String: String]] = [:]
+    private(set) var syncedRomanizationsByKey: [String: [String: String]] = [:]
+    private(set) var plainRomanizationsByKey: [String: [String: String]] = [:]
     private(set) var isTranslating = false
     private(set) var isTestingConnection = false
     private(set) var lastErrorMessage: String?
@@ -71,6 +73,7 @@ final class LyricsTranslationStore {
     private let tokenStore: LyricsTranslationTokenStore
 
     @ObservationIgnored private var pendingAppleJob: PendingAppleTranslationJob?
+    @ObservationIgnored private var pendingAppleBatches: [PendingAppleTranslationJob] = []
     @ObservationIgnored private var openAITranslationTask: Task<Void, Never>?
 
     init(
@@ -96,8 +99,16 @@ final class LyricsTranslationStore {
         }
     }
 
+    var isAnyLyricsAssistActive: Bool {
+        config.isEnabled || config.romanizeCJK
+    }
+
     func toggleEnabled() {
         config.isEnabled.toggle()
+    }
+
+    func toggleRomanizeCJK() {
+        config.romanizeCJK.toggle()
     }
 
     func selectTargetLanguage(_ code: String) {
@@ -110,7 +121,10 @@ final class LyricsTranslationStore {
     func clearCache() {
         syncedTranslationsByKey.removeAll()
         plainTranslationsByKey.removeAll()
+        syncedRomanizationsByKey.removeAll()
+        plainRomanizationsByKey.removeAll()
         pendingAppleJob = nil
+        pendingAppleBatches.removeAll()
         lastErrorMessage = nil
     }
 
@@ -119,9 +133,33 @@ final class LyricsTranslationStore {
         return syncedTranslationsByKey[cacheKey(for: trackID)] ?? [:]
     }
 
-    func plainTranslation(for trackID: String) -> String? {
-        guard config.isEnabled else { return nil }
-        return plainTranslationsByKey[cacheKey(for: trackID)]
+    func plainLineTranslations(for trackID: String) -> [String: String] {
+        guard config.isEnabled else { return [:] }
+        return plainTranslationsByKey[cacheKey(for: trackID)] ?? [:]
+    }
+
+    func syncedRomanizations(for trackID: String) -> [String: String] {
+        guard config.romanizeCJK else { return [:] }
+        if isUsingOpenAIRomanization,
+           let openAIRoman = syncedRomanizationsByKey[openAIRomanizationCacheKey(for: trackID)] {
+            return openAIRoman
+        }
+        return syncedRomanizationsByKey[onDeviceRomanizationCacheKey(for: trackID)] ?? [:]
+    }
+
+    func plainLineRomanizations(for trackID: String) -> [String: String] {
+        guard config.romanizeCJK else { return [:] }
+        if isUsingOpenAIRomanization,
+           let openAIRoman = plainRomanizationsByKey[openAIRomanizationCacheKey(for: trackID)] {
+            return openAIRoman
+        }
+        return plainRomanizationsByKey[onDeviceRomanizationCacheKey(for: trackID)] ?? [:]
+    }
+
+    private var isUsingOpenAIRomanization: Bool {
+        config.isEnabled
+            && config.provider == .openAI
+            && UserDefaults.standard.bool(forKey: "developerModeEnabled")
     }
 
     func targetLanguageDisplayName() -> String {
@@ -164,8 +202,36 @@ final class LyricsTranslationStore {
     func translateIfNeeded(track: Track?, lyrics: LyricsResult?) {
         openAITranslationTask?.cancel()
         openAITranslationTask = nil
+        pendingAppleJob = nil
+        pendingAppleBatches.removeAll()
 
-        guard config.isEnabled, let track, let lyrics else {
+        guard isAnyLyricsAssistActive, let track, let lyrics else {
+            isTranslating = false
+            return
+        }
+
+        let sourcePairs = Self.extractSourcePairs(from: lyrics)
+        let analyses = LyricsLanguageDetector.analyzeLines(
+            sourcePairs,
+            targetLanguageCode: config.targetLanguageCode
+        )
+
+        let onDeviceRomanKey = onDeviceRomanizationCacheKey(for: track.id)
+        if config.romanizeCJK {
+            let needsOnDevice = lyrics.isSynced
+                ? (syncedRomanizationsByKey[onDeviceRomanKey] == nil)
+                : (plainRomanizationsByKey[onDeviceRomanKey] == nil)
+            if needsOnDevice {
+                let romanized = LyricsRomanizer.romanizeLines(sourcePairs, analyses: analyses)
+                if lyrics.isSynced {
+                    syncedRomanizationsByKey[onDeviceRomanKey] = romanized
+                } else {
+                    plainRomanizationsByKey[onDeviceRomanKey] = romanized
+                }
+            }
+        }
+
+        guard config.isEnabled else {
             isTranslating = false
             return
         }
@@ -181,46 +247,26 @@ final class LyricsTranslationStore {
             return
         }
 
-        let sourcePairs: [(id: String, text: String)]
-        if lyrics.isSynced {
-            sourcePairs = lyrics.lines.compactMap { line in
-                let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty, trimmed != "♪" else { return nil }
-                return (line.id, line.text)
-            }
-        } else {
-            let rawLines = lyrics.plainText.components(separatedBy: .newlines)
-            sourcePairs = rawLines.enumerated().compactMap { index, text in
-                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { return nil }
-                return (String(index), text)
-            }
-        }
-
         guard !sourcePairs.isEmpty else {
             if lyrics.isSynced {
                 syncedTranslationsByKey[key] = [:]
             } else {
-                plainTranslationsByKey[key] = ""
+                plainTranslationsByKey[key] = [:]
             }
             isTranslating = false
             return
         }
 
-        let fullText = sourcePairs.map(\.text).joined(separator: "\n")
-        if Self.isAlreadyInTargetLanguage(fullText, targetIdentifier: config.targetLanguageCode) {
+        let translatableLines = analyses.filter { $0.sourceLanguageIdentifier != nil }
+        guard !translatableLines.isEmpty else {
             if lyrics.isSynced {
                 syncedTranslationsByKey[key] = [:]
             } else {
-                plainTranslationsByKey[key] = ""
+                plainTranslationsByKey[key] = [:]
             }
             isTranslating = false
             return
         }
-        let detectedSource = Self.detectSourceLanguage(
-            from: fullText,
-            excludingTarget: config.targetLanguageCode
-        )
 
         lastErrorMessage = nil
         isTranslating = true
@@ -235,24 +281,32 @@ final class LyricsTranslationStore {
             let keyValue = apiKey
             let languageName = targetLanguageDisplayName()
             let lineTexts = sourcePairs.map(\.text)
+            let onDeviceFallback = syncedOrPlainOnDeviceRomanizations(
+                key: onDeviceRomanKey,
+                isSynced: lyrics.isSynced
+            ) ?? LyricsRomanizer.romanizeLines(sourcePairs, analyses: analyses)
+            let openAIRomanKey = openAIRomanizationCacheKey(for: track.id)
 
             openAITranslationTask = Task { [weak self] in
                 guard let self else { return }
                 do {
-                    let translatedLines = try await self.translator.translate(
+                    let translatedLines = try await self.translator.translateDetailed(
                         lines: lineTexts,
                         targetLanguageName: languageName,
                         trackTitle: track.title,
                         trackArtist: track.artist,
+                        includeRomanization: snapshotConfig.romanizeCJK,
                         apiKey: keyValue,
                         endpoint: snapshotConfig.apiEndpoint,
                         model: snapshotConfig.model
                     )
                     guard !Task.isCancelled else { return }
-                    self.storeTranslations(
+                    self.storeOpenAIResults(
                         translatedLines,
                         sourcePairs: sourcePairs,
-                        cacheKey: key,
+                        translationCacheKey: key,
+                        romanizationCacheKey: snapshotConfig.romanizeCJK ? openAIRomanKey : nil,
+                        onDeviceRomanizations: onDeviceFallback,
                         isSynced: lyrics.isSynced
                     )
                     self.isTranslating = false
@@ -270,21 +324,70 @@ final class LyricsTranslationStore {
                 }
             }
         case .apple:
-            pendingAppleJob = PendingAppleTranslationJob(
+            let batches = buildAppleTranslationBatches(
+                from: translatableLines,
                 cacheKey: key,
                 trackID: track.id,
-                isSynced: lyrics.isSynced,
-                lines: sourcePairs.map { PendingAppleLine(id: $0.id, text: $0.text) }
+                isSynced: lyrics.isSynced
             )
-            let target = Locale.Language(identifier: config.targetLanguageCode)
-            if var existing = appleSessionConfig,
-               existing.source == detectedSource,
-               existing.target == target {
-                existing.invalidate()
-                appleSessionConfig = existing
-            } else {
-                appleSessionConfig = TranslationSession.Configuration(source: detectedSource, target: target)
+            guard let firstBatch = batches.first else {
+                if lyrics.isSynced {
+                    syncedTranslationsByKey[key] = [:]
+                } else {
+                    plainTranslationsByKey[key] = [:]
+                }
+                isTranslating = false
+                return
             }
+            pendingAppleBatches = Array(batches.dropFirst())
+            scheduleAppleBatch(firstBatch)
+        }
+    }
+
+    private func buildAppleTranslationBatches(
+        from translatableLines: [LyricsLanguageDetector.LineAnalysis],
+        cacheKey: String,
+        trackID: String,
+        isSynced: Bool
+    ) -> [PendingAppleTranslationJob] {
+        var orderedLanguageCodes: [String] = []
+        var linesByLanguageCode: [String: [PendingAppleLine]] = [:]
+
+        for line in translatableLines {
+            guard let code = line.sourceLanguageIdentifier else { continue }
+            if linesByLanguageCode[code] == nil {
+                orderedLanguageCodes.append(code)
+            }
+            linesByLanguageCode[code, default: []].append(
+                PendingAppleLine(id: line.id, text: line.text)
+            )
+        }
+
+        return orderedLanguageCodes.compactMap { code in
+            guard let lines = linesByLanguageCode[code], !lines.isEmpty else { return nil }
+            return PendingAppleTranslationJob(
+                cacheKey: cacheKey,
+                trackID: trackID,
+                isSynced: isSynced,
+                sourceLanguage: Locale.Language(identifier: code),
+                lines: lines
+            )
+        }
+    }
+
+    private func scheduleAppleBatch(_ batch: PendingAppleTranslationJob) {
+        pendingAppleJob = batch
+        let target = Locale.Language(identifier: config.targetLanguageCode)
+        if var existing = appleSessionConfig,
+           existing.source == batch.sourceLanguage,
+           existing.target == target {
+            existing.invalidate()
+            appleSessionConfig = existing
+        } else {
+            appleSessionConfig = TranslationSession.Configuration(
+                source: batch.sourceLanguage,
+                target: target
+            )
         }
     }
 
@@ -302,28 +405,36 @@ final class LyricsTranslationStore {
         if let errorMessage {
             lastErrorMessage = errorMessage
             AppLogStore.shared.log(
-                "Apple lyrics translation failed track=\(job.trackID): \(errorMessage)",
+                "Apple lyrics translation failed track=\(job.trackID) source=\(job.sourceLanguage.minimalIdentifier): \(errorMessage)",
                 level: .warning,
                 category: "LyricsTranslation"
             )
-            isTranslating = false
-            return
+        } else {
+            var map = (job.isSynced
+                ? syncedTranslationsByKey[job.cacheKey]
+                : plainTranslationsByKey[job.cacheKey]) ?? [:]
+            for pair in responsePairs {
+                if let id = pair.id {
+                    let trimmed = pair.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        map[id] = trimmed
+                    }
+                }
+            }
+            if job.isSynced {
+                syncedTranslationsByKey[job.cacheKey] = map
+            } else {
+                plainTranslationsByKey[job.cacheKey] = map
+            }
+            lastErrorMessage = nil
         }
 
-        var map: [String: String] = [:]
-        for pair in responsePairs {
-            if let id = pair.id {
-                map[id] = pair.text
-            }
-        }
-        if job.isSynced {
-            syncedTranslationsByKey[job.cacheKey] = map
+        if !pendingAppleBatches.isEmpty {
+            let nextBatch = pendingAppleBatches.removeFirst()
+            scheduleAppleBatch(nextBatch)
         } else {
-            let ordered = job.lines.compactMap { map[$0.id] }.filter { !$0.isEmpty }
-            plainTranslationsByKey[job.cacheKey] = ordered.joined(separator: "\n")
+            isTranslating = false
         }
-        lastErrorMessage = nil
-        isTranslating = false
     }
 
     nonisolated(nonsending) static func executeAppleTranslation(
@@ -357,86 +468,86 @@ final class LyricsTranslationStore {
         }
     }
 
-    private func storeTranslations(
-        _ translatedLines: [String],
+    private static func extractSourcePairs(from lyrics: LyricsResult) -> [(id: String, text: String)] {
+        if lyrics.isSynced {
+            return lyrics.lines.compactMap { line in
+                let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, trimmed != "♪" else { return nil }
+                return (line.id, line.text)
+            }
+        } else {
+            let rawLines = lyrics.plainText.components(separatedBy: .newlines)
+            return rawLines.enumerated().compactMap { index, text in
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return nil }
+                return (String(index), text)
+            }
+        }
+    }
+
+    private func syncedOrPlainOnDeviceRomanizations(key: String, isSynced: Bool) -> [String: String]? {
+        isSynced ? syncedRomanizationsByKey[key] : plainRomanizationsByKey[key]
+    }
+
+    private func storeOpenAIResults(
+        _ results: [LyricsTranslatedLine],
         sourcePairs: [(id: String, text: String)],
-        cacheKey: String,
+        translationCacheKey: String,
+        romanizationCacheKey: String?,
+        onDeviceRomanizations: [String: String],
         isSynced: Bool
     ) {
-        if isSynced {
-            var map: [String: String] = [:]
-            for (pair, translated) in zip(sourcePairs, translatedLines) {
-                let trimmed = translated.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    map[pair.id] = trimmed
+        var translationMap: [String: String] = [:]
+        var romanizationMap: [String: String] = [:]
+
+        for (pair, item) in zip(sourcePairs, results) {
+            let trimmedTranslation = item.translation.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedTranslation.isEmpty {
+                translationMap[pair.id] = trimmedTranslation
+            }
+
+            if romanizationCacheKey != nil, LyricsRomanizer.containsCJK(pair.text) {
+                let llmRoman = item.romanization?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !llmRoman.isEmpty,
+                   llmRoman.caseInsensitiveCompare(pair.text.trimmingCharacters(in: .whitespacesAndNewlines)) != .orderedSame {
+                    romanizationMap[pair.id] = llmRoman
+                } else if let fallback = onDeviceRomanizations[pair.id] {
+                    romanizationMap[pair.id] = fallback
                 }
             }
-            syncedTranslationsByKey[cacheKey] = map
+        }
+
+        if isSynced {
+            syncedTranslationsByKey[translationCacheKey] = translationMap
+            if let romanizationCacheKey {
+                syncedRomanizationsByKey[romanizationCacheKey] = romanizationMap
+            }
         } else {
-            let joined = translatedLines
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-                .joined(separator: "\n")
-            plainTranslationsByKey[cacheKey] = joined
+            plainTranslationsByKey[translationCacheKey] = translationMap
+            if let romanizationCacheKey {
+                plainRomanizationsByKey[romanizationCacheKey] = romanizationMap
+            }
         }
     }
 
     private func cacheKey(for trackID: String) -> String {
         let modelPart = config.provider == .openAI ? config.model.trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        return "\(trackID)|\(config.provider.rawValue)|\(config.targetLanguageCode)|\(modelPart)"
+        let romanPart = config.provider == .openAI ? "|\(config.romanizeCJK)" : ""
+        return "\(trackID)|\(config.provider.rawValue)|\(config.targetLanguageCode)|\(modelPart)\(romanPart)"
+    }
+
+    private func onDeviceRomanizationCacheKey(for trackID: String) -> String {
+        "\(trackID)|onDevice"
+    }
+
+    private func openAIRomanizationCacheKey(for trackID: String) -> String {
+        let modelPart = config.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(trackID)|openAI|\(modelPart)"
     }
 
     private func persistConfig() {
         if let data = try? JSONEncoder().encode(config) {
             UserDefaults.standard.set(data, forKey: Self.configDefaultsKey)
         }
-    }
-
-    private static func isAlreadyInTargetLanguage(_ text: String, targetIdentifier: String) -> Bool {
-        let recognizer = NLLanguageRecognizer()
-        recognizer.processString(text)
-        guard let dominant = recognizer.dominantLanguage, dominant != .undetermined else {
-            return false
-        }
-        let dominantLanguage = Locale.Language(identifier: dominant.rawValue)
-        guard languagesMatch(dominantLanguage, targetIdentifier: targetIdentifier) else {
-            return false
-        }
-        let confidence = recognizer.languageHypotheses(withMaximum: 1)[dominant] ?? 0
-        return confidence >= 0.90
-    }
-
-    private static func detectSourceLanguage(
-        from text: String,
-        excludingTarget targetIdentifier: String
-    ) -> Locale.Language? {
-        let recognizer = NLLanguageRecognizer()
-        recognizer.processString(text)
-        let hypotheses = recognizer
-            .languageHypotheses(withMaximum: 3)
-            .sorted { $0.value > $1.value }
-        for (nlLang, confidence) in hypotheses {
-            guard nlLang != .undetermined, confidence >= 0.35 else { continue }
-            let language = Locale.Language(identifier: nlLang.rawValue)
-            if !languagesMatch(language, targetIdentifier: targetIdentifier) {
-                return language
-            }
-        }
-        return nil
-    }
-
-    private static func languagesMatch(_ source: Locale.Language, targetIdentifier: String) -> Bool {
-        let target = Locale.Language(identifier: targetIdentifier)
-        guard let sourceCode = source.languageCode?.identifier,
-              let targetCode = target.languageCode?.identifier else {
-            return false
-        }
-        if sourceCode == "zh" && targetCode == "zh" {
-            if let sourceScript = source.script?.identifier,
-               let targetScript = target.script?.identifier {
-                return sourceScript == targetScript
-            }
-        }
-        return sourceCode == targetCode
     }
 }

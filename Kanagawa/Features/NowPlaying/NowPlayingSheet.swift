@@ -7,6 +7,7 @@ struct NowPlayingSheet: View {
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(DownloadStore.self) private var downloadStore
     @Environment(LyricsTranslationStore.self) private var translationStore
+    @Environment(DJStore.self) private var djStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -27,6 +28,14 @@ struct NowPlayingSheet: View {
     @State private var hoveredMacControl: String?
     @State private var isLanguagePopoverPresented = false
     @State private var suppressNextTranslateTap = false
+    @State private var djShockwave: DJBackdropShockwave?
+    @State private var coverRingFrame: CGRect = .zero
+    @State private var djPageDragOffset: CGFloat = 0
+    @State private var pendingDJReplyRequestID: UUID?
+    @State private var pendingDJMicRequestID: UUID?
+
+    private static let stageCoordinateSpaceName = "kanagawaNowPlayingStage"
+    private static let coverArtworkCoordinateSpaceName = "kanagawaCoverArtworkStage"
 
     private func closeSheet() {
         if let onDismiss {
@@ -51,41 +60,65 @@ struct NowPlayingSheet: View {
         let mode = playbackStore.activeNowPlayingMode
 
         ZStack {
-            DreamyBackdrop(artworkURL: track?.artworkURL, isActive: true)
+            DreamyBackdrop(
+                artworkURL: track?.artworkURL,
+                isActive: true,
+                shockwave: playbackStore.isDJPagePresented ? djShockwave : nil,
+                stageCoordinateSpaceName: Self.stageCoordinateSpaceName
+            )
 
             GeometryReader { proxy in
-                #if os(macOS)
-                macFullscreenStage(track: track, mode: mode, size: proxy.size)
-                    .frame(width: proxy.size.width, height: proxy.size.height)
-                    .animation(modeAnimation, value: mode)
-                #else
-                let isLandscape = proxy.size.width > proxy.size.height
-                let isTallLandscape = isLandscape && proxy.size.height >= 560 && proxy.size.width >= 760
+                let pageHeight = max(proxy.size.height, 1)
+                let isDJAvailable = djStore.isActive || playbackStore.isDJPagePresented
+                let pageOffset = (playbackStore.isDJPagePresented ? -pageHeight : 0) + djPageDragOffset
 
-                Group {
-                    if isTallLandscape {
-                        ipadLandscapeStage(
-                            track: track,
-                            mode: mode,
-                            size: proxy.size,
-                            safeAreaInsets: proxy.safeAreaInsets
-                        )
-                    } else if isLandscape {
-                        landscapeStage(
-                            track: track,
-                            mode: mode,
-                            size: proxy.size,
-                            safeAreaInsets: proxy.safeAreaInsets
-                        )
-                        .padding(.horizontal, 26)
-                    } else {
-                        portraitStage(track: track, mode: mode, size: proxy.size)
-                            .padding(.horizontal, 26)
+                ZStack(alignment: .top) {
+                    Group {
+                        #if os(macOS)
+                        macFullscreenStage(track: track, mode: mode, size: proxy.size)
+                            .frame(width: proxy.size.width, height: proxy.size.height)
+                            .animation(modeAnimation, value: mode)
+                        #else
+                        let isLandscape = proxy.size.width > proxy.size.height
+                        let isTallLandscape = isLandscape && proxy.size.height >= 560 && proxy.size.width >= 760
+
+                        Group {
+                            if isTallLandscape {
+                                ipadLandscapeStage(
+                                    track: track,
+                                    mode: mode,
+                                    size: proxy.size,
+                                    safeAreaInsets: proxy.safeAreaInsets
+                                )
+                            } else if isLandscape {
+                                landscapeStage(
+                                    track: track,
+                                    mode: mode,
+                                    size: proxy.size,
+                                    safeAreaInsets: proxy.safeAreaInsets
+                                )
+                                .padding(.horizontal, 26)
+                            } else {
+                                portraitStage(track: track, mode: mode, size: proxy.size)
+                                    .padding(.horizontal, 26)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .animation(modeAnimation, value: mode)
+                        #endif
+                    }
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .offset(y: pageOffset)
+
+                    if isDJAvailable {
+                        djPageContainer(size: proxy.size, safeAreaInsets: proxy.safeAreaInsets)
+                            .frame(width: proxy.size.width, height: proxy.size.height)
+                            .offset(y: pageHeight + pageOffset)
+                            .simultaneousGesture(djDismissDragGesture(pageHeight: pageHeight))
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .animation(modeAnimation, value: mode)
-                #endif
+                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
+                .clipped()
             }
 
             #if os(macOS)
@@ -116,6 +149,7 @@ struct NowPlayingSheet: View {
         }
         .environment(\.colorScheme, .dark)
         .preferredColorScheme(.dark)
+        .coordinateSpace(name: Self.stageCoordinateSpaceName)
         .offset(y: max(dismissDragOffset, -24))
         #if os(iOS)
         .simultaneousGesture(dismissDragGesture)
@@ -134,29 +168,43 @@ struct NowPlayingSheet: View {
         .onChange(of: playbackStore.activeNowPlayingMode) { oldMode, _ in
             previousMode = oldMode
         }
+        .onChange(of: djStore.isActive) { _, isActive in
+            if !isActive {
+                djPageDragOffset = 0
+                if playbackStore.isDJPagePresented {
+                    withAnimation(modeAnimation) {
+                        playbackStore.isDJPagePresented = false
+                    }
+                }
+            }
+        }
+        .onChange(of: isEQPresented) { _, eqOpen in
+            djStore.isPlayerMenuOpen = eqOpen || isMacVolumePresented
+        }
+        .onChange(of: isMacVolumePresented) { _, volOpen in
+            djStore.isPlayerMenuOpen = isEQPresented || volOpen
+        }
+        .onDisappear {
+            djPageDragOffset = 0
+            playbackStore.isDJPagePresented = false
+            playbackStore.isAdjustingPlayerControls = false
+            djStore.isPlayerMenuOpen = false
+        }
     }
 
     private var grabberHeader: some View {
         #if os(iOS)
-        HStack {
-            Button("Dismiss Now Playing", systemImage: "chevron.down") {
+        Capsule()
+            .fill(ink.opacity(0.38))
+            .frame(width: 38, height: 5)
+            .padding(.top, 6)
+            .padding(.bottom, 6)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            .onTapGesture {
                 closeSheet()
             }
-            .labelStyle(.iconOnly)
-            .font(.body.weight(.semibold))
-            .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
-            .buttonStyle(.plain)
-
-            Spacer()
-        }
-        .padding(.horizontal, 12)
-        .overlay {
-            Capsule()
-                .fill(ink.opacity(0.38))
-                .frame(width: 38, height: 5)
-                .allowsHitTesting(false)
-        }
+            .accessibilityLabel("Dismiss Now Playing")
         #else
         EmptyView()
         #endif
@@ -169,8 +217,8 @@ struct NowPlayingSheet: View {
         let columnSpacing = max(52, size.width * 0.06)
         let usableWidth = max(320, size.width - horizontalPad * 2)
         let usableHeight = max(360, size.height - 96)
-        let showsSidePanel = (mode == .lyrics || mode == .queue || mode == .dj)
-        let controlsReserve = 155 * scale
+        let showsSidePanel = (mode == .lyrics || mode == .queue)
+        let controlsReserve = (155 * scale) + (djStore.isActive ? 44 : 0)
         let maxArtWidth = usableWidth * (showsSidePanel ? 0.38 : 0.56)
         let artworkSide = max(240, min(usableHeight - controlsReserve, maxArtWidth, 800))
         let availableSideWidth = max(280, usableWidth - artworkSide - columnSpacing)
@@ -196,48 +244,33 @@ struct NowPlayingSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                     if let currentTrack = track {
-                        let isDisliked = libraryStore.isTrackDisliked(currentTrack.id)
                         let isLiked = libraryStore.isTrackSaved(currentTrack.id)
                         let likeSide = 30 * scale
-                        HStack(spacing: 4 * scale) {
-                            Button {
-                                libraryStore.toggleDislikeTrack(currentTrack)
-                            } label: {
-                                Image(systemName: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
-                                    .font(.system(size: 14 * scale, weight: .semibold))
-                                    .foregroundStyle(isDisliked ? Color.accentColor : ink.opacity(0.78))
-                                    .frame(width: likeSide, height: likeSide)
-                                    .background(hoveredMacControl == "dislike" ? ink.opacity(0.12) : .clear, in: .circle)
-                                    .contentShape(.circle)
-                            }
-                            .buttonStyle(.plain)
-                            .onHover { hovering in
-                                hoveredMacControl = hovering ? "dislike" : (hoveredMacControl == "dislike" ? nil : hoveredMacControl)
-                            }
-                            .accessibilityLabel(isDisliked ? "Remove Dislike" : "Dislike")
-
-                            Button {
-                                libraryStore.toggleSaveTrack(currentTrack)
-                            } label: {
-                                Image(systemName: isLiked ? "heart.fill" : "heart")
-                                    .font(.system(size: 15 * scale, weight: .semibold))
-                                    .foregroundStyle(isLiked ? Color.accentColor : ink.opacity(0.78))
-                                    .frame(width: likeSide, height: likeSide)
-                                    .background(hoveredMacControl == "like" ? ink.opacity(0.12) : .clear, in: .circle)
-                                    .contentShape(.circle)
-                            }
-                            .buttonStyle(.plain)
-                            .onHover { hovering in
-                                hoveredMacControl = hovering ? "like" : (hoveredMacControl == "like" ? nil : hoveredMacControl)
-                            }
-                            .accessibilityLabel(isLiked ? "Remove from Library" : "Like")
+                        Button {
+                            libraryStore.toggleSaveTrack(currentTrack)
+                        } label: {
+                            Image(systemName: isLiked ? "heart.fill" : "heart")
+                                .font(.system(size: 15 * scale, weight: .semibold))
+                                .foregroundStyle(isLiked ? Color.accentColor : ink.opacity(0.78))
+                                .frame(width: likeSide, height: likeSide)
+                                .background(hoveredMacControl == "like" ? ink.opacity(0.12) : .clear, in: .circle)
+                                .contentShape(.circle)
                         }
+                        .buttonStyle(.plain)
+                        .onHover { hovering in
+                            hoveredMacControl = hovering ? "like" : (hoveredMacControl == "like" ? nil : hoveredMacControl)
+                        }
+                        .accessibilityLabel(isLiked ? "Remove from Library" : "Like")
                     }
                 }
 
                 MacNowPlayingScrubber(scale: scale, ink: ink)
 
                 macFullscreenControlsRow(scale: scale)
+
+                if djStore.isActive {
+                    djPeekPocket(pageHeight: size.height)
+                }
             }
             .frame(width: artworkSide)
 
@@ -245,8 +278,6 @@ struct NowPlayingSheet: View {
                 Group {
                     if mode == .lyrics {
                         lyricsStage(scale: scale, fadeOutPlayedLines: true)
-                    } else if mode == .dj {
-                        DJView()
                     } else {
                         QueueView()
                     }
@@ -344,15 +375,6 @@ struct NowPlayingSheet: View {
                         scale: scale
                     )
 
-                    if developerModeEnabled {
-                        modeToggleButton(
-                            .dj,
-                            label: "DJ",
-                            systemImage: "sparkles",
-                            scale: scale
-                        )
-                    }
-
                     modeToggleButton(
                         .queue,
                         label: "Up Next",
@@ -388,8 +410,8 @@ struct NowPlayingSheet: View {
         let bottomPadding = max(12, targetVerticalMargin - safeAreaInsets.bottom)
         let usableWidth = max(320, size.width - horizontalPad * 2)
         let usableHeight = max(360, size.height - topPadding - bottomPadding - 24)
-        let showsSidePanel = (mode == .lyrics || mode == .queue || mode == .dj)
-        let controlsReserve = 230 * scale
+        let showsSidePanel = (mode == .lyrics || mode == .queue)
+        let controlsReserve = (230 * scale) + (djStore.isActive ? 42 : 0)
         let maxArtWidth = usableWidth * (showsSidePanel ? 0.38 : 0.52)
         let artworkSide = max(220, min(usableHeight - controlsReserve, maxArtWidth, 640))
         let availableSideWidth = max(260, usableWidth - artworkSide - columnSpacing)
@@ -413,6 +435,10 @@ struct NowPlayingSheet: View {
 
                     bottomBarView(scale: scale, edgePadding: 0)
                         .padding(.top, 2)
+
+                    if djStore.isActive {
+                        djPeekPocket(pageHeight: size.height)
+                    }
                 }
                 .frame(width: artworkSide)
 
@@ -420,8 +446,6 @@ struct NowPlayingSheet: View {
                     Group {
                         if mode == .lyrics {
                             lyricsStage(scale: scale, fadeOutPlayedLines: true)
-                        } else if mode == .dj {
-                            DJView()
                         } else {
                             QueueView()
                         }
@@ -474,9 +498,6 @@ struct NowPlayingSheet: View {
                         } else if mode == .lyrics {
                             lyricsStage()
                                 .transition(stageTransition(for: .lyrics))
-                        } else if mode == .dj {
-                            DJView()
-                                .transition(stageTransition(for: .dj))
                         } else if mode == .queue {
                             QueueView()
                                 .transition(stageTransition(for: .queue))
@@ -486,6 +507,11 @@ struct NowPlayingSheet: View {
 
                     bottomBar
                         .padding(.top, 12)
+
+                    if djStore.isActive {
+                        djPeekPocket(pageHeight: size.height)
+                            .padding(.top, 4)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -532,9 +558,6 @@ struct NowPlayingSheet: View {
                     if mode == .lyrics {
                         lyricsStage()
                             .transition(stageTransition(for: .lyrics))
-                    } else if mode == .dj {
-                        DJView()
-                            .transition(stageTransition(for: .dj))
                     } else if mode == .queue {
                         QueueView()
                             .transition(stageTransition(for: .queue))
@@ -545,21 +568,57 @@ struct NowPlayingSheet: View {
 
             bottomBar
                 .padding(.top, mode == .artwork ? 18 : 10)
-                .padding(.bottom, 8)
+                .padding(.bottom, djStore.isActive ? 4 : 8)
+
+            if djStore.isActive {
+                djPeekPocket(pageHeight: size.height)
+                    .padding(.bottom, 6)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func artworkImage(track: Track?) -> some View {
         let isPlaying = playbackStore.isPlaying
+        let activeTakeover = djStore.activeTakeover
+        let isTakeoverActive = activeTakeover != nil
 
-        return AsyncImage(url: track?.artworkURL) { phase in
-            if let image = phase.image {
-                image.resizable().scaledToFill()
-            } else {
-                ink.opacity(0.12)
+        return ZStack {
+            TakeoverCoverArtworkView(
+                artworkURL: track?.artworkURL,
+                ink: ink,
+                isTakeoverActive: isTakeoverActive,
+                ringFrame: coverRingFrame
+            )
+
+            if let activeTakeover {
+                DJPlayerTakeoverOverlay(
+                    takeover: activeTakeover,
+                    stageCoordinateSpaceName: Self.stageCoordinateSpaceName,
+                    coverCoordinateSpaceName: Self.coverArtworkCoordinateSpaceName,
+                    onMarkGeometryChange: { shockwave in
+                        djShockwave = shockwave
+                    },
+                    onCoverMarkGeometryChange: { frame in
+                        coverRingFrame = frame
+                    },
+                    onOpenReplyPage: { activateMic in
+                        openDJPage(activateReply: !activateMic, activateMic: activateMic)
+                    },
+                    onQuickSteer: { prompt in
+                        Task {
+                            await djStore.sendMessage(prompt)
+                        }
+                    }
+                )
+                .transition(
+                    reduceMotion
+                        ? .opacity
+                        : .opacity.combined(with: .scale(scale: 0.96)).animation(KanagawaSprings.state)
+                )
             }
         }
+        .coordinateSpace(name: Self.coverArtworkCoordinateSpaceName)
         .aspectRatio(1, contentMode: .fit)
         .clipShape(.rect(cornerRadius: 12))
         .matchedIf(!reduceMotion, id: "np-artwork", in: modeNamespace)
@@ -573,17 +632,16 @@ struct NowPlayingSheet: View {
             reduceMotion ? nil : KanagawaSprings.state,
             value: isPlaying
         )
+        .animation(
+            reduceMotion ? .easeInOut(duration: 0.2) : KanagawaSprings.state,
+            value: isTakeoverActive
+        )
     }
 
     private func metadataRow(track: Track?, scale: CGFloat = 1.0) -> some View {
         let titleFont: Font = scale == 1.0 ? .title3.weight(.bold) : .system(size: 19 * scale, weight: .bold)
         let subtitleFont: Font = scale == 1.0 ? .body : .system(size: 14.5 * scale)
         let iconSide: CGFloat = scale == 1.0 ? 32 : max(30, 32 * scale)
-        #if os(iOS)
-        let hitSide: CGFloat = scale == 1.0 ? 44 : iconSide
-        #else
-        let hitSide = iconSide
-        #endif
 
         return HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
@@ -603,22 +661,6 @@ struct NowPlayingSheet: View {
             .matchedIf(!reduceMotion, id: "np-metadata", in: modeNamespace, properties: .position)
 
             if let track {
-                let isDisliked = libraryStore.isTrackDisliked(track.id)
-                Button {
-                    libraryStore.toggleDislikeTrack(track)
-                } label: {
-                    Image(systemName: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
-                        .font(scale == 1.0 ? .title3.weight(.semibold) : .system(size: 14 * scale, weight: .semibold))
-                        .foregroundStyle(isDisliked ? Color.accentColor : ink.opacity(0.86))
-                        .frame(width: iconSide, height: iconSide)
-                        .background(ink.opacity(0.14), in: .circle)
-                        .contentShape(.circle)
-                }
-                .buttonStyle(.plain)
-                .frame(width: hitSide, height: hitSide)
-                .contentShape(Rectangle())
-                .accessibilityLabel(isDisliked ? "Remove Dislike" : "Dislike")
-
                 let isLiked = libraryStore.isTrackSaved(track.id)
                 Button {
                     libraryStore.toggleSaveTrack(track)
@@ -631,8 +673,6 @@ struct NowPlayingSheet: View {
                         .contentShape(.circle)
                 }
                 .buttonStyle(.plain)
-                .frame(width: hitSide, height: hitSide)
-                .contentShape(Rectangle())
                 .accessibilityLabel(isLiked ? "Remove from Library" : "Like")
             }
 
@@ -713,7 +753,6 @@ struct NowPlayingSheet: View {
             .labelStyle(.iconOnly)
             .buttonStyle(.tactile)
             .font(.system(size: 30 * scale, weight: .semibold))
-            .frame(width: 44 * scale, height: 44 * scale)
 
             Button(
                 playbackStore.isPlaying ? "Pause" : "Play",
@@ -733,7 +772,6 @@ struct NowPlayingSheet: View {
             .labelStyle(.iconOnly)
             .buttonStyle(.tactile)
             .font(.system(size: 30 * scale, weight: .semibold))
-            .frame(width: 44 * scale, height: 44 * scale)
         }
         .foregroundStyle(ink)
     }
@@ -741,7 +779,12 @@ struct NowPlayingSheet: View {
     @ViewBuilder
     private var volumeRow: some View {
         #if os(iOS)
-        SystemVolumeSlider()
+        SystemVolumeSlider { isDragging in
+            playbackStore.isAdjustingPlayerControls = isDragging
+            if !isDragging {
+                djStore.notifyPlayerControlsIdleIfNeeded()
+            }
+        }
         #endif
     }
 
@@ -767,22 +810,6 @@ struct NowPlayingSheet: View {
             .matchedIf(!reduceMotion, id: "np-metadata", in: modeNamespace, properties: .position)
 
             if let track {
-                let isDisliked = libraryStore.isTrackDisliked(track.id)
-                Button {
-                    libraryStore.toggleDislikeTrack(track)
-                } label: {
-                    Image(systemName: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(isDisliked ? Color.accentColor : ink.opacity(0.86))
-                        .frame(width: 32, height: 32)
-                        .background(ink.opacity(0.14), in: .circle)
-                        .contentShape(.circle)
-                }
-                .buttonStyle(.plain)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-                .accessibilityLabel(isDisliked ? "Remove Dislike" : "Dislike")
-
                 let isLiked = libraryStore.isTrackSaved(track.id)
                 Button {
                     libraryStore.toggleSaveTrack(track)
@@ -795,8 +822,6 @@ struct NowPlayingSheet: View {
                         .contentShape(.circle)
                 }
                 .buttonStyle(.plain)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
                 .accessibilityLabel(isLiked ? "Remove from Library" : "Like")
             }
 
@@ -804,6 +829,114 @@ struct NowPlayingSheet: View {
                 .matchedIf(!reduceMotion, id: "np-more", in: modeNamespace, properties: .position)
         }
         .padding(.vertical, 8)
+    }
+
+    private func djScrollProgress(pageHeight: CGFloat) -> CGFloat {
+        let baseOffset = playbackStore.isDJPagePresented ? pageHeight : 0
+        return min(max((baseOffset - djPageDragOffset) / max(pageHeight, 1), 0), 1)
+    }
+
+    private func djPeekPocket(pageHeight: CGFloat) -> some View {
+        DJPeekHandle(
+            scrollProgress: djScrollProgress(pageHeight: pageHeight),
+            onOpenDJPage: {
+                openDJPage(activateReply: false, activateMic: false)
+            },
+            onDragChanged: { dy in
+                djPageDragOffset = min(0, max(-pageHeight, dy))
+            },
+            onDragEnded: { dy, vy in
+                let projected = VelocityProjection.projectedEndpoint(current: dy, velocity: vy)
+                let threshold = min(160, pageHeight * 0.22)
+                if projected < -threshold || dy < -threshold {
+                    openDJPage(activateReply: false, activateMic: false)
+                } else if reduceMotion {
+                    djPageDragOffset = 0
+                } else {
+                    withAnimation(KanagawaSprings.momentum) {
+                        djPageDragOffset = 0
+                    }
+                }
+            }
+        )
+    }
+
+    private func djPageContainer(size: CGSize, safeAreaInsets: EdgeInsets) -> some View {
+        let horizontalPadding: CGFloat = size.width >= 760 ? max(44, (size.width - 620) * 0.5) : 26
+        return DJView(
+            isEmbeddedBelowPlayer: true,
+            scrollProgress: djScrollProgress(pageHeight: size.height),
+            stageCoordinateSpaceName: Self.stageCoordinateSpaceName,
+            onMarkGeometryChange: { shockwave in
+                djShockwave = shockwave
+            },
+            onDismissToPlayer: {
+                closeDJPage()
+            },
+            onViewQueue: {
+                closeDJPage(switchMode: .queue)
+            },
+            onOpenArtist: onOpenArtist,
+            onOpenAlbum: onOpenAlbum,
+            pendingReplyRequestID: pendingDJReplyRequestID,
+            pendingMicRequestID: pendingDJMicRequestID
+        )
+        .padding(.horizontal, horizontalPadding)
+        .padding(.bottom, max(6, safeAreaInsets.bottom * 0.25))
+    }
+
+    private func openDJPage(activateReply: Bool, activateMic: Bool) {
+        djStore.dismissTakeover(byUser: false)
+        if activateReply {
+            pendingDJReplyRequestID = UUID()
+        }
+        if activateMic {
+            pendingDJMicRequestID = UUID()
+        }
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : KanagawaSprings.momentum) {
+            djPageDragOffset = 0
+            playbackStore.isDJPagePresented = true
+        }
+    }
+
+    private func closeDJPage(switchMode: NowPlayingMode? = nil) {
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : KanagawaSprings.momentum) {
+            djPageDragOffset = 0
+            playbackStore.isDJPagePresented = false
+            if let switchMode {
+                playbackStore.activeNowPlayingMode = switchMode
+            }
+        }
+    }
+
+    private func djDismissDragGesture(pageHeight: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 22)
+            .onChanged { value in
+                guard playbackStore.isDJPagePresented,
+                      !djStore.isUserReplyingOrTyping,
+                      value.translation.height > 0,
+                      abs(value.translation.height) > abs(value.translation.width) * 1.25 else {
+                    return
+                }
+                djPageDragOffset = min(pageHeight, value.translation.height)
+            }
+            .onEnded { value in
+                guard playbackStore.isDJPagePresented, djPageDragOffset > 0 else { return }
+                let projected = VelocityProjection.projectedEndpoint(
+                    current: djPageDragOffset,
+                    velocity: value.velocity.height
+                )
+                let threshold = min(180, pageHeight * 0.24)
+                if projected > threshold || djPageDragOffset > threshold {
+                    closeDJPage()
+                } else if reduceMotion {
+                    djPageDragOffset = 0
+                } else {
+                    withAnimation(KanagawaSprings.momentum) {
+                        djPageDragOffset = 0
+                    }
+                }
+            }
     }
 
     @ViewBuilder
@@ -823,25 +956,26 @@ struct NowPlayingSheet: View {
                 )
             } else {
                 ScrollView(showsIndicators: false) {
+                    let trackID = playbackStore.currentTrack?.id
+                    let plainRomanizations = trackID.map { translationStore.plainLineRomanizations(for: $0) } ?? [:]
+                    let plainTranslations = trackID.map { translationStore.plainLineTranslations(for: $0) } ?? [:]
+
                     VStack(alignment: .leading, spacing: 20 * scale) {
-                        Text(result.plainText)
-                            .font(.system(size: 30 * scale, weight: .bold))
-                            .lineSpacing(10 * scale)
-                            .foregroundStyle(ink.opacity(0.88))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                        if let trackID = playbackStore.currentTrack?.id,
-                           let translatedPlain = translationStore.plainTranslation(for: trackID),
-                           !translatedPlain.isEmpty {
-                            Divider()
-                                .overlay(ink.opacity(0.2))
-
-                            Text(translatedPlain)
-                                .font(.system(size: 20 * scale, weight: .medium))
-                                .lineSpacing(7 * scale)
-                                .foregroundStyle(ink.opacity(0.7))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
+                        PlainLyricsView(
+                            plainText: result.plainText,
+                            romanizations: plainRomanizations,
+                            translations: plainTranslations,
+                            originalFont: .system(size: 30 * scale, weight: .bold),
+                            originalLineSpacing: 10 * scale,
+                            originalColor: ink.opacity(0.88),
+                            romanizationFont: .system(size: 16 * scale, weight: .medium),
+                            romanizationColor: ink.opacity(0.58),
+                            translationFont: .system(size: 20 * scale, weight: .medium),
+                            translationColor: ink.opacity(0.7),
+                            translationLineSpacing: 7 * scale,
+                            stanzaSpacing: 16 * scale,
+                            lineStackSpacing: 14 * scale
+                        )
 
                         if let error = translationStore.lastErrorMessage, translationStore.config.isEnabled {
                             Text(error)
@@ -895,15 +1029,6 @@ struct NowPlayingSheet: View {
                 Spacer()
 
                 HStack(spacing: 10 * scale) {
-                    if developerModeEnabled {
-                        modeToggleButton(
-                            .dj,
-                            label: "DJ",
-                            systemImage: "sparkles",
-                            scale: scale
-                        )
-                    }
-
                     modeToggleButton(
                         .queue,
                         label: "Up Next",
@@ -918,13 +1043,8 @@ struct NowPlayingSheet: View {
 
     @ViewBuilder
     private func translationToggleButton(scale: CGFloat = 1.0) -> some View {
-        let isActive = translationStore.config.isEnabled
+        let isActive = translationStore.isAnyLyricsAssistActive
         let side = (scale == 1.0 ? 31 : 25 * scale)
-        #if os(iOS)
-        let hitSide: CGFloat = scale == 1.0 ? 44 : side
-        #else
-        let hitSide = side
-        #endif
         let hoverKey = "translate"
         let isHovered = scale != 1.0 && hoveredMacControl == hoverKey
 
@@ -950,21 +1070,7 @@ struct NowPlayingSheet: View {
 
         #if os(iOS)
         Menu {
-            Section("Target Language") {
-                ForEach(LyricsTranslationStore.supportedLanguages) { lang in
-                    Button {
-                        withAnimation(modeAnimation) {
-                            translationStore.selectTargetLanguage(lang.code)
-                        }
-                    } label: {
-                        if lang.code == translationStore.config.targetLanguageCode {
-                            Label(lang.label, systemImage: "checkmark")
-                        } else {
-                            Text(lang.label)
-                        }
-                    }
-                }
-            }
+            LyricsTranslationMenuContent(animation: modeAnimation)
         } label: {
             labelView
         } primaryAction: {
@@ -975,8 +1081,6 @@ struct NowPlayingSheet: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .frame(width: hitSide, height: hitSide)
-        .contentShape(Rectangle())
         .accessibilityLabel("Translate Lyrics")
         .accessibilityHint("Long press to choose target language")
         #else
@@ -992,8 +1096,6 @@ struct NowPlayingSheet: View {
             labelView
         }
         .buttonStyle(.tactile)
-        .frame(width: hitSide, height: hitSide)
-        .contentShape(Rectangle())
         .accessibilityLabel("Translate Lyrics")
         .accessibilityHint("Long press or right-click to choose target language")
         .simultaneousGesture(
@@ -1004,57 +1106,12 @@ struct NowPlayingSheet: View {
                 }
         )
         .popover(isPresented: $isLanguagePopoverPresented, arrowEdge: .top) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Target Language")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.bottom, 4)
-
-                    ForEach(LyricsTranslationStore.supportedLanguages) { lang in
-                        Button {
-                            withAnimation(modeAnimation) {
-                                translationStore.selectTargetLanguage(lang.code)
-                            }
-                            isLanguagePopoverPresented = false
-                        } label: {
-                            HStack {
-                                Text(lang.label)
-                                Spacer()
-                                if lang.code == translationStore.config.targetLanguageCode {
-                                    Image(systemName: "checkmark")
-                                        .foregroundStyle(Color.accentColor)
-                                }
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(8)
+            LyricsTranslationPopoverContent(animation: modeAnimation) {
+                isLanguagePopoverPresented = false
             }
-            .frame(width: 210)
-            .frame(maxHeight: 280)
         }
         .contextMenu {
-            Section("Target Language") {
-                ForEach(LyricsTranslationStore.supportedLanguages) { lang in
-                    Button {
-                        withAnimation(modeAnimation) {
-                            translationStore.selectTargetLanguage(lang.code)
-                        }
-                    } label: {
-                        if lang.code == translationStore.config.targetLanguageCode {
-                            Label(lang.label, systemImage: "checkmark")
-                        } else {
-                            Text(lang.label)
-                        }
-                    }
-                }
-            }
+            LyricsTranslationMenuContent(animation: modeAnimation)
         }
         .onHover { hovering in
             guard scale != 1.0 else { return }
@@ -1071,11 +1128,6 @@ struct NowPlayingSheet: View {
     ) -> some View {
         let isActive = playbackStore.activeNowPlayingMode == mode
         let side = (scale == 1.0 ? 38 : 30 * scale)
-        #if os(iOS)
-        let hitSide: CGFloat = scale == 1.0 ? 44 : side
-        #else
-        let hitSide = side
-        #endif
         let hoverKey = "mode-\(mode)"
         let isHovered = scale != 1.0 && hoveredMacControl == hoverKey
 
@@ -1096,8 +1148,7 @@ struct NowPlayingSheet: View {
                 : (isHovered ? AnyShapeStyle(ink.opacity(0.12)) : AnyShapeStyle(.clear)),
             in: .circle
         )
-        .frame(width: hitSide, height: hitSide)
-        .contentShape(Rectangle())
+        .contentShape(.circle)
         .onHover { hovering in
             guard scale != 1.0 else { return }
             hoveredMacControl = hovering ? hoverKey : (hoveredMacControl == hoverKey ? nil : hoveredMacControl)
@@ -1130,6 +1181,10 @@ struct NowPlayingSheet: View {
         DragGesture(minimumDistance: 24)
             .onChanged { value in
                 guard playbackStore.activeNowPlayingMode == .artwork,
+                      !playbackStore.isDJPagePresented,
+                      !playbackStore.isAdjustingPlayerControls,
+                      djPageDragOffset == 0,
+                      !(djStore.isActive && value.translation.height < 0),
                       abs(value.translation.height) > abs(value.translation.width) * 1.25 else {
                     return
                 }
@@ -1165,6 +1220,8 @@ private struct NowPlayingMoreMenu: View {
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(DownloadStore.self) private var downloadStore
     @Environment(LyricsTranslationStore.self) private var translationStore
+    @Environment(DJStore.self) private var djStore
+    @AppStorage("developerModeEnabled") private var developerModeEnabled = false
 
     let ink: Color
     @Binding var isEQPresented: Bool
@@ -1235,6 +1292,18 @@ private struct NowPlayingMoreMenu: View {
                 isEQPresented = true
             }
 
+            if djStore.isActive {
+                Divider()
+                Button("End DJ", systemImage: "stop.circle", role: .destructive) {
+                    djStore.stopSession()
+                }
+            } else if developerModeEnabled {
+                Divider()
+                Button("Start DJ", systemImage: "sparkles") {
+                    Task { await djStore.startSession() }
+                }
+            }
+
             if let stream = playbackStore.activeStream {
                 Divider()
                 Section("Stream Info") {
@@ -1251,8 +1320,7 @@ private struct NowPlayingMoreMenu: View {
                 .foregroundStyle(ink.opacity(0.86))
                 .frame(width: 32, height: 32)
                 .background(ink.opacity(0.14), in: .circle)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+                .contentShape(.circle)
         }
         .accessibilityLabel("More Track Options")
     }
@@ -1260,6 +1328,7 @@ private struct NowPlayingMoreMenu: View {
 
 private struct NowPlayingScrubberControl: View {
     @Environment(PlaybackStore.self) private var playbackStore
+    @Environment(DJStore.self) private var djStore
 
     let activeScrubberStyle: ScrubberStyle
     let scrubberEasterEggUnlocked: Bool
@@ -1281,6 +1350,12 @@ private struct NowPlayingScrubberControl: View {
                     scrubberStyleRaw = next.rawValue
                     styleToggleCount += 1
                 }
+            },
+            onDragStateChange: { isDragging in
+                playbackStore.isAdjustingPlayerControls = isDragging
+                if !isDragging {
+                    djStore.notifyPlayerControlsIdleIfNeeded()
+                }
             }
         )
     }
@@ -1296,6 +1371,9 @@ private struct NowPlayingSyncedLyricsView: View {
     let attributionText: String?
 
     var body: some View {
+        let romanizations = playbackStore.currentTrack.map {
+            translationStore.syncedRomanizations(for: $0.id)
+        } ?? [:]
         let translations = playbackStore.currentTrack.map {
             translationStore.syncedTranslations(for: $0.id)
         } ?? [:]
@@ -1307,6 +1385,7 @@ private struct NowPlayingSyncedLyricsView: View {
             fontScale: Double(scale),
             fadeOutPlayedLines: fadeOutPlayedLines,
             attributionText: attributionText,
+            romanizations: romanizations,
             translations: translations,
             onTapLine: { line in
                 playbackStore.seek(to: line.startTime)
@@ -1321,6 +1400,8 @@ private struct MacNowPlayingMoreMenuItems: View {
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(DownloadStore.self) private var downloadStore
     @Environment(LyricsTranslationStore.self) private var translationStore
+    @Environment(DJStore.self) private var djStore
+    @AppStorage("developerModeEnabled") private var developerModeEnabled = false
 
     @Binding var isEQPresented: Bool
 
@@ -1378,11 +1459,24 @@ private struct MacNowPlayingMoreMenuItems: View {
         Button("Equalizer", systemImage: "slider.vertical.3") {
             isEQPresented = true
         }
+
+        if djStore.isActive {
+            Divider()
+            Button("End DJ", systemImage: "stop.circle", role: .destructive) {
+                djStore.stopSession()
+            }
+        } else if developerModeEnabled {
+            Divider()
+            Button("Start DJ", systemImage: "sparkles") {
+                Task { await djStore.startSession() }
+            }
+        }
     }
 }
 
 private struct MacNowPlayingScrubber: View {
     @Environment(PlaybackStore.self) private var playbackStore
+    @Environment(DJStore.self) private var djStore
 
     let scale: CGFloat
     let ink: Color
@@ -1431,12 +1525,17 @@ private struct MacNowPlayingScrubber: View {
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
+                            if !isDragging {
+                                playbackStore.isAdjustingPlayerControls = true
+                            }
                             isDragging = true
                             dragProgress = min(max(Double(value.location.x / width), 0), 1)
                         }
                         .onEnded { value in
                             let finalProgress = min(max(Double(value.location.x / width), 0), 1)
                             isDragging = false
+                            playbackStore.isAdjustingPlayerControls = false
+                            djStore.notifyPlayerControlsIdleIfNeeded()
                             if duration > 0 {
                                 playbackStore.seek(to: finalProgress * duration)
                             }
@@ -1458,6 +1557,82 @@ private struct MacNowPlayingScrubber: View {
     }
 }
 #endif
+
+private struct TakeoverCoverArtworkView: View {
+    @Environment(DJStore.self) private var djStore
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    let artworkURL: URL?
+    let ink: Color
+    let isTakeoverActive: Bool
+    let ringFrame: CGRect
+
+    @State private var startDate = Date()
+
+    var body: some View {
+        let shouldAnimate = isTakeoverActive && scenePhase == .active && !reduceMotion
+        let intensity = djStore.isSpeaking
+            ? min(1.0, 0.36 + djStore.speechAudioLevel * 0.64)
+            : (djStore.isWorking ? 0.42 : 0.30)
+
+        GeometryReader { proxy in
+            let ringCenter = ringFrame.width > 0
+                ? CGPoint(x: ringFrame.midX, y: ringFrame.midY)
+                : CGPoint(x: proxy.size.width * 0.5, y: proxy.size.height * 0.40)
+            let ringRadius = ringFrame.width > 0 ? ringFrame.width * 0.5 : 38
+            let rawCover = AsyncImage(url: artworkURL) { phase in
+                if let image = phase.image {
+                    image.resizable().scaledToFill()
+                } else {
+                    ink.opacity(0.12)
+                }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .clipped()
+
+            let composedCover = ZStack {
+                rawCover
+
+                rawCover
+                    .blur(radius: 12, opaque: true)
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0.32),
+                                .init(color: .black.opacity(0.65), location: 0.58),
+                                .init(color: .black, location: 0.82)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .opacity(isTakeoverActive ? 1.0 : 0.0)
+            }
+            .scaleEffect(isTakeoverActive ? 1.02 : 1.0)
+            .animation(
+                reduceMotion ? .easeInOut(duration: 0.22) : KanagawaSprings.state,
+                value: isTakeoverActive
+            )
+
+            if shouldAnimate {
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
+                    let elapsed = context.date.timeIntervalSince(startDate)
+                    composedCover
+                        .djArtworkShockwave(
+                            isEnabled: true,
+                            ringCenter: ringCenter,
+                            ringRadius: ringRadius,
+                            time: elapsed,
+                            intensity: intensity
+                        )
+                }
+            } else {
+                composedCover
+            }
+        }
+    }
+}
 
 private struct OffsetOpacityTransition: Transition {
     let x: CGFloat

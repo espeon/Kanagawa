@@ -14,6 +14,7 @@ struct LyricsTranslationSettingsView: View {
         Form {
             Section {
                 Toggle("Translate Lyrics", isOn: $translation.config.isEnabled)
+                Toggle("Romanize CJK Lyrics", isOn: $translation.config.romanizeCJK)
 
                 if developerModeEnabled {
                     Picker("Provider", selection: $translation.config.provider) {
@@ -30,9 +31,9 @@ struct LyricsTranslationSettingsView: View {
                 }
             } footer: {
                 if developerModeEnabled && translationStore.config.provider == .openAI {
-                    Text("Uses any OpenAI-compatible Chat Completions endpoint, including OpenRouter, OpenAI, or a local Ollama server.")
+                    Text("Uses any OpenAI-compatible Chat Completions endpoint, including OpenRouter, OpenAI, or a local Ollama server. CJK romanization uses the LLM when translating and runs offline on-device otherwise.")
                 } else {
-                    Text("Uses Apple's built-in on-device Translation framework. Language packs download automatically when needed.")
+                    Text("Uses Apple's built-in on-device Translation framework. Language packs download automatically when needed. CJK romanization runs offline on-device.")
                 }
             }
 

@@ -462,13 +462,17 @@ struct DJSettingsView: View {
                     }
                 }
 
-                Picker("Break Speeches", selection: $dj.voiceConfig.breakSpeechMode) {
-                    ForEach(DJBreakSpeechMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
+                Toggle("DJ Voice Audio", isOn: $dj.voiceConfig.voiceEnabled)
+
+                Picker("Player Takeovers", selection: $dj.voiceConfig.takeoverFrequency) {
+                    ForEach(DJTakeoverFrequency.allCases) { frequency in
+                        Text(frequency.displayName).tag(frequency)
                     }
                 }
 
-                if djStore.voiceConfig.provider != .none {
+                Toggle("Let DJ keep playing when my queue ends", isOn: $dj.voiceConfig.autoContinueWhenQueueEnds)
+
+                if djStore.voiceConfig.voiceEnabled && djStore.voiceConfig.provider != .none {
                     Toggle("Speak Chat Replies", isOn: $dj.voiceConfig.speakChatReplies)
                     Toggle("Duck Music During Voice", isOn: $dj.voiceConfig.duckMusic)
 

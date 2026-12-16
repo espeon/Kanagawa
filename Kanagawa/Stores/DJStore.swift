@@ -4,11 +4,47 @@ import KanagawaAudio
 import KanagawaCore
 import Observation
 
+enum DJPeekHandleState: Equatable {
+    case idle(status: String)
+    case working(status: String)
+    case speaking(line: String)
+    case receipt(summary: String, receiptID: UUID)
+    case needsInput(prompt: String)
+}
+
+struct DJPlayerTakeover: Identifiable, Equatable {
+    enum TriggerKind: Equatable {
+        case segmentStart
+        case midSetInterlude
+    }
+
+    let id: UUID
+    let line: String
+    let isFirstRun: Bool
+    let triggerKind: TriggerKind
+    let createdAt: Date
+
+    init(
+        id: UUID = UUID(),
+        line: String,
+        isFirstRun: Bool,
+        triggerKind: TriggerKind,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.line = line
+        self.isFirstRun = isFirstRun
+        self.triggerKind = triggerKind
+        self.createdAt = createdAt
+    }
+}
+
 @MainActor
 @Observable
 final class DJStore {
     private static let llmConfigDefaultsKey = "kanagawa.djLLMConfig"
     private static let voiceConfigDefaultsKey = "kanagawa.djVoiceConfig"
+    private static let firstTakeoverShownKey = "kanagawa.djFirstTakeoverShown"
 
     var llmConfig: DJLLMConfig {
         didSet { persistLLMConfig() }
@@ -66,6 +102,27 @@ final class DJStore {
     private(set) var isChatBusy = false
     private(set) var isTestingVoice = false
     private(set) var isSpeaking = false
+    private(set) var speechAudioLevel: Double = 0
+    private(set) var activeSpokenLine = ""
+    private(set) var workingStatusText = "Lining up tracks…"
+    private(set) var needsQueueContinueInput = false
+    private(set) var activeBannerReceiptID: UUID?
+    private(set) var activeTakeover: DJPlayerTakeover?
+    var isUserReplyingOrTyping = false {
+        didSet {
+            if !isUserReplyingOrTyping && oldValue {
+                flushDeferredTrackIntroIfNeeded()
+                flushPendingTakeoverIfReady()
+            }
+        }
+    }
+    var isPlayerMenuOpen = false {
+        didSet {
+            if !isPlayerMenuOpen && oldValue {
+                flushPendingTakeoverIfReady()
+            }
+        }
+    }
     private(set) var isLoadingGradiumVoices = false
     private(set) var gradiumVoices: [GradiumVoice] = []
     private(set) var isLoadingInworldVoices = false
@@ -108,6 +165,46 @@ final class DJStore {
     @ObservationIgnored private var interludePrefetchTask: Task<Void, Never>?
     @ObservationIgnored private var setOrderOptimizationTask: Task<Void, Never>?
     @ObservationIgnored private var voiceTask: Task<Void, Never>?
+    @ObservationIgnored private var bannerClearTask: Task<Void, Never>?
+    @ObservationIgnored private var takeoverDismissTask: Task<Void, Never>?
+    @ObservationIgnored private var lastManualSkipAt: Date?
+    @ObservationIgnored private var lastUserSteeringAt: Date?
+    @ObservationIgnored private var pendingTakeover: DJPlayerTakeover?
+    @ObservationIgnored private var deferredTrackIntro: (text: String, themeTag: String, isSegment: Bool)?
+
+    var ownsUpcomingQueue: Bool {
+        playbackStore.queueState.ownsAllUpcoming
+    }
+
+    var shouldSpeakVoiceAudio: Bool {
+        voiceConfig.voiceEnabled && voiceConfig.provider != .none
+    }
+
+    var activeBannerReceipt: DJQueueReceipt? {
+        guard let id = activeBannerReceiptID else { return nil }
+        return messages.compactMap(\.receipt).first { $0.id == id && !$0.isUndone }
+    }
+
+    var lastBriefDJLine: String? {
+        messages.last(where: { $0.role == .assistant && !$0.text.isEmpty })?.text
+    }
+
+    var peekHandleState: DJPeekHandleState {
+        if isSpeaking || isTestingVoice {
+            let line = activeSpokenLine.isEmpty ? (lastBriefDJLine ?? "Kanagawa DJ · live") : activeSpokenLine
+            return .speaking(line: line)
+        }
+        if isWorking || isChatBusy || isPrefetchingNextSet {
+            return .working(status: workingStatusText)
+        }
+        if needsQueueContinueInput {
+            return .needsInput(prompt: "Queue's done. Keep going?")
+        }
+        if let receipt = activeBannerReceipt {
+            return .receipt(summary: receipt.summary, receiptID: receipt.id)
+        }
+        return .idle(status: lastBriefDJLine ?? "Kanagawa DJ · live")
+    }
 
     private var sessionFeedback: DJSessionFeedback {
         DJSessionFeedback(
@@ -196,7 +293,7 @@ final class DJStore {
 
     func startSession() async {
         cachedHomeShelves.removeAll()
-        await launchCuratedSet(actionLabelPrefix: "Started DJ set")
+        await launchCuratedSet(actionLabelPrefix: "Started")
     }
 
     func stopSession() {
@@ -206,8 +303,17 @@ final class DJStore {
         interludePrefetchTask = nil
         setOrderOptimizationTask?.cancel()
         setOrderOptimizationTask = nil
+        bannerClearTask?.cancel()
+        bannerClearTask = nil
+        takeoverDismissTask?.cancel()
+        takeoverDismissTask = nil
         stopSpeaking()
         isPrefetchingNextSet = false
+        needsQueueContinueInput = false
+        activeBannerReceiptID = nil
+        activeTakeover = nil
+        pendingTakeover = nil
+        deferredTrackIntro = nil
         prefetchedIntroByFirstTrackID.removeAll()
         prefetchedInterludeByTrackID.removeAll()
         cachedHomeShelves.removeAll()
@@ -218,6 +324,7 @@ final class DJStore {
         sessionLikedTracks.removeAll()
         sessionDislikedTracks.removeAll()
         tracksSinceLastTalk = 0
+        playbackStore.surfaceDJLockScreenLine(nil)
         playbackStore.isDJModeActive = false
         isActive = false
     }
@@ -227,6 +334,73 @@ final class DJStore {
         voiceTask = nil
         playbackStore.stopDJVoice()
         isSpeaking = false
+        speechAudioLevel = 0
+        activeSpokenLine = ""
+    }
+
+    func notifyPlayerControlsIdleIfNeeded() {
+        if !playbackStore.isAdjustingPlayerControls {
+            flushPendingTakeoverIfReady()
+        }
+    }
+
+    func dismissTakeover(byUser: Bool = true) {
+        takeoverDismissTask?.cancel()
+        takeoverDismissTask = nil
+        if byUser, let current = activeTakeover {
+            let elapsed = Date().timeIntervalSince(current.createdAt)
+            AppLogStore.shared.log(
+                "[DJMetric] Takeover dismissed by user after \(String(format: "%.1f", elapsed))s",
+                level: .debug,
+                category: "DJ"
+            )
+        }
+        activeTakeover = nil
+    }
+
+    func acceptQueueContinuationPrompt() {
+        guard needsQueueContinueInput, let track = playbackStore.currentTrack else { return }
+        needsQueueContinueInput = false
+        AppLogStore.shared.log("[DJMetric] Queue-end prompt accepted", level: .info, category: "DJ")
+        lastPrefetchedAnchorTrackID = nil
+        scheduleNextSetPrefetchIfNeeded(for: track, forcePromptOverride: true)
+    }
+
+    func declineQueueContinuationPrompt() {
+        needsQueueContinueInput = false
+        AppLogStore.shared.log("[DJMetric] Queue-end prompt declined", level: .info, category: "DJ")
+    }
+
+    func undoReceipt(_ receiptID: UUID) {
+        guard let msgIndex = messages.firstIndex(where: { $0.receipt?.id == receiptID }),
+              var receipt = messages[msgIndex].receipt,
+              receipt.supportsUndo,
+              !receipt.isUndone else {
+            return
+        }
+        invalidatePrefetch()
+        playbackStore.restoreUpcomingQueue(with: receipt.previousUpcoming)
+        receipt.isUndone = true
+        messages[msgIndex].receipt = receipt
+        if activeBannerReceiptID == receiptID {
+            activeBannerReceiptID = nil
+        }
+        let undoReceipt = DJQueueReceipt(
+            summary: "Undone",
+            supportsUndo: false
+        )
+        messages.append(
+            DJChatMessage(
+                role: .receipt,
+                text: undoReceipt.summary,
+                receipt: undoReceipt
+            )
+        )
+        AppLogStore.shared.log(
+            "[DJMetric] Undid receipt '\(receipt.summary)' auto=\(receipt.isAutomatic)",
+            level: .info,
+            category: "DJ"
+        )
     }
 
     func clearDirection() {
@@ -235,12 +409,14 @@ final class DJStore {
     }
 
     func switchVibe() async {
-        await launchCuratedSet(actionLabelPrefix: "Switched vibe")
+        await launchCuratedSet(actionLabelPrefix: "Switched to")
     }
 
     private func launchCuratedSet(actionLabelPrefix: String) async {
         guard !isWorking else { return }
         isWorking = true
+        workingStatusText = "Lining up a new set…"
+        needsQueueContinueInput = false
         lastErrorMessage = nil
         defer { isWorking = false }
 
@@ -296,31 +472,33 @@ final class DJStore {
                 category: "DJ"
             )
 
-            let allowSetIntros = voiceConfig.breakSpeechMode.allowsSetIntros
-            let audio: Data? = allowSetIntros ? await synthesizeVoiceQuietly(text: plan.introScript) : nil
+            let allowVoice = shouldSpeakVoiceAudio
+            let audio: Data? = allowVoice && !plan.introScript.isEmpty ? await synthesizeVoiceQuietly(text: plan.introScript) : nil
+            let previousUpcoming = playbackStore.snapshotUpcomingQueue()
             playbackStore.play(track: first, fromQueue: tracks, startingAt: 0, startRadio: false, fromDJ: true)
             scheduleBoundedHarmonicOrdering(anchorTrack: first)
 
-            let summaryLine = "\(actionLabelPrefix) · \(plan.theme) (\(tracks.count) tracks)"
-            if allowSetIntros, !plan.introScript.isEmpty {
+            let receiptSummary = "\(actionLabelPrefix) \(tracks.count)-track set"
+            let receipt = DJQueueReceipt(
+                summary: receiptSummary,
+                tracksAdded: tracks,
+                previousUpcoming: previousUpcoming,
+                isAutomatic: false,
+                supportsUndo: false
+            )
+            messages.append(DJChatMessage(role: .receipt, text: receiptSummary, receipt: receipt))
+            if !plan.introScript.isEmpty {
                 messages.append(
                     DJChatMessage(
                         role: .assistant,
-                        text: plan.introScript,
-                        actionSummaries: [summaryLine]
+                        text: plan.introScript
                     )
                 )
-            } else {
-                messages.append(
-                    DJChatMessage(
-                        role: .assistant,
-                        text: summaryLine,
-                        actionSummaries: [summaryLine]
-                    )
-                )
+                presentTakeoverIfEligible(line: plan.introScript, triggerKind: .segmentStart)
+                playbackStore.surfaceDJLockScreenLine(plan.introScript)
             }
             if let audio {
-                speakAudio(audio)
+                speakAudio(audio, spokenLine: plan.introScript)
             }
         } catch {
             lastErrorMessage = error.localizedDescription
@@ -336,64 +514,80 @@ final class DJStore {
             currentSetTrackIDs = entry.trackIDs
             recordTheme(entry.plan.theme)
             tracksSinceLastTalk = 0
-            nextInterludeAfterTracks = Int.random(in: 4...5)
+            nextInterludeAfterTracks = Int.random(in: 3...5)
             lastInterludeAttemptTrackID = nil
             prefetchedInterludeByTrackID.removeAll()
 
-            if voiceConfig.breakSpeechMode.allowsSetIntros, !entry.plan.introScript.isEmpty {
-                messages.append(
-                    DJChatMessage(
-                        role: .assistant,
-                        text: entry.plan.introScript,
-                        actionSummaries: ["Up next · \(entry.plan.theme)"]
+            if !entry.plan.introScript.isEmpty {
+                if isUserReplyingOrTyping {
+                    deferredTrackIntro = (entry.plan.introScript, entry.plan.theme, true)
+                } else {
+                    messages.append(
+                        DJChatMessage(
+                            role: .assistant,
+                            text: entry.plan.introScript
+                        )
                     )
-                )
+                    presentTakeoverIfEligible(line: entry.plan.introScript, triggerKind: .segmentStart)
+                    playbackStore.surfaceDJLockScreenLine(entry.plan.introScript)
+                }
             }
-            if voiceConfig.breakSpeechMode.allowsSetIntros, let audio = entry.audio {
-                speakAudio(audio)
+            if shouldSpeakVoiceAudio, let audio = entry.audio {
+                speakAudio(audio, spokenLine: entry.plan.introScript)
             }
             scheduleBoundedHarmonicOrdering(anchorTrack: track)
         } else if let interlude = prefetchedInterludeByTrackID.removeValue(forKey: track.id) {
             tracksSinceLastTalk = 0
-            nextInterludeAfterTracks = Int.random(in: 4...5)
+            nextInterludeAfterTracks = Int.random(in: 3...5)
 
             if !interlude.script.isEmpty {
-                messages.append(
-                    DJChatMessage(
-                        role: .assistant,
-                        text: interlude.script,
-                        actionSummaries: ["Mid-set break"]
+                if isUserReplyingOrTyping {
+                    deferredTrackIntro = (interlude.script, "", false)
+                } else {
+                    messages.append(
+                        DJChatMessage(
+                            role: .assistant,
+                            text: interlude.script
+                        )
                     )
-                )
+                    presentTakeoverIfEligible(line: interlude.script, triggerKind: .midSetInterlude)
+                    playbackStore.surfaceDJLockScreenLine(interlude.script)
+                }
             }
-            if let audio = interlude.audio {
-                speakAudio(audio)
+            if shouldSpeakVoiceAudio, let audio = interlude.audio {
+                speakAudio(audio, spokenLine: interlude.script)
             }
         } else {
             tracksSinceLastTalk += 1
         }
-        scheduleNextSetPrefetchIfNeeded(for: track)
+        if playbackStore.queueState.upNext.isEmpty,
+           playbackStore.playbackState.duration > 0,
+           playbackStore.playbackState.duration - playbackStore.playbackState.position <= 45 {
+            handleQueueEndApproaching(for: track)
+        }
     }
 
     func handleCrossfadeStarting(upcomingTrack: Track, fadeDuration: TimeInterval) {
         guard isActive else { return }
-        if voiceConfig.breakSpeechMode.allowsSetIntros,
+        if shouldSpeakVoiceAudio,
            var entry = prefetchedIntroByFirstTrackID[upcomingTrack.id],
            let audio = entry.audio {
             entry.audio = nil
             prefetchedIntroByFirstTrackID[upcomingTrack.id] = entry
-            speakAudio(audio)
-        } else if voiceConfig.breakSpeechMode.allowsMidSetInterludes,
+            speakAudio(audio, spokenLine: entry.plan.introScript)
+        } else if shouldSpeakVoiceAudio,
                   var interlude = prefetchedInterludeByTrackID[upcomingTrack.id],
                   let audio = interlude.audio {
             interlude.audio = nil
             prefetchedInterludeByTrackID[upcomingTrack.id] = interlude
-            speakAudio(audio)
+            speakAudio(audio, spokenLine: interlude.script)
         }
     }
 
     func handleTrackSkipped(_ track: Track, position: TimeInterval, duration: TimeInterval) {
         guard isActive else { return }
+        lastManualSkipAt = Date()
+        dismissTakeover(byUser: false)
         let isQuickSkip = position < 15.0 && (duration <= 0 || position < max(0, duration - 10.0))
         guard isQuickSkip else { return }
         sessionSkippedTracks.removeAll { $0.id == track.id }
@@ -444,12 +638,16 @@ final class DJStore {
     func handleProgress(track: Track, position: TimeInterval, duration: TimeInterval) {
         guard isActive, duration > 0 else { return }
 
+        // Only act autonomously when the queue is actually running out on the final track.
         if playbackStore.queueState.upNext.isEmpty {
-            scheduleNextSetPrefetchIfNeeded(for: track)
+            if duration - position <= 42 || position >= 8 {
+                handleQueueEndApproaching(for: track)
+            }
             return
         }
 
-        if voiceConfig.breakSpeechMode.allowsMidSetInterludes,
+        let needInterludeContent = shouldSpeakVoiceAudio || voiceConfig.takeoverFrequency == .everyFewTracks
+        if needInterludeContent,
            track.id != currentSetTrackIDs.last,
            duration - position <= 40,
            tracksSinceLastTalk + 1 >= nextInterludeAfterTracks,
@@ -472,11 +670,14 @@ final class DJStore {
         }
     }
 
-    func sendMessage(_ rawText: String) async {
+    func sendMessage(_ rawText: String, viaVoice: Bool = false) async {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isChatBusy else { return }
 
         isChatBusy = true
+        workingStatusText = viaVoice ? "On it, checking the mix…" : "Lining up changes…"
+        needsQueueContinueInput = false
+        lastUserSteeringAt = Date()
         lastErrorMessage = nil
         messages.append(DJChatMessage(role: .user, text: trimmed))
         defer { isChatBusy = false }
@@ -506,11 +707,12 @@ final class DJStore {
                     actionSummaries: result.actions
                 )
             )
+            playbackStore.surfaceDJLockScreenLine(result.reply)
 
-            if voiceConfig.speakChatReplies,
-               voiceConfig.provider != .none,
+            if shouldSpeakVoiceAudio,
+               voiceConfig.speakChatReplies,
                let audio = await synthesizeVoiceQuietly(text: result.reply) {
-                speakAudio(audio)
+                speakAudio(audio, spokenLine: result.reply)
             }
         } catch {
             lastErrorMessage = error.localizedDescription
@@ -525,8 +727,12 @@ final class DJStore {
 
     func testVoice() async -> Result<Void, Error> {
         isTestingVoice = true
+        speechAudioLevel = 0
         lastErrorMessage = nil
-        defer { isTestingVoice = false }
+        defer {
+            isTestingVoice = false
+            speechAudioLevel = 0
+        }
 
         do {
             guard let provider = makeVoiceProvider() else {
@@ -535,7 +741,12 @@ final class DJStore {
             let audio = try await provider.synthesize(
                 text: "Hey there, this is Kanagawa DJ coming in loud and clear."
             )
-            try await playbackStore.playDJVoice(data: audio, duckMusic: voiceConfig.duckMusic)
+            try await playbackStore.playDJVoice(data: audio, duckMusic: voiceConfig.duckMusic) { [weak self] level in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isTestingVoice else { return }
+                    self.speechAudioLevel = level
+                }
+            }
             return .success(())
         } catch {
             lastErrorMessage = error.localizedDescription
@@ -612,7 +823,7 @@ final class DJStore {
                 level: .info,
                 category: "DJ"
             )
-            let audio = await synthesizeVoiceQuietly(text: script)
+            let audio = shouldSpeakVoiceAudio ? await synthesizeVoiceQuietly(text: script) : nil
             guard !Task.isCancelled else { return }
             prefetchedInterludeByTrackID.removeAll()
             prefetchedInterludeByTrackID[upcomingTrack.id] = (script: script, audio: audio)
@@ -621,15 +832,31 @@ final class DJStore {
         }
     }
 
-    private func scheduleNextSetPrefetchIfNeeded(for track: Track) {
+    private func handleQueueEndApproaching(for track: Track) {
+        guard isActive,
+              prefetchTask == nil,
+              playbackStore.queueState.upNext.isEmpty,
+              prefetchedIntroByFirstTrackID.isEmpty else {
+            return
+        }
+        if voiceConfig.autoContinueWhenQueueEnds {
+            scheduleNextSetPrefetchIfNeeded(for: track)
+        } else if lastPrefetchedAnchorTrackID != track.id {
+            lastPrefetchedAnchorTrackID = track.id
+            needsQueueContinueInput = true
+        }
+    }
+
+    private func scheduleNextSetPrefetchIfNeeded(for track: Track, forcePromptOverride: Bool = false) {
         guard isActive,
               prefetchTask == nil,
               playbackStore.queueState.upNext.isEmpty,
               prefetchedIntroByFirstTrackID.isEmpty,
-              lastPrefetchedAnchorTrackID != track.id else {
+              (forcePromptOverride || lastPrefetchedAnchorTrackID != track.id) else {
             return
         }
         lastPrefetchedAnchorTrackID = track.id
+        workingStatusText = "Queue ending, lining up more…"
         prefetchTask = Task { [weak self] in
             guard let self else { return }
             defer { self.prefetchTask = nil }
@@ -639,6 +866,7 @@ final class DJStore {
 
     private func prefetchNextSet(currentTrack: Track) async {
         isPrefetchingNextSet = true
+        workingStatusText = "Queue ending, lining up more…"
         defer { isPrefetchingNextSet = false }
 
         let sessionExcluded = Set(sessionPlayedTrackIDs).union(currentSetTrackIDs).union([currentTrack.id])
@@ -686,16 +914,25 @@ final class DJStore {
             )
             guard let first = tracks.first else { return }
 
+            // Never clobber user-queued tracks if the user added items while prefetching.
+            guard playbackStore.queueState.upNext.isEmpty else { return }
+            let previousUpcoming = playbackStore.snapshotUpcomingQueue()
             prefetchedIntroByFirstTrackID.removeAll()
             prefetchedIntroByFirstTrackID[first.id] = (plan: plan, trackIDs: tracks.map(\.id), audio: nil)
-            playbackStore.appendToQueue(tracks)
+            playbackStore.appendToQueue(tracks, djOwned: true)
+            recordQueueReceipt(
+                summary: "Added \(tracks.count) tracks in the same vibe",
+                tracksAdded: tracks,
+                previousUpcoming: previousUpcoming,
+                isAutomatic: true
+            )
             AppLogStore.shared.log(
                 "Prefetched set '\(plan.theme)' (\(tracks.count) tracks): \(tracks.map { "\($0.title) — \($0.artist)" }.joined(separator: " | "))",
                 level: .info,
                 category: "DJ"
             )
 
-            guard voiceConfig.breakSpeechMode.allowsSetIntros else { return }
+            guard shouldSpeakVoiceAudio, !plan.introScript.isEmpty else { return }
             let audio = await synthesizeVoiceQuietly(text: plan.introScript)
             guard !Task.isCancelled else { return }
 
@@ -706,11 +943,12 @@ final class DJStore {
                       playbackStore.playbackState.position < 8,
                       !isSpeaking,
                       let audio {
-                speakAudio(audio)
+                speakAudio(audio, spokenLine: plan.introScript)
             }
         } catch {
             AppLogStore.shared.log("DJ prefetch failed, falling back to Up Next radio: \(error.localizedDescription)", level: .warning, category: "DJ")
             guard !Task.isCancelled,
+                  playbackStore.queueState.upNext.isEmpty,
                   let fallback = try? await playbackStore.backend.fetchUpNext(
                       videoID: currentTrack.id,
                       playlistID: currentTrack.radioPlaylistID
@@ -723,10 +961,17 @@ final class DJStore {
                 ? cleanFallback.filter { !currentSetExcluded.contains($0.id) }
                 : sessionFiltered
             let nextTracks = Array(chosenPool.prefix(5))
-            guard !nextTracks.isEmpty, !Task.isCancelled else { return }
+            guard !nextTracks.isEmpty, !Task.isCancelled, playbackStore.queueState.upNext.isEmpty else { return }
             registerTracks(nextTracks)
             currentSetTrackIDs = nextTracks.map(\.id)
-            playbackStore.appendToQueue(nextTracks)
+            let previousUpcoming = playbackStore.snapshotUpcomingQueue()
+            playbackStore.appendToQueue(nextTracks, djOwned: true)
+            recordQueueReceipt(
+                summary: "Added \(nextTracks.count) tracks in the same vibe",
+                tracksAdded: nextTracks,
+                previousUpcoming: previousUpcoming,
+                isAutomatic: true
+            )
         }
     }
 
@@ -949,17 +1194,145 @@ final class DJStore {
         }
     }
 
-    private func speakAudio(_ data: Data) {
+    private func speakAudio(_ data: Data, spokenLine: String = "") {
         voiceTask?.cancel()
         let duck = voiceConfig.duckMusic
         isSpeaking = true
+        activeSpokenLine = spokenLine
+        speechAudioLevel = 0
         voiceTask = Task { [weak self] in
             guard let self else { return }
-            defer { self.isSpeaking = false }
+            defer {
+                self.isSpeaking = false
+                self.speechAudioLevel = 0
+                self.activeSpokenLine = ""
+            }
             do {
-                try await self.playbackStore.playDJVoice(data: data, duckMusic: duck)
+                try await self.playbackStore.playDJVoice(data: data, duckMusic: duck) { [weak self] level in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.isSpeaking else { return }
+                        self.speechAudioLevel = level
+                    }
+                }
             } catch {
                 AppLogStore.shared.log("DJ voice playback failed: \(error.localizedDescription)", level: .warning, category: "DJ")
+            }
+        }
+    }
+
+    private func recordQueueReceipt(
+        summary: String,
+        tracksAdded: [Track] = [],
+        tracksRemoved: [Track] = [],
+        previousUpcoming: [QueueItem],
+        isAutomatic: Bool
+    ) {
+        let receipt = DJQueueReceipt(
+            summary: summary,
+            tracksAdded: tracksAdded,
+            tracksRemoved: tracksRemoved,
+            previousUpcoming: previousUpcoming,
+            isAutomatic: isAutomatic,
+            supportsUndo: true
+        )
+        messages.append(
+            DJChatMessage(
+                role: .receipt,
+                text: summary,
+                receipt: receipt
+            )
+        )
+        activeBannerReceiptID = receipt.id
+        bannerClearTask?.cancel()
+        let targetID = receipt.id
+        bannerClearTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(16))
+            guard let self, !Task.isCancelled else { return }
+            if self.activeBannerReceiptID == targetID {
+                self.activeBannerReceiptID = nil
+            }
+        }
+    }
+
+    private func presentTakeoverIfEligible(line: String, triggerKind: DJPlayerTakeover.TriggerKind) {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, isActive else { return }
+
+        switch voiceConfig.takeoverFrequency {
+        case .off:
+            return
+        case .endOfSegment:
+            guard triggerKind == .segmentStart else { return }
+        case .everyFewTracks:
+            break
+        }
+
+        let now = Date()
+        if let lastSkip = lastManualSkipAt, now.timeIntervalSince(lastSkip) < 20 {
+            return
+        }
+        if triggerKind == .midSetInterlude,
+           let lastSteer = lastUserSteeringAt,
+           now.timeIntervalSince(lastSteer) < 20 {
+            return
+        }
+
+        let isFirstRun = !UserDefaults.standard.bool(forKey: Self.firstTakeoverShownKey)
+        let takeover = DJPlayerTakeover(
+            line: trimmed,
+            isFirstRun: isFirstRun,
+            triggerKind: triggerKind
+        )
+
+        if playbackStore.isAdjustingPlayerControls || isUserReplyingOrTyping || isPlayerMenuOpen {
+            pendingTakeover = takeover
+            return
+        }
+
+        activateTakeover(takeover)
+    }
+
+    private func flushPendingTakeoverIfReady() {
+        guard let pending = pendingTakeover,
+              !playbackStore.isAdjustingPlayerControls,
+              !isUserReplyingOrTyping,
+              !isPlayerMenuOpen else {
+            return
+        }
+        pendingTakeover = nil
+        activateTakeover(pending)
+    }
+
+    private func flushDeferredTrackIntroIfNeeded() {
+        guard !isUserReplyingOrTyping, let deferred = deferredTrackIntro else { return }
+        deferredTrackIntro = nil
+        messages.append(
+            DJChatMessage(
+                role: .receipt,
+                text: deferred.text,
+                receipt: DJQueueReceipt(summary: deferred.text, supportsUndo: false)
+            )
+        )
+    }
+
+    private func activateTakeover(_ takeover: DJPlayerTakeover) {
+        if takeover.isFirstRun {
+            UserDefaults.standard.set(true, forKey: Self.firstTakeoverShownKey)
+        }
+        activeTakeover = takeover
+        takeoverDismissTask?.cancel()
+        let displayDuration: TimeInterval = takeover.isFirstRun ? 8.5 : 5.5
+        let targetID = takeover.id
+        takeoverDismissTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(displayDuration))
+            guard let self, !Task.isCancelled else { return }
+            if self.activeTakeover?.id == targetID, !self.isSpeaking {
+                self.activeTakeover = nil
+            } else if self.activeTakeover?.id == targetID {
+                try? await Task.sleep(for: .seconds(2.5))
+                if self.activeTakeover?.id == targetID {
+                    self.activeTakeover = nil
+                }
             }
         }
     }
@@ -1131,7 +1504,9 @@ final class DJStore {
 
     private func scheduleBoundedHarmonicOrdering(anchorTrack: Track) {
         setOrderOptimizationTask?.cancel()
-        let window = Array(playbackStore.queueState.upNext.prefix(3).map(\.track))
+        // Never reorder tracks queued manually by the user.
+        let djPrefix = playbackStore.queueState.upNext.prefix { $0.isDJOwned }
+        let window = Array(djPrefix.prefix(3).map(\.track))
         guard isActive, window.count >= 2 else { return }
 
         setOrderOptimizationTask = Task { [weak self] in
@@ -1465,10 +1840,18 @@ final class DJStore {
                 currentTheme = theme
                 recordTheme(theme)
             }
+            let previousUpcoming = playbackStore.snapshotUpcomingQueue()
             currentSetTrackIDs = tracks.map(\.id)
-            playbackStore.replaceUpcomingQueue(with: tracks)
-            let label = theme.isEmpty ? "Replaced \(tracks.count) upcoming tracks" : "Replaced \(tracks.count) tracks · \(theme)"
-            return encodeJSON(["ok": true, "count": tracks.count, "summary": label])
+            playbackStore.replaceUpcomingQueue(with: tracks, djOwned: true)
+            let summary = "Swapped in \(tracks.count) fresher tracks"
+            recordQueueReceipt(
+                summary: summary,
+                tracksAdded: tracks,
+                tracksRemoved: previousUpcoming.map(\.track),
+                previousUpcoming: previousUpcoming,
+                isAutomatic: false
+            )
+            return encodeJSON(["ok": true, "count": tracks.count, "summary": summary])
 
         case "insert_next":
             let tracks = verifiedTracks(from: args.firstStringArray(["track_ids", "ids", "tracks"]))
@@ -1481,12 +1864,19 @@ final class DJStore {
                     ?? playbackStore.queueState.items.first(where: { $0.track.id == id })?.track.title
             }
             invalidatePrefetch()
-            playbackStore.insertNextTracks(tracks, afterTrackID: afterTrackID)
+            let previousUpcoming = playbackStore.snapshotUpcomingQueue()
+            playbackStore.insertNextTracks(tracks, afterTrackID: afterTrackID, djOwned: true)
             let summary = if let anchorTitle {
                 "Queued \(tracks.count) track(s) after \(anchorTitle)"
             } else {
                 "Queued \(tracks.count) track(s) next"
             }
+            recordQueueReceipt(
+                summary: summary,
+                tracksAdded: tracks,
+                previousUpcoming: previousUpcoming,
+                isAutomatic: false
+            )
             return encodeJSON(["ok": true, "count": tracks.count, "summary": summary])
 
         case "append_tracks":
@@ -1495,8 +1885,16 @@ final class DJStore {
                 return encodeJSON(["error": "no valid verified track_ids"])
             }
             invalidatePrefetch()
-            playbackStore.appendToQueue(tracks)
-            return encodeJSON(["ok": true, "count": tracks.count, "summary": "Appended \(tracks.count) track(s)"])
+            let previousUpcoming = playbackStore.snapshotUpcomingQueue()
+            playbackStore.appendToQueue(tracks, djOwned: true)
+            let summary = "Added \(tracks.count) track(s)"
+            recordQueueReceipt(
+                summary: summary,
+                tracksAdded: tracks,
+                previousUpcoming: previousUpcoming,
+                isAutomatic: false
+            )
+            return encodeJSON(["ok": true, "count": tracks.count, "summary": summary])
 
         case "remove_tracks":
             let ids = Set(args.firstStringArray(["track_ids", "ids", "tracks"]))
@@ -1504,8 +1902,17 @@ final class DJStore {
                 return encodeJSON(["error": "missing track_ids"])
             }
             invalidatePrefetch()
+            let previousUpcoming = playbackStore.snapshotUpcomingQueue()
+            let removed = previousUpcoming.map(\.track).filter { ids.contains($0.id) }
             playbackStore.removeQueueTracks(withIDs: ids)
-            return encodeJSON(["ok": true, "summary": "Removed \(ids.count) track(s) from queue"])
+            let summary = "Removed \(max(removed.count, ids.count)) track(s)"
+            recordQueueReceipt(
+                summary: summary,
+                tracksRemoved: removed,
+                previousUpcoming: previousUpcoming,
+                isAutomatic: false
+            )
+            return encodeJSON(["ok": true, "summary": summary])
 
         case "skip_to_next":
             playbackStore.nextTrack()

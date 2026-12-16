@@ -43,6 +43,8 @@ public struct SystemVolumeSlider: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
+    private let onDragStateChange: ((Bool) -> Void)?
+
     @State private var controller = SystemVolumeController()
     @State private var dragStartVolume: Double?
     @State private var rubberOvershootOffset: CGFloat = 0
@@ -50,7 +52,9 @@ public struct SystemVolumeSlider: View {
     @State private var atUpperBoundary = false
     @State private var boundaryHitCount = 0
 
-    public init() {}
+    public init(onDragStateChange: ((Bool) -> Void)? = nil) {
+        self.onDragStateChange = onDragStateChange
+    }
 
     private var ink: Color {
         colorScheme == .light ? .black : .white
@@ -77,7 +81,7 @@ public struct SystemVolumeSlider: View {
                         .fill(ink.opacity(controller.isDragging ? 0.96 : 0.80))
                         .frame(width: max(trackHeight, fillWidth), height: trackHeight)
                 }
-                .frame(width: width, height: 44)
+                .frame(width: width, height: 24)
                 .offset(x: rubberOvershootOffset)
                 .contentShape(Rectangle())
                 .gesture(
@@ -91,7 +95,7 @@ public struct SystemVolumeSlider: View {
                 )
                 .animation(reduceMotion ? nil : KanagawaSprings.state, value: controller.isDragging)
             }
-            .frame(height: 44)
+            .frame(height: 24)
             .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.75), trigger: boundaryHitCount)
 
             Image(systemName: "speaker.wave.3.fill")
@@ -125,6 +129,7 @@ public struct SystemVolumeSlider: View {
         if dragStartVolume == nil {
             dragStartVolume = controller.volume
             controller.isDragging = true
+            onDragStateChange?(true)
             atLowerBoundary = controller.volume <= 0
             atUpperBoundary = controller.volume >= 1
         }
@@ -164,6 +169,7 @@ public struct SystemVolumeSlider: View {
 
         dragStartVolume = nil
         controller.isDragging = false
+        onDragStateChange?(false)
 
         if reduceMotion {
             rubberOvershootOffset = 0
@@ -218,10 +224,10 @@ public struct AirPlayRouteButton: View {
                     .foregroundStyle(ink.opacity(0.84))
 
                 RoutePickerRepresentable()
-                    .frame(width: 44, height: 44)
+                    .frame(width: 38, height: 38)
                     .opacity(0.02)
             }
-            .frame(width: 44, height: 44)
+            .frame(width: 38, height: 38)
 
             if let name = route.name, !name.isEmpty {
                 Text(name)

@@ -12,6 +12,7 @@ public struct KaraokeLyricsView: View {
     private let fontScale: Double
     private let fadeOutPlayedLines: Bool
     private let attributionText: String?
+    private let romanizations: [String: String]
     private let translations: [String: String]
     private let onTapLine: (LyricLine) -> Void
 
@@ -34,6 +35,7 @@ public struct KaraokeLyricsView: View {
         fontScale: Double = 1.0,
         fadeOutPlayedLines: Bool = false,
         attributionText: String? = nil,
+        romanizations: [String: String] = [:],
         translations: [String: String] = [:],
         onTapLine: @escaping (LyricLine) -> Void
     ) {
@@ -43,6 +45,7 @@ public struct KaraokeLyricsView: View {
         self.fontScale = fontScale
         self.fadeOutPlayedLines = fadeOutPlayedLines
         self.attributionText = attributionText
+        self.romanizations = romanizations
         self.translations = translations
         self.onTapLine = onTapLine
     }
@@ -142,6 +145,7 @@ public struct KaraokeLyricsView: View {
 
             SyncedLyricRow(
                 line: line,
+                romanizedText: romanizations[line.id],
                 translatedText: translations[line.id],
                 isActive: isActive,
                 distanceFromActive: clampedDistance,
@@ -357,6 +361,7 @@ private struct SyncedLyricRow: View, Equatable {
     @Environment(\.colorScheme) private var colorScheme
 
     let line: LyricLine
+    let romanizedText: String?
     let translatedText: String?
     let isActive: Bool
     let distanceFromActive: Int
@@ -375,6 +380,7 @@ private struct SyncedLyricRow: View, Equatable {
               lhs.line.words == rhs.line.words,
               lhs.line.alignment == rhs.line.alignment,
               lhs.line.isBackground == rhs.line.isBackground,
+              lhs.romanizedText == rhs.romanizedText,
               lhs.translatedText == rhs.translatedText,
               lhs.isActive == rhs.isActive,
               lhs.distanceFromActive == rhs.distanceFromActive,
@@ -460,15 +466,23 @@ private struct SyncedLyricRow: View, Equatable {
         return trimmed.isEmpty || trimmed == "♪"
     }
 
+    private var visibleRomanization: String? {
+        normalizedSecondaryText(romanizedText)
+    }
+
     private var visibleTranslation: String? {
-        guard let translatedText else { return nil }
-        let trimmedTranslation = translatedText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedTranslation.isEmpty else { return nil }
+        normalizedSecondaryText(translatedText)
+    }
+
+    private func normalizedSecondaryText(_ candidate: String?) -> String? {
+        guard let candidate else { return nil }
+        let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
         let trimmedOriginal = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmedTranslation.caseInsensitiveCompare(trimmedOriginal) != .orderedSame else {
+        guard trimmed.caseInsensitiveCompare(trimmedOriginal) != .orderedSame else {
             return nil
         }
-        return trimmedTranslation
+        return trimmed
     }
 
     var body: some View {
@@ -510,11 +524,21 @@ private struct SyncedLyricRow: View, Equatable {
                             .frame(maxWidth: .infinity, alignment: rowAlignment)
                     }
 
+                    if let visibleRomanization {
+                        Text(visibleRomanization)
+                            .font(.system(size: max(12, baseFontSize * 0.46), weight: .medium))
+                            .lineSpacing(2)
+                            .foregroundStyle(ink.opacity(isActive ? 0.64 : 0.40))
+                            .multilineTextAlignment(textAlignment)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: rowAlignment)
+                    }
+
                     if let visibleTranslation {
                         Text(visibleTranslation)
                             .font(.system(size: max(13, baseFontSize * 0.52), weight: .medium))
                             .lineSpacing(2)
-                            .foregroundStyle(ink.opacity(isActive ? 0.72 : 0.46))
+                            .foregroundStyle(ink.opacity(isActive ? 0.78 : 0.48))
                             .multilineTextAlignment(textAlignment)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: rowAlignment)

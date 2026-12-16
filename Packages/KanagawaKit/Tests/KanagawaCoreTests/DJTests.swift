@@ -549,11 +549,53 @@ import Testing
     #expect(migrated.breakSpeechMode == .setIntrosOnly)
     #expect(!migrated.interludesEnabled)
 
-    let noneConfig = DJVoiceConfig(breakSpeechMode: .none)
+    let noneConfig = DJVoiceConfig(breakSpeechMode: DJBreakSpeechMode.none)
     let encoded = try JSONEncoder().encode(noneConfig)
     let roundTripped = try JSONDecoder().decode(DJVoiceConfig.self, from: encoded)
     #expect(roundTripped.breakSpeechMode == .none)
     #expect(!roundTripped.interludesEnabled)
+    #expect(!roundTripped.voiceEnabled)
+    #expect(roundTripped.takeoverFrequency == .off)
+}
+
+@Test func djVoiceConfigV2DefaultsMigrationAndReceiptFilteringWork() throws {
+    let defaults = DJVoiceConfig()
+    #expect(defaults.takeoverFrequency == .endOfSegment)
+    #expect(defaults.voiceEnabled)
+    #expect(defaults.autoContinueWhenQueueEnds)
+
+    let muted = DJVoiceConfig(
+        provider: .pocketTTS,
+        voiceEnabled: false,
+        takeoverFrequency: .everyFewTracks,
+        autoContinueWhenQueueEnds: false
+    )
+    let encodedMuted = try JSONEncoder().encode(muted)
+    let decodedMuted = try JSONDecoder().decode(DJVoiceConfig.self, from: encodedMuted)
+    #expect(!decodedMuted.voiceEnabled)
+    #expect(decodedMuted.takeoverFrequency == .everyFewTracks)
+    #expect(!decodedMuted.autoContinueWhenQueueEnds)
+    #expect(decodedMuted.breakSpeechMode == .setIntrosAndInterludes)
+
+    let t1 = Track(id: "t1", title: "One", artist: "Artist", duration: 180)
+    let t2 = Track(id: "t2", title: "Two", artist: "Artist", duration: 200)
+    let receipt = DJQueueReceipt(
+        summary: "Added 2 tracks in the same vibe",
+        tracksAdded: [t1, t2],
+        tracksRemoved: [],
+        previousUpcoming: [QueueItem(track: t1, isDJOwned: false)],
+        isAutomatic: true
+    )
+    let messages: [DJChatMessage] = [
+        DJChatMessage(role: .user, text: "More chill"),
+        DJChatMessage(role: .receipt, text: receipt.summary, receipt: receipt),
+        DJChatMessage(role: .assistant, text: "Lining up something smoother next.")
+    ]
+
+    let payloads = DJAgent.chatHistoryPayloads(from: messages)
+    #expect(payloads.count == 2)
+    #expect(payloads.map { $0["role"] ?? "" } == ["user", "assistant"])
+    #expect(payloads.allSatisfy { $0["content"] != receipt.summary })
 }
 
 

@@ -7,7 +7,6 @@ enum NowPlayingMode: Hashable {
     case artwork
     case lyrics
     case queue
-    case dj
 }
 
 @MainActor
@@ -50,7 +49,11 @@ final class PlaybackStore {
     private(set) var eqConfiguration: EQConfiguration
 
     var isNowPlayingPresented = false
+    var isDJPagePresented = false
     var activeNowPlayingMode: NowPlayingMode = .artwork
+    var isAdjustingPlayerControls = false
+    @ObservationIgnored private var djLockScreenSubtitle: String?
+    @ObservationIgnored private var djSubtitleClearTask: Task<Void, Never>?
     var isDJModeActive = false {
         didSet {
             syncPipelineCrossfadeDuration()
@@ -299,9 +302,9 @@ final class PlaybackStore {
             onManualPlaybackStarted?()
         }
         if let tracks, !tracks.isEmpty {
-            queueState.replaceQueue(with: tracks, startingAt: index)
+            queueState.replaceQueue(with: tracks, startingAt: index, djOwned: fromDJ)
         } else {
-            queueState.replaceQueue(with: [track], startingAt: 0)
+            queueState.replaceQueue(with: [track], startingAt: 0, djOwned: fromDJ)
         }
         startCurrentQueueTrack(startTime: 0, forceRefresh: false, allowRadio: startRadio)
     }
@@ -534,39 +537,47 @@ final class PlaybackStore {
         persistPlaybackSnapshot(force: true)
     }
 
-    func replaceUpcomingQueue(with tracks: [Track]) {
-        if queueState.currentTrack == nil {
-            guard let first = tracks.first else { return }
-            play(track: first, fromQueue: tracks, startingAt: 0, startRadio: false, fromDJ: isDJModeActive)
-            return
-        }
-        queueState.replaceUpcoming(with: tracks)
+    func snapshotUpcomingQueue() -> [QueueItem] {
+        queueState.upNext
+    }
+
+    func restoreUpcomingQueue(with items: [QueueItem]) {
+        queueState.restoreUpcoming(with: items)
         persistPlaybackSnapshot(force: true)
         preloadNextIfNeeded()
     }
 
-    func insertNextTracks(_ tracks: [Track], afterTrackID: String? = nil) {
-        guard !tracks.isEmpty else { return }
+    func replaceUpcomingQueue(with tracks: [Track], djOwned: Bool = false) {
         if queueState.currentTrack == nil {
             guard let first = tracks.first else { return }
-            play(track: first, fromQueue: tracks, startingAt: 0, startRadio: false, fromDJ: isDJModeActive)
+            play(track: first, fromQueue: tracks, startingAt: 0, startRadio: false, fromDJ: djOwned || isDJModeActive)
             return
         }
-        queueState.insert(tracks, afterTrackID: afterTrackID)
+        queueState.replaceUpcoming(with: tracks, djOwned: djOwned)
         persistPlaybackSnapshot(force: true)
         preloadNextIfNeeded()
     }
 
-    func appendToQueue(_ tracks: [Track]) {
+    func insertNextTracks(_ tracks: [Track], afterTrackID: String? = nil, djOwned: Bool = false) {
         guard !tracks.isEmpty else { return }
         if queueState.currentTrack == nil {
             guard let first = tracks.first else { return }
-            play(track: first, fromQueue: tracks, startingAt: 0, startRadio: false, fromDJ: isDJModeActive)
+            play(track: first, fromQueue: tracks, startingAt: 0, startRadio: false, fromDJ: djOwned || isDJModeActive)
             return
         }
-        for track in tracks {
-            queueState.append(track)
+        queueState.insert(tracks, afterTrackID: afterTrackID, djOwned: djOwned)
+        persistPlaybackSnapshot(force: true)
+        preloadNextIfNeeded()
+    }
+
+    func appendToQueue(_ tracks: [Track], djOwned: Bool = false) {
+        guard !tracks.isEmpty else { return }
+        if queueState.currentTrack == nil {
+            guard let first = tracks.first else { return }
+            play(track: first, fromQueue: tracks, startingAt: 0, startRadio: false, fromDJ: djOwned || isDJModeActive)
+            return
         }
+        queueState.append(contentsOf: tracks, djOwned: djOwned)
         persistPlaybackSnapshot(force: true)
         preloadNextIfNeeded()
     }
@@ -611,12 +622,39 @@ final class PlaybackStore {
         }
     }
 
-    func playDJVoice(data: Data, duckMusic: Bool = true) async throws {
-        try await pipeline.playDJVoice(data: data, duckMusic: duckMusic)
+    func playDJVoice(
+        data: Data,
+        duckMusic: Bool = true,
+        onLevel: (@Sendable (Double) -> Void)? = nil
+    ) async throws {
+        try await pipeline.playDJVoice(data: data, duckMusic: duckMusic, onLevel: onLevel)
     }
 
     func stopDJVoice() {
         pipeline.stopDJVoice()
+    }
+
+    func setDJListeningDucking(_ ducked: Bool) {
+        pipeline.setVoiceDucking(ducked)
+    }
+
+    func surfaceDJLockScreenLine(_ line: String?, duration: TimeInterval = 6.5) {
+        djSubtitleClearTask?.cancel()
+        djSubtitleClearTask = nil
+        let trimmed = line?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let trimmed, !trimmed.isEmpty else {
+            djLockScreenSubtitle = nil
+            syncNowPlaying()
+            return
+        }
+        djLockScreenSubtitle = trimmed
+        syncNowPlaying()
+        djSubtitleClearTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(duration))
+            guard let self, !Task.isCancelled else { return }
+            self.djLockScreenSubtitle = nil
+            self.syncNowPlaying()
+        }
     }
 
     func cycleRepeatMode() {
@@ -1014,7 +1052,8 @@ final class PlaybackStore {
             track: playbackState.currentTrack,
             position: playbackState.position,
             duration: playbackState.duration,
-            isPlaying: playbackState.isPlaying
+            isPlaying: playbackState.isPlaying,
+            subtitleOverride: djLockScreenSubtitle
         )
     }
 

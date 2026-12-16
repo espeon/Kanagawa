@@ -15,8 +15,9 @@ struct ContentView: View {
     private var translationTriggerID: String {
         let trackID = playbackStore.currentTrack?.id ?? ""
         let source = playbackStore.lyricsResult?.source.rawValue ?? ""
+        let isSynced = playbackStore.lyricsResult?.isSynced ?? false
         let config = lyricsTranslationStore.config
-        return "\(trackID)|\(source)|\(config.isEnabled)|\(config.provider.rawValue)|\(config.targetLanguageCode)|\(config.apiEndpoint)|\(config.model)"
+        return "\(trackID)|\(source)|\(isSynced)|\(config.isEnabled)|\(config.romanizeCJK)|\(config.provider.rawValue)|\(config.targetLanguageCode)|\(config.apiEndpoint)|\(config.model)"
     }
 
     var body: some View {

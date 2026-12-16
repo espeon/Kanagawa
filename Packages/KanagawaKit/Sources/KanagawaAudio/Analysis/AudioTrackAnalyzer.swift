@@ -39,6 +39,19 @@ public struct OutroSilenceDetector: Sendable, Equatable {
     private var bodyPulseWeightSeconds: Double = 0
     private var bodyEMALowBandPulse: Double = 0
     private var closingRMSBuckets: [RMSSecondBucket] = []
+    private var recentRMSDB: Float = -120.0
+    private var hasObservedRecent = false
+
+    /// True once live closing RMS has dropped >= 6 dB below the track's body average or <= -26 dB (so cut FX should not fire on dying air).
+    public var isTailQuietOrFading: Bool {
+        if detectedOutroKind == .quiet || detectedOutroKind == .naturalFadeOut {
+            return true
+        }
+        guard bodyRMSWeightSeconds >= 4.0, hasObservedRecent else {
+            return false
+        }
+        return recentRMSDB <= effectiveBodyRMSDB - 6.0 || recentRMSDB <= -26.0
+    }
 
     private var effectiveBodyRMSDB: Float {
         guard bodyRMSWeightSeconds > 0 else { return -18.0 }
@@ -74,6 +87,16 @@ public struct OutroSilenceDetector: Sendable, Equatable {
     ) {
         guard trackDuration >= 25.0, bufferDuration > 0 else {
             return
+        }
+
+        if ptsSeconds >= 12.0 {
+            let recentAlpha = Float(1.0 - exp(-bufferDuration / 0.8))
+            if !hasObservedRecent {
+                recentRMSDB = rmsDB
+                hasObservedRecent = true
+            } else {
+                recentRMSDB += recentAlpha * (rmsDB - recentRMSDB)
+            }
         }
 
         // Accumulate time-weighted body baseline + slow tau=15s EMA over steady mid-body, skipping silence gaps.
@@ -405,7 +428,7 @@ public struct BeatLoopRecorder: Sendable {
     private var channels: [[Float]] = []
     private var sampleRate: Double = 0
     private var latestEndPTS: TimeInterval = 0
-    private let maxDurationSeconds: TimeInterval = 4.5
+    private let maxDurationSeconds: TimeInterval = 8.0
 
     public init() {}
 
@@ -439,15 +462,33 @@ public struct BeatLoopRecorder: Sendable {
         latestEndPTS = ptsSeconds + Double(frames) / rate
     }
 
-    public func buildLoopBuffer(bpm: Double, beatOffsetSeconds: Double) -> AVAudioPCMBuffer? {
-        guard bpm > 0, sampleRate > 0, let primary = channels.first else {
+    private func findAlignedSpan(
+        bpm: Double,
+        beatOffsetSeconds: Double,
+        beats: Double
+    ) -> (startFrame: Int, endFrame: Int, seamFrames: Int)? {
+        guard bpm > 0, beats > 0, sampleRate > 0, let primary = channels.first else {
             return nil
         }
         let totalFrames = primary.count
         let hop = max(1, Int((0.02 * sampleRate).rounded()))
         guard totalFrames > hop else { return nil }
 
-        // Trim trailing silence (<-36.5 dB) so loops grab live music rather than EOF dead air.
+        // Measure recent groove loudness so quiet fade-out tails (e.g. -32 dB decay) don't get looped as dead air.
+        var peakHopRMS: Float = 0
+        var scanPos = 0
+        while scanPos + hop <= totalFrames {
+            var hopRMS: Float = 0
+            primary.withUnsafeBufferPointer { ptr in
+                vDSP_rmsqv(ptr.baseAddress! + scanPos, 1, &hopRMS, vDSP_Length(hop))
+            }
+            if hopRMS > peakHopRMS { peakHopRMS = hopRMS }
+            scanPos += hop
+        }
+        let tailActivityFloor = max(Float(0.035), peakHopRMS * 0.22)
+        guard peakHopRMS >= 0.035 else { return nil }
+
+        // Trim trailing silence and faint fade-out tails so loops grab audible groove rather than dead air.
         var effectiveEndFrame = 0
         var scanEnd = totalFrames
         while scanEnd >= hop {
@@ -456,7 +497,7 @@ public struct BeatLoopRecorder: Sendable {
             primary.withUnsafeBufferPointer { ptr in
                 vDSP_rmsqv(ptr.baseAddress! + scanStart, 1, &rms, vDSP_Length(hop))
             }
-            if rms >= 0.015 {
+            if rms >= tailActivityFloor {
                 effectiveEndFrame = scanEnd
                 break
             }
@@ -465,27 +506,37 @@ public struct BeatLoopRecorder: Sendable {
         guard effectiveEndFrame > 0 else { return nil }
 
         let beatPeriod = 60.0 / bpm
-        let loopBeats = (beatPeriod * 4.0) <= 2.4 ? 4.0 : 2.0
-        let loopSeconds = beatPeriod * loopBeats
-        let loopFrames = Int((loopSeconds * sampleRate).rounded())
-        let seamFrames = min(loopFrames / 8, max(32, Int((0.008 * sampleRate).rounded())))
-        guard loopFrames > seamFrames * 2 else { return nil }
+        let spanSeconds = beatPeriod * beats
+        let spanFrames = Int((spanSeconds * sampleRate).rounded())
+        let seamFrames = min(spanFrames / 8, max(32, Int((0.008 * sampleRate).rounded())))
+        guard spanFrames > seamFrames * 2 else { return nil }
 
         let endPTS = latestEndPTS - Double(totalFrames - effectiveEndFrame) / sampleRate
         let beatIndex = floor((endPTS - beatOffsetSeconds) / beatPeriod)
         let alignedEndPTS = beatOffsetSeconds + beatIndex * beatPeriod
         let shiftFrames = Int(((endPTS - alignedEndPTS) * sampleRate).rounded())
         let candidateAlignedEnd = effectiveEndFrame - max(0, shiftFrames)
-        let loopEndFrame = (candidateAlignedEnd - loopFrames >= seamFrames) ? candidateAlignedEnd : effectiveEndFrame
+        let spanEndFrame = (candidateAlignedEnd - spanFrames >= seamFrames) ? candidateAlignedEnd : effectiveEndFrame
 
-        let loopStartFrame = loopEndFrame - loopFrames
-        guard loopStartFrame >= seamFrames else { return nil }
+        let spanStartFrame = spanEndFrame - spanFrames
+        guard spanStartFrame >= seamFrames else { return nil }
 
-        var loopRMS: Float = 0
+        var spanRMS: Float = 0
         primary.withUnsafeBufferPointer { ptr in
-            vDSP_rmsqv(ptr.baseAddress! + loopStartFrame, 1, &loopRMS, vDSP_Length(loopFrames))
+            vDSP_rmsqv(ptr.baseAddress! + spanStartFrame, 1, &spanRMS, vDSP_Length(spanFrames))
         }
-        guard loopRMS >= 0.02 else { return nil }
+        guard spanRMS >= max(Float(0.045), peakHopRMS * 0.28) else { return nil }
+        return (spanStartFrame, spanEndFrame, seamFrames)
+    }
+
+    public func buildLoopBuffer(bpm: Double, beatOffsetSeconds: Double) -> AVAudioPCMBuffer? {
+        let beatPeriod = 60.0 / max(bpm, 1.0)
+        let loopBeats = (beatPeriod * 4.0) <= 2.4 ? 4.0 : 2.0
+        guard let span = findAlignedSpan(bpm: bpm, beatOffsetSeconds: beatOffsetSeconds, beats: loopBeats) else {
+            return nil
+        }
+        let loopFrames = span.endFrame - span.startFrame
+        let seamFrames = span.seamFrames
 
         guard let format = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
@@ -504,14 +555,84 @@ public struct BeatLoopRecorder: Sendable {
             let src = channels[ch]
             let dst = outChannels[ch]
             src.withUnsafeBufferPointer { srcPtr in
-                dst.update(from: srcPtr.baseAddress! + loopStartFrame, count: loopFrames)
+                dst.update(from: srcPtr.baseAddress! + span.startFrame, count: loopFrames)
             }
             for i in 0..<seamFrames {
                 let u = Float(i + 1) / Float(seamFrames + 1)
                 let angle = u * (.pi * 0.5)
-                let tailSample = src[loopEndFrame - seamFrames + i]
-                let preStartSample = src[loopStartFrame - seamFrames + i]
+                let tailSample = src[span.endFrame - seamFrames + i]
+                let preStartSample = src[span.startFrame - seamFrames + i]
                 dst[fadeStart + i] = tailSample * cos(angle) + preStartSample * sin(angle)
+            }
+        }
+        return outBuffer
+    }
+
+    /// Builds an accelerating stutter roll (`1, 1, 1/2, 1/2, 4x1/4, 4x1/8` beats) for Wild-mode transitions, optionally extending `1/8`-beat slices to cover `minimumDurationSeconds`.
+    public func buildStutterRollBuffer(
+        bpm: Double,
+        beatOffsetSeconds: Double,
+        minimumDurationSeconds: TimeInterval = 0
+    ) -> AVAudioPCMBuffer? {
+        guard let span = findAlignedSpan(bpm: bpm, beatOffsetSeconds: beatOffsetSeconds, beats: 1.0) else {
+            return nil
+        }
+        let beatFrames = span.endFrame - span.startFrame
+        let fractions: [Double] = [1.0, 1.0, 0.5, 0.5, 0.25, 0.25, 0.25, 0.25, 0.125, 0.125, 0.125, 0.125]
+        var sliceLengths = fractions.compactMap { frac -> Int? in
+            let len = Int((Double(beatFrames) * frac).rounded())
+            return len >= 64 ? len : nil
+        }
+        var totalOutFrames = sliceLengths.reduce(0, +)
+        if minimumDurationSeconds > 0, let tailSlice = sliceLengths.last {
+            let minFrames = Int((minimumDurationSeconds * sampleRate).rounded())
+            var extraSlices = 0
+            while totalOutFrames < minFrames && extraSlices < 64 {
+                sliceLengths.append(tailSlice)
+                totalOutFrames += tailSlice
+                extraSlices += 1
+            }
+        }
+        return renderSliceLoopBuffer(span: span, sliceLengths: sliceLengths)
+    }
+
+    private func renderSliceLoopBuffer(
+        span: (startFrame: Int, endFrame: Int, seamFrames: Int),
+        sliceLengths: [Int]
+    ) -> AVAudioPCMBuffer? {
+        let unitFrames = span.endFrame - span.startFrame
+        let totalOutFrames = sliceLengths.reduce(0, +)
+        guard totalOutFrames > 0,
+              let format = AVAudioFormat(
+                  commonFormat: .pcmFormatFloat32,
+                  sampleRate: sampleRate,
+                  channels: AVAudioChannelCount(channels.count),
+                  interleaved: false
+              ),
+              let outBuffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(totalOutFrames)),
+              let outChannels = outBuffer.floatChannelData else {
+            return nil
+        }
+
+        outBuffer.frameLength = AVAudioFrameCount(totalOutFrames)
+        for ch in 0..<channels.count {
+            let src = channels[ch]
+            let dst = outChannels[ch]
+            var writeCursor = 0
+            for sliceLen in sliceLengths {
+                let copyCount = min(sliceLen, unitFrames)
+                let sliceSeam = min(span.seamFrames, max(8, copyCount / 6))
+                src.withUnsafeBufferPointer { srcPtr in
+                    (dst + writeCursor).update(from: srcPtr.baseAddress! + span.startFrame, count: copyCount)
+                }
+                for i in 0..<sliceSeam {
+                    let u = Float(i + 1) / Float(sliceSeam + 1)
+                    let angle = u * (.pi * 0.5)
+                    let tailSample = src[span.startFrame + copyCount - sliceSeam + i]
+                    let preStartSample = src[span.startFrame - sliceSeam + i]
+                    dst[writeCursor + copyCount - sliceSeam + i] = tailSample * cos(angle) + preStartSample * sin(angle)
+                }
+                writeCursor += copyCount
             }
         }
         return outBuffer
@@ -548,6 +669,98 @@ public enum AudioTrackAnalyzer {
         let combinedRMS = sqrt(meanSquareSum / Float(channelCount))
         guard combinedRMS > 1e-6 else { return -120.0 }
         return 20.0 * log10(combinedRMS)
+    }
+
+    /// Builds a 1-bar (or 1/2-bar at slow BPMs) seamless instrumental loop from standby opener buffers,
+    /// returning `nil` if vocals are already present or audio is too quiet to loop cleanly.
+    public static func buildIncomingIntroLoopBuffer(
+        from buffers: [AVAudioPCMBuffer],
+        bpm: Double,
+        beatsPerBar: Int = 4
+    ) -> AVAudioPCMBuffer? {
+        guard bpm > 0, let first = buffers.first else { return nil }
+        let sampleRate = first.format.sampleRate
+        let channelCount = Int(first.format.channelCount)
+        guard sampleRate > 0, channelCount > 0 else { return nil }
+
+        var channels = Array(repeating: [Float](), count: channelCount)
+        for buffer in buffers {
+            guard Int(buffer.format.channelCount) == channelCount,
+                  abs(buffer.format.sampleRate - sampleRate) < 1.0,
+                  let ptrs = buffer.floatChannelData else {
+                continue
+            }
+            let frames = Int(buffer.frameLength)
+            guard frames > 0 else { continue }
+            for ch in 0..<channelCount {
+                let slice = UnsafeBufferPointer(start: ptrs[ch], count: frames)
+                channels[ch].append(contentsOf: slice)
+            }
+        }
+
+        let primary = channels[0]
+        let totalFrames = primary.count
+        let hop = max(1, Int((0.02 * sampleRate).rounded()))
+        guard totalFrames > hop * 4 else { return nil }
+
+        var startFrame = 0
+        while startFrame + hop <= totalFrames {
+            var hopRMS: Float = 0
+            primary.withUnsafeBufferPointer { ptr in
+                vDSP_rmsqv(ptr.baseAddress! + startFrame, 1, &hopRMS, vDSP_Length(hop))
+            }
+            if hopRMS >= 0.03 { break }
+            startFrame += hop
+        }
+
+        let beatPeriod = 60.0 / bpm
+        let barBeats = Double(max(2, beatsPerBar))
+        let spanBeats = (beatPeriod * barBeats) <= 2.4 ? barBeats : 2.0
+        let loopFrames = Int((spanBeats * beatPeriod * sampleRate).rounded())
+        let seamFrames = min(loopFrames / 8, max(32, Int((0.008 * sampleRate).rounded())))
+        guard loopFrames > seamFrames * 2,
+              totalFrames >= startFrame + loopFrames,
+              let format = AVAudioFormat(
+                  commonFormat: .pcmFormatFloat32,
+                  sampleRate: sampleRate,
+                  channels: AVAudioChannelCount(channelCount),
+                  interleaved: false
+              ),
+              let outBuffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(loopFrames)),
+              let outChannels = outBuffer.floatChannelData else {
+            return nil
+        }
+
+        outBuffer.frameLength = AVAudioFrameCount(loopFrames)
+        let fadeStart = loopFrames - seamFrames
+        for ch in 0..<channelCount {
+            let src = channels[ch]
+            let dst = outChannels[ch]
+            src.withUnsafeBufferPointer { srcPtr in
+                dst.update(from: srcPtr.baseAddress! + startFrame, count: loopFrames)
+            }
+            if startFrame >= seamFrames {
+                for i in 0..<seamFrames {
+                    let u = Float(i + 1) / Float(seamFrames + 1)
+                    let angle = u * (.pi * 0.5)
+                    let tailSample = src[startFrame + loopFrames - seamFrames + i]
+                    let preStartSample = src[startFrame - seamFrames + i]
+                    dst[fadeStart + i] = tailSample * cos(angle) + preStartSample * sin(angle)
+                }
+            } else {
+                for i in 0..<seamFrames {
+                    let u = Float(i + 1) / Float(seamFrames + 1)
+                    let angle = u * (.pi * 0.5)
+                    dst[i] *= sin(angle)
+                    dst[fadeStart + i] *= cos(angle)
+                }
+            }
+        }
+
+        guard rmsDB(of: outBuffer) >= -24.0, vocalPresence(of: outBuffer) < 0.25 else {
+            return nil
+        }
+        return outBuffer
     }
 
     public static func isSilentBuffer(_ buffer: AVAudioPCMBuffer, thresholdDB: Float = -54.0) -> Bool {
@@ -923,9 +1136,11 @@ public enum AudioTrackAnalyzer {
             let midFrame = bodyStartFrame + halfSpanFrames
             let firstHalf = estimateTempo(from: Array(flux[bodyStartFrame..<midFrame]), frameRate: frameRate)
             let secondHalf = estimateTempo(from: Array(flux[midFrame..<frameCount]), frameRate: frameRate)
-            if firstHalf.confidence >= 0.40, secondHalf.confidence >= 0.40 {
+            if firstHalf.confidence >= 0.45, secondHalf.confidence >= 0.45 {
                 let halfDrift = TrackAudioFeatures.octaveFoldedBPMDrift(from: firstHalf.bpm, to: secondHalf.bpm)
-                if halfDrift >= 0.8 {
+                // Require high confidence on both halves before reporting large non-octave jumps (avoids noisy 3:2/subharmonic splits).
+                let passesConfidence = halfDrift <= 8.0 || (firstHalf.confidence >= 0.62 && secondHalf.confidence >= 0.62)
+                if passesConfidence, halfDrift >= 0.8 {
                     headTempoDriftBPM = halfDrift
                 }
             }

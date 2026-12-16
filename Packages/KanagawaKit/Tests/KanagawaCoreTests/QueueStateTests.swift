@@ -116,3 +116,38 @@ private func makeTrack(_ id: String) -> Track {
     #expect(emptyQueue.items.map(\.track.id) == ["first", "second"])
     #expect(emptyQueue.currentIndex == 0)
 }
+
+@Test func queueOwnershipAndRestoreUpcomingPreserveUserQueuedItems() throws {
+    let a = makeTrack("a")
+    let b = makeTrack("b")
+    let c = makeTrack("c")
+    let d = makeTrack("d")
+
+    // Legacy payloads missing `isDJOwned` should default to `false`.
+    let legacyItem = QueueItem(track: a)
+    #expect(!legacyItem.isDJOwned)
+    let legacyData = #"{"id":"00000000-0000-0000-0000-000000000001","track":{"id":"a","title":"Title a","artist":"Artist a"}}"#.data(using: .utf8)!
+    let decodedLegacy = try JSONDecoder().decode(QueueItem.self, from: legacyData)
+    #expect(!decodedLegacy.isDJOwned)
+
+    var queue = QueueState()
+    queue.replaceQueue(with: [a, b, c], startingAt: 0, djOwned: true)
+    #expect(queue.ownsAllUpcoming)
+    #expect(!queue.hasUserQueuedUpcoming)
+
+    queue.enqueueNext(d)
+    #expect(!queue.ownsAllUpcoming)
+    #expect(queue.hasUserQueuedUpcoming)
+    #expect(queue.upNext.map(\.track.id) == ["d", "b", "c"])
+
+    let snapshot = queue.upNext
+    queue.replaceUpcoming(with: [c], djOwned: true)
+    #expect(queue.ownsAllUpcoming)
+    #expect(queue.upNext.map(\.track.id) == ["c"])
+
+    queue.restoreUpcoming(with: snapshot)
+    #expect(queue.currentTrack?.id == "a")
+    #expect(queue.upNext.map(\.track.id) == ["d", "b", "c"])
+    #expect(!queue.upNext[0].isDJOwned)
+    #expect(queue.upNext[1].isDJOwned)
+}

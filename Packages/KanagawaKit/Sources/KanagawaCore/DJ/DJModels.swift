@@ -128,6 +128,25 @@ public enum DJBreakSpeechMode: String, CaseIterable, Codable, Identifiable, Send
     }
 }
 
+public enum DJTakeoverFrequency: String, CaseIterable, Codable, Identifiable, Sendable {
+    case endOfSegment
+    case everyFewTracks
+    case off
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .endOfSegment:
+            "End of Segment"
+        case .everyFewTracks:
+            "Every Few Tracks"
+        case .off:
+            "Off"
+        }
+    }
+}
+
 public struct DJVoiceConfig: Codable, Equatable, Hashable, Sendable {
     public var provider: DJVoiceProviderKind
     public var openRouterModel: String
@@ -146,13 +165,19 @@ public struct DJVoiceConfig: Codable, Equatable, Hashable, Sendable {
     public var pocketTTSModelVariant: PocketTTSModelVariant
     public var pocketTTSUseReferenceAudio: Bool
     public var pocketTTSReferenceAudioPath: String?
+    public var voiceEnabled: Bool
+    public var takeoverFrequency: DJTakeoverFrequency
+    public var autoContinueWhenQueueEnds: Bool
     public var breakSpeechMode: DJBreakSpeechMode
     public var speakChatReplies: Bool
     public var duckMusic: Bool
 
     public var interludesEnabled: Bool {
         get { breakSpeechMode.allowsMidSetInterludes }
-        set { breakSpeechMode = newValue ? .setIntrosAndInterludes : .setIntrosOnly }
+        set {
+            breakSpeechMode = newValue ? .setIntrosAndInterludes : .setIntrosOnly
+            takeoverFrequency = newValue ? .everyFewTracks : .endOfSegment
+        }
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -173,6 +198,9 @@ public struct DJVoiceConfig: Codable, Equatable, Hashable, Sendable {
         case pocketTTSModelVariant
         case pocketTTSUseReferenceAudio
         case pocketTTSReferenceAudioPath
+        case voiceEnabled
+        case takeoverFrequency
+        case autoContinueWhenQueueEnds
         case breakSpeechMode
         case interludesEnabled
         case speakChatReplies
@@ -197,7 +225,10 @@ public struct DJVoiceConfig: Codable, Equatable, Hashable, Sendable {
         pocketTTSModelVariant: PocketTTSModelVariant = .standard,
         pocketTTSUseReferenceAudio: Bool = false,
         pocketTTSReferenceAudioPath: String? = nil,
-        breakSpeechMode: DJBreakSpeechMode = .setIntrosAndInterludes,
+        voiceEnabled: Bool = true,
+        takeoverFrequency: DJTakeoverFrequency = .endOfSegment,
+        autoContinueWhenQueueEnds: Bool = true,
+        breakSpeechMode: DJBreakSpeechMode? = nil,
         speakChatReplies: Bool = true,
         duckMusic: Bool = true
     ) {
@@ -218,14 +249,32 @@ public struct DJVoiceConfig: Codable, Equatable, Hashable, Sendable {
         self.pocketTTSModelVariant = pocketTTSModelVariant
         self.pocketTTSUseReferenceAudio = pocketTTSUseReferenceAudio
         self.pocketTTSReferenceAudioPath = pocketTTSReferenceAudioPath
-        self.breakSpeechMode = breakSpeechMode
+        if let breakSpeechMode {
+            self.breakSpeechMode = breakSpeechMode
+            self.takeoverFrequency = switch breakSpeechMode {
+            case .setIntrosAndInterludes: .everyFewTracks
+            case .setIntrosOnly: .endOfSegment
+            case .none: .off
+            }
+            self.voiceEnabled = voiceEnabled && provider != .none && breakSpeechMode != .none
+        } else {
+            self.takeoverFrequency = takeoverFrequency
+            self.breakSpeechMode = switch takeoverFrequency {
+            case .endOfSegment: .setIntrosOnly
+            case .everyFewTracks: .setIntrosAndInterludes
+            case .off: .none
+            }
+            self.voiceEnabled = voiceEnabled && provider != .none
+        }
+        self.autoContinueWhenQueueEnds = autoContinueWhenQueueEnds
         self.speakChatReplies = speakChatReplies
         self.duckMusic = duckMusic
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.provider = try container.decodeIfPresent(DJVoiceProviderKind.self, forKey: .provider) ?? .openRouter
+        let decodedProvider = try container.decodeIfPresent(DJVoiceProviderKind.self, forKey: .provider) ?? .openRouter
+        self.provider = decodedProvider
         self.openRouterModel = try container.decodeIfPresent(String.self, forKey: .openRouterModel)
             ?? "fish-audio/s3-pro:free"
         self.useLLMKeyForOpenRouterVoice = try container.decodeIfPresent(Bool.self, forKey: .useLLMKeyForOpenRouterVoice) ?? true
@@ -253,10 +302,23 @@ public struct DJVoiceConfig: Codable, Equatable, Hashable, Sendable {
         self.pocketTTSReferenceAudioPath = try container.decodeIfPresent(String.self, forKey: .pocketTTSReferenceAudioPath)
         if let explicitMode = try container.decodeIfPresent(DJBreakSpeechMode.self, forKey: .breakSpeechMode) {
             self.breakSpeechMode = explicitMode
-        } else {
-            let legacyInterludes = try container.decodeIfPresent(Bool.self, forKey: .interludesEnabled) ?? true
+        } else if let legacyInterludes = try container.decodeIfPresent(Bool.self, forKey: .interludesEnabled) {
             self.breakSpeechMode = legacyInterludes ? .setIntrosAndInterludes : .setIntrosOnly
+        } else {
+            self.breakSpeechMode = .setIntrosOnly
         }
+        if let explicitTakeover = try container.decodeIfPresent(DJTakeoverFrequency.self, forKey: .takeoverFrequency) {
+            self.takeoverFrequency = explicitTakeover
+        } else {
+            self.takeoverFrequency = switch self.breakSpeechMode {
+            case .setIntrosAndInterludes: .everyFewTracks
+            case .setIntrosOnly: .endOfSegment
+            case .none: .off
+            }
+        }
+        self.voiceEnabled = try container.decodeIfPresent(Bool.self, forKey: .voiceEnabled)
+            ?? (decodedProvider != .none && self.breakSpeechMode != .none)
+        self.autoContinueWhenQueueEnds = try container.decodeIfPresent(Bool.self, forKey: .autoContinueWhenQueueEnds) ?? true
         self.speakChatReplies = try container.decodeIfPresent(Bool.self, forKey: .speakChatReplies) ?? true
         self.duckMusic = try container.decodeIfPresent(Bool.self, forKey: .duckMusic) ?? true
     }
@@ -280,6 +342,9 @@ public struct DJVoiceConfig: Codable, Equatable, Hashable, Sendable {
         try container.encode(pocketTTSModelVariant, forKey: .pocketTTSModelVariant)
         try container.encode(pocketTTSUseReferenceAudio, forKey: .pocketTTSUseReferenceAudio)
         try container.encodeIfPresent(pocketTTSReferenceAudioPath, forKey: .pocketTTSReferenceAudioPath)
+        try container.encode(voiceEnabled, forKey: .voiceEnabled)
+        try container.encode(takeoverFrequency, forKey: .takeoverFrequency)
+        try container.encode(autoContinueWhenQueueEnds, forKey: .autoContinueWhenQueueEnds)
         try container.encode(breakSpeechMode, forKey: .breakSpeechMode)
         try container.encode(speakChatReplies, forKey: .speakChatReplies)
         try container.encode(duckMusic, forKey: .duckMusic)
@@ -619,16 +684,49 @@ public struct DJSetPlan: Codable, Equatable, Sendable {
     }
 }
 
+public struct DJQueueReceipt: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let summary: String
+    public let tracksAdded: [Track]
+    public let tracksRemoved: [Track]
+    public let previousUpcoming: [QueueItem]
+    public let isAutomatic: Bool
+    public var isUndone: Bool
+    public let supportsUndo: Bool
+
+    public init(
+        id: UUID = UUID(),
+        summary: String,
+        tracksAdded: [Track] = [],
+        tracksRemoved: [Track] = [],
+        previousUpcoming: [QueueItem] = [],
+        isAutomatic: Bool = false,
+        isUndone: Bool = false,
+        supportsUndo: Bool = true
+    ) {
+        self.id = id
+        self.summary = summary
+        self.tracksAdded = tracksAdded
+        self.tracksRemoved = tracksRemoved
+        self.previousUpcoming = previousUpcoming
+        self.isAutomatic = isAutomatic
+        self.isUndone = isUndone
+        self.supportsUndo = supportsUndo
+    }
+}
+
 public struct DJChatMessage: Identifiable, Equatable, Sendable {
     public enum Role: String, Codable, Sendable {
         case user
         case assistant
+        case receipt
     }
 
     public let id: UUID
     public let role: Role
     public let text: String
     public let actionSummaries: [String]
+    public var receipt: DJQueueReceipt?
     public let timestamp: Date
 
     public init(
@@ -636,12 +734,14 @@ public struct DJChatMessage: Identifiable, Equatable, Sendable {
         role: Role,
         text: String,
         actionSummaries: [String] = [],
+        receipt: DJQueueReceipt? = nil,
         timestamp: Date = Date()
     ) {
         self.id = id
         self.role = role
         self.text = text
         self.actionSummaries = actionSummaries
+        self.receipt = receipt
         self.timestamp = timestamp
     }
 }

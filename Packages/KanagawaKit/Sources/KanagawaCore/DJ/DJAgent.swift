@@ -81,6 +81,21 @@ public struct DJAgent: Sendable {
         )
     }
 
+    public static func chatHistoryPayloads(
+        from history: [DJChatMessage],
+        limit: Int = 12
+    ) -> [[String: String]] {
+        history
+            .filter { $0.role != .receipt }
+            .suffix(max(0, limit))
+            .map { msg in
+                [
+                    "role": msg.role.rawValue,
+                    "content": msg.text
+                ]
+            }
+    }
+
     public static func formatTrackDuration(_ duration: TimeInterval?) -> String? {
         guard let duration, duration.isFinite, duration > 0 else { return nil }
         let totalSeconds = Int(duration.rounded())
@@ -441,7 +456,7 @@ public struct DJAgent: Sendable {
         - Aim for artist variety (generally at most 1-2 tracks by the same artist, or up to 3 in a 10-12 track set) while keeping a cohesive vibe.
         - Shape a natural energy arc across the set (ease in, build, peak, and breathe) instead of jumping erratically between mellow and intense tracks.
         - Skip covers, remixes, mashups, karaoke, tribute versions, UGC/unofficial reuploads, "slowed + reverb" / "sped up" / "nightcore" / "type beat" / "1 hour" edits, and AI-generated / Suno-style slop unless the user explicitly asked for them. Avoid obviously fake, gimmicky, or SEO-stuffed artist names and prefer authentic artists and official album/single releases.
-        - Keep intro_script punchy and brief (under 25 words): mention the vibe or highlight 1-2 artists, and do NOT recite the full tracklist or read every song title aloud. You may optionally use inline expression tags like [chuckle] sparingly.
+        - Keep intro_script crisp and natural (1-2 sentences max, sentence case, under 25 words): always anchor to the incoming track/vibe you are introducing (never a post-mortem on the track that just ended), and never recite full tracklists or read every song title aloud. You may optionally use inline expression tags like [chuckle] sparingly.
         """
 
         let userPrompt = """
@@ -498,7 +513,7 @@ public struct DJAgent: Sendable {
         You are Kanagawa DJ doing an optional mid-set radio break between songs.
         Decide based on the music and set vibe whether speaking actually improves the moment:
         - If the flow works better uninterrupted — e.g. ambient, instrumental, focus/study, hypnotic/deep runs, smooth club flow, or nothing fresh/meaningful to add — reply with ONLY: SKIP
-        - Otherwise return ONLY the spoken line (plain text, no quotes, no markdown): brief (1-2 short sentences, under 25 words), warm, and specific — shout out the track that just played or tee up the incoming track. Do not sound robotic or repetitive.
+        - Otherwise return ONLY the spoken line (plain text, no quotes, no markdown): brief (1-2 short sentences, under 25 words, sentence case), always anchored to the incoming track/vibe being introduced (never a post-mortem on the track that just ended). Do not sound robotic or repetitive.
         """
 
         let payload: [String: Any] = [
@@ -552,7 +567,7 @@ public struct DJAgent: Sendable {
         - Strictly avoid covers, remixes, karaoke, tribute versions, generic global chart/holiday hits, UGC, music-video rips, unofficial edits ("slowed", "sped up", "nightcore", "type beat"), and AI-generated / Suno-style slop or obviously fake/gimmicky artist names (unless explicitly requested by the user); favor official studio releases by real artists.
         - Check track durations in tool results and avoid marathon tracks (over ~12-15 minutes) unless the user explicitly asks for them.
         - For genre/scene/era requests (e.g. "new UKG", "90s shoegaze"), use search_songs or search_playlists + get_collection_tracks to pull real tracks; also use get_collection_tracks to inspect albums or mixes returned by get_home_feed.
-        - Keep your final reply short and conversational (1-2 brief sentences, under 35 words). Mention the vibe or a couple of artists rather than listing every track title you queued.
+        - Keep your final reply crisp and conversational (1-2 brief sentences, under 30 words, sentence case). Mention the incoming vibe or a couple of artists naturally rather than listing every track title; fold counts cleanly (e.g. "Swapped in 6 fresher tracks").
 
         Live Playback State:
         \(liveStateSummary)
@@ -561,11 +576,8 @@ public struct DJAgent: Sendable {
         var messages: [[String: Any]] = [
             ["role": "system", "content": systemPrompt]
         ]
-        for msg in history.suffix(12) {
-            messages.append([
-                "role": msg.role.rawValue,
-                "content": msg.text
-            ])
+        for payload in Self.chatHistoryPayloads(from: history) {
+            messages.append(payload)
         }
         messages.append([
             "role": "user",

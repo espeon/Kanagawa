@@ -9,19 +9,22 @@ public struct CoreMLBeatGridResult: Equatable, Sendable {
     public let beatOffsetSeconds: Double
     public let downbeatOffsetSeconds: Double
     public let beatsPerBar: Int
+    public let tempoDriftBPM: Double?
 
     public init(
         bpm: Double,
         confidence: Double,
         beatOffsetSeconds: Double,
         downbeatOffsetSeconds: Double,
-        beatsPerBar: Int = 4
+        beatsPerBar: Int = 4,
+        tempoDriftBPM: Double? = nil
     ) {
         self.bpm = bpm
         self.confidence = confidence
         self.beatOffsetSeconds = beatOffsetSeconds
         self.downbeatOffsetSeconds = downbeatOffsetSeconds
         self.beatsPerBar = max(2, beatsPerBar)
+        self.tempoDriftBPM = tempoDriftBPM
     }
 }
 
@@ -121,7 +124,7 @@ public actor CoreMLBeatTracker {
             }
         }
 
-        var bestResult: CoreMLBeatGridResult?
+        var candidates: [CoreMLBeatGridResult] = []
         for start in windowStarts {
             guard !Task.isCancelled else { return nil }
             let mel = Self.extractLogMelFrames(
@@ -139,11 +142,27 @@ public actor CoreMLBeatTracker {
                   candidate.confidence >= Self.minimumAcceptedConfidence else {
                 continue
             }
-            if bestResult == nil || candidate.confidence > bestResult!.confidence {
-                bestResult = candidate
-            }
+            candidates.append(candidate)
         }
-        return bestResult
+        guard let bestResult = candidates.max(by: { $0.confidence < $1.confidence }) else {
+            return nil
+        }
+        let neuralDrift: Double? = if candidates.count >= 2 {
+            {
+                let d = TrackAudioFeatures.octaveFoldedBPMDrift(from: candidates[0].bpm, to: candidates[1].bpm)
+                return d >= 0.8 ? d : 0.0
+            }()
+        } else {
+            nil
+        }
+        return CoreMLBeatGridResult(
+            bpm: bestResult.bpm,
+            confidence: bestResult.confidence,
+            beatOffsetSeconds: bestResult.beatOffsetSeconds,
+            downbeatOffsetSeconds: bestResult.downbeatOffsetSeconds,
+            beatsPerBar: bestResult.beatsPerBar,
+            tempoDriftBPM: neuralDrift
+        )
     }
 
     /// Downloads and compiles `BeatThis_small0.mlpackage` (~9 MB) in the background when no local copy exists.
@@ -622,7 +641,8 @@ extension AudioTrackAnalyzer {
                     beatConfidence: max(baseline.beatConfidence, grid.confidence),
                     beatOffsetSeconds: grid.beatOffsetSeconds,
                     downbeatOffsetSeconds: grid.downbeatOffsetSeconds,
-                    beatsPerBar: grid.beatsPerBar
+                    beatsPerBar: grid.beatsPerBar,
+                    tempoDriftBPM: grid.tempoDriftBPM
                 ),
                 true
             )

@@ -194,6 +194,14 @@ struct SettingsView: View {
                     Section("Developer Mode") {
                         Toggle("Developer Mode", isOn: $developerModeEnabled)
 
+                        if developerModeEnabled {
+                            NavigationLink {
+                                DesignStorybookView()
+                            } label: {
+                                Label("Design Storybook", systemImage: "paintpalette")
+                            }
+                        }
+
                         if scrubberEasterEggUnlocked {
                             Picker("Scrubber Style", selection: $scrubberStyleRaw) {
                                 Text("Apple").tag(ScrubberStyle.apple.rawValue)
@@ -249,9 +257,7 @@ struct SettingsView: View {
             .onChange(of: developerModeEnabled) { _, enabled in
                 guard !enabled else { return }
                 djStore.stopSession()
-                if playbackStore.activeNowPlayingMode == .dj {
-                    playbackStore.activeNowPlayingMode = .artwork
-                }
+                playbackStore.isDJPagePresented = false
                 if translationStore.config.provider == .openAI {
                     translationStore.config.provider = .apple
                 }
@@ -300,31 +306,43 @@ struct SettingsView: View {
             .last
             .map(String.init) ?? djStore.llmConfig.model
         let voiceLabel: String
-        switch djStore.voiceConfig.provider {
-        case .none:
-            voiceLabel = "Silent"
-        case .openRouter:
-            voiceLabel = "S3 Pro"
-        case .fishAudioNative:
-            voiceLabel = "Fish Native"
-        case .gradium:
-            voiceLabel = "Gradium"
-        case .inworld:
-            voiceLabel = "Inworld"
-        case .pocketTTS:
-            voiceLabel = "Pocket TTS"
+        if !djStore.voiceConfig.voiceEnabled || djStore.voiceConfig.provider == .none {
+            voiceLabel = "Voice Off"
+        } else {
+            switch djStore.voiceConfig.provider {
+            case .none:
+                voiceLabel = "Voice Off"
+            case .openRouter:
+                voiceLabel = "S3 Pro"
+            case .fishAudioNative:
+                voiceLabel = "Fish Native"
+            case .gradium:
+                voiceLabel = "Gradium"
+            case .inworld:
+                voiceLabel = "Inworld"
+            case .pocketTTS:
+                voiceLabel = "Pocket TTS"
+            }
         }
         return "\(modelName) • \(voiceLabel)"
     }
 
     private var translationSummaryText: String {
-        guard translationStore.config.isEnabled else { return "Off" }
+        let isTranslationOn = translationStore.config.isEnabled
+            && (translationStore.config.provider == .apple || developerModeEnabled)
+        let isRomanizeOn = translationStore.config.romanizeCJK
         let lang = translationStore.targetLanguageDisplayName()
-        switch translationStore.config.provider {
-        case .apple:
-            return "Apple (\(lang))"
-        case .openAI:
-            return developerModeEnabled ? "API (\(lang))" : "Off"
+        let base = translationStore.config.provider == .openAI ? "API (\(lang))" : "Apple (\(lang))"
+
+        switch (isTranslationOn, isRomanizeOn) {
+        case (false, false):
+            return "Off"
+        case (false, true):
+            return "Romanize CJK"
+        case (true, false):
+            return base
+        case (true, true):
+            return "\(base) + Romanize"
         }
     }
 

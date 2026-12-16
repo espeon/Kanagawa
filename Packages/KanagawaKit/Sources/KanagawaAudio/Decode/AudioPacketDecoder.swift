@@ -1,7 +1,7 @@
 import AudioToolbox
 @preconcurrency import AVFAudio
 import Foundation
-import Synchronization
+import os
 
 public enum AudioDecoderError: Error, LocalizedError, Sendable {
     case unsupportedInputFormat
@@ -88,7 +88,7 @@ final class CoreAudioPacketConverter: AudioPacketDecoder {
             throw AudioDecoderError.conversionFailed("Could not allocate PCM buffer.")
         }
 
-        let fed = Mutex(false)
+        let fed = OSAllocatedUnfairLock(initialState: false)
         var conversionError: NSError?
         let status = converter.convert(to: pcm, error: &conversionError) { _, outStatus in
             let alreadyFed = fed.withLock { state -> Bool in

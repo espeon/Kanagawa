@@ -19,6 +19,7 @@ public enum LyricsTranslationProvider: String, CaseIterable, Codable, Identifiab
 
 public struct LyricsTranslationConfig: Codable, Equatable, Hashable, Sendable {
     public var isEnabled: Bool
+    public var romanizeCJK: Bool
     public var provider: LyricsTranslationProvider
     public var targetLanguageCode: String
     public var apiEndpoint: String
@@ -30,12 +31,14 @@ public struct LyricsTranslationConfig: Codable, Equatable, Hashable, Sendable {
 
     public init(
         isEnabled: Bool = false,
+        romanizeCJK: Bool = false,
         provider: LyricsTranslationProvider = .apple,
         targetLanguageCode: String = LyricsTranslationConfig.defaultTargetLanguageCode,
         apiEndpoint: String = OpenAICompatibleLyricsTranslator.openRouterEndpoint,
         model: String = OpenAICompatibleLyricsTranslator.defaultModel
     ) {
         self.isEnabled = isEnabled
+        self.romanizeCJK = romanizeCJK
         self.provider = provider
         self.targetLanguageCode = targetLanguageCode
         self.apiEndpoint = apiEndpoint
@@ -45,6 +48,7 @@ public struct LyricsTranslationConfig: Codable, Equatable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false
+        self.romanizeCJK = try container.decodeIfPresent(Bool.self, forKey: .romanizeCJK) ?? false
         self.provider = try container.decodeIfPresent(LyricsTranslationProvider.self, forKey: .provider) ?? .apple
         self.targetLanguageCode = try container.decodeIfPresent(String.self, forKey: .targetLanguageCode)
             ?? Self.defaultTargetLanguageCode
@@ -52,6 +56,16 @@ public struct LyricsTranslationConfig: Codable, Equatable, Hashable, Sendable {
             ?? OpenAICompatibleLyricsTranslator.openRouterEndpoint
         self.model = try container.decodeIfPresent(String.self, forKey: .model)
             ?? OpenAICompatibleLyricsTranslator.defaultModel
+    }
+}
+
+public struct LyricsTranslatedLine: Equatable, Sendable {
+    public let translation: String
+    public let romanization: String?
+
+    public init(translation: String, romanization: String? = nil) {
+        self.translation = translation
+        self.romanization = romanization
     }
 }
 
@@ -144,6 +158,22 @@ public struct OpenAICompatibleLyricsTranslator: Sendable {
     - For mixed-language lines, translate only the non-target-language parts into a natural line in the target language.
     """
 
+    private static let systemPromptWithRomanization = """
+    You translate song lyrics into the requested target language and provide phonetic romanization for CJK lyrics for synchronized display.
+    Input is a JSON array of objects: [{"i": 0, "text": "..."}].
+    Return ONLY raw valid JSON (no markdown fences, no commentary) matching:
+    {"translations": [{"i": 0, "t": "...", "r": "..."}]}
+
+    Rules:
+    - Output MUST contain every input index "i" in exact order, with count equal to the input array length.
+    - Read the full lyrics for context, preserving tone, emotion, and natural phrasing.
+    - If one sentence spans multiple lines, distribute the natural translation across those same line indices; never merge, split, or duplicate meaning across lines.
+    - Translate identical repeated lines (e.g. choruses) consistently unless context changes the meaning.
+    - Return "" for "t" ONLY if the line is empty, purely instrumental/symbols (e.g. "♪"), section labels (e.g. "[Chorus]"), or already 100% in the target language.
+    - For mixed-language lines, translate only the non-target-language parts into a natural line in the target language.
+    - For "r", provide natural space-separated phonetic romanization ONLY if the line contains Chinese, Japanese, or Korean characters (Hepburn romaji for Japanese, Pinyin with tone marks for Chinese, Revised Romanization for Korean, preserving any inline English/Latin words verbatim); otherwise return "".
+    """
+
     private let session: URLSession
 
     public init(session: URLSession = .shared) {
@@ -179,6 +209,14 @@ public struct OpenAICompatibleLyricsTranslator: Sendable {
     }
 
     public static func parseTranslationsResponse(_ content: String, expectedCount: Int) throws -> [String] {
+        let results = try parseTranslatedLinesResponse(content, expectedCount: expectedCount)
+        return results.map(\.translation)
+    }
+
+    public static func parseTranslatedLinesResponse(
+        _ content: String,
+        expectedCount: Int
+    ) throws -> [LyricsTranslatedLine] {
         var cleaned = content.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.hasPrefix("```") {
             if let firstNewline = cleaned.firstIndex(of: "\n") {
@@ -223,7 +261,7 @@ public struct OpenAICompatibleLyricsTranslator: Sendable {
         guard parsed.count == expectedCount else {
             throw LyricsTranslationError.lineCountMismatch(expected: expectedCount, actual: parsed.count)
         }
-        return parsed
+        return parsed.map { LyricsTranslatedLine(translation: $0, romanization: nil) }
     }
 
     private static func sliceJSONPayload(from text: String) -> String? {
@@ -246,11 +284,11 @@ public struct OpenAICompatibleLyricsTranslator: Sendable {
     private static func mapIndexedTranslations(
         _ items: [[String: Any]],
         expectedCount: Int
-    ) throws -> [String] {
+    ) throws -> [LyricsTranslatedLine] {
         guard items.count == expectedCount else {
             throw LyricsTranslationError.lineCountMismatch(expected: expectedCount, actual: items.count)
         }
-        var byIndex: [Int: String] = [:]
+        var byIndex: [Int: LyricsTranslatedLine] = [:]
         byIndex.reserveCapacity(expectedCount)
         for item in items {
             guard let idx = item["i"] as? Int,
@@ -259,7 +297,8 @@ public struct OpenAICompatibleLyricsTranslator: Sendable {
                   let translated = (item["t"] as? String) ?? (item["text"] as? String) else {
                 throw LyricsTranslationError.invalidResponse
             }
-            byIndex[idx] = translated
+            let romanization = (item["r"] as? String) ?? (item["romanization"] as? String)
+            byIndex[idx] = LyricsTranslatedLine(translation: translated, romanization: romanization)
         }
         return (0..<expectedCount).map { byIndex[$0]! }
     }
@@ -291,6 +330,29 @@ public struct OpenAICompatibleLyricsTranslator: Sendable {
         endpoint: String,
         model: String
     ) async throws -> [String] {
+        let detailed = try await translateDetailed(
+            lines: lines,
+            targetLanguageName: targetLanguageName,
+            trackTitle: trackTitle,
+            trackArtist: trackArtist,
+            includeRomanization: false,
+            apiKey: apiKey,
+            endpoint: endpoint,
+            model: model
+        )
+        return detailed.map(\.translation)
+    }
+
+    public func translateDetailed(
+        lines: [String],
+        targetLanguageName: String,
+        trackTitle: String?,
+        trackArtist: String?,
+        includeRomanization: Bool,
+        apiKey: String,
+        endpoint: String,
+        model: String
+    ) async throws -> [LyricsTranslatedLine] {
         guard !lines.isEmpty else { return [] }
 
         let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -326,11 +388,13 @@ public struct OpenAICompatibleLyricsTranslator: Sendable {
         \(linesJSON)
         """
 
+        let prompt = includeRomanization ? Self.systemPromptWithRomanization : Self.systemPrompt
+
         let body: [String: Any] = [
             "model": trimmedModel,
             "temperature": 0.2,
             "messages": [
-                ["role": "system", "content": Self.systemPrompt],
+                ["role": "system", "content": prompt],
                 ["role": "user", "content": userPrompt]
             ]
         ]
@@ -366,6 +430,6 @@ public struct OpenAICompatibleLyricsTranslator: Sendable {
             throw LyricsTranslationError.invalidResponse
         }
 
-        return try Self.parseTranslationsResponse(content, expectedCount: lines.count)
+        return try Self.parseTranslatedLinesResponse(content, expectedCount: lines.count)
     }
 }

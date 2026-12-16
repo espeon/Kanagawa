@@ -45,4 +45,38 @@ public enum KanagawaShaders {
             .float(edgeWidthPixels)
         )
     }
+
+    public static func djRingDispersion(
+        size: CGSize,
+        time: TimeInterval,
+        intensity: Double,
+        outerTint: Color = Color(white: 0.72),
+        innerTint: Color = .white,
+        sharpness: Double = 0.6
+    ) -> Shader {
+        ShaderLibrary.bundle(.module).djRingDispersion(
+            .float2(size),
+            .float(time),
+            .float(intensity),
+            .color(outerTint),
+            .color(innerTint),
+            .float(sharpness)
+        )
+    }
+
+    public static func djArtworkShockwave(
+        size: CGSize,
+        ringCenter: CGPoint,
+        ringRadius: CGFloat,
+        time: TimeInterval,
+        intensity: Double
+    ) -> Shader {
+        ShaderLibrary.bundle(.module).djArtworkShockwave(
+            .float2(size),
+            .float2(ringCenter),
+            .float(ringRadius),
+            .float(time),
+            .float(intensity)
+        )
+    }
 }

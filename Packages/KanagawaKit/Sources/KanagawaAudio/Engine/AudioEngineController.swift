@@ -24,6 +24,8 @@ final class AudioEngineController: @unchecked Sendable {
     private let deckEQB = AVAudioUnitEQ(numberOfBands: 4)
     private let deckDelayA = AVAudioUnitDelay()
     private let deckDelayB = AVAudioUnitDelay()
+    private let deckReverbA = AVAudioUnitReverb()
+    private let deckReverbB = AVAudioUnitReverb()
     private let deckMixer = AVAudioMixerNode()
     private let eqNode = AVAudioUnitEQ(numberOfBands: 10)
     private let voiceNode = AVAudioPlayerNode()
@@ -39,6 +41,8 @@ final class AudioEngineController: @unchecked Sendable {
     private var configChangeObserver: (any NSObjectProtocol)?
     private var voiceContinuation: CheckedContinuation<Void, Never>?
     private var voiceGeneration = UUID()
+    private var voiceMeterTimer: DispatchSourceTimer?
+    private var voiceLevelHandler: (@Sendable (Double) -> Void)?
 
     private static let eqFrequencies: [Float] = [
         32, 64, 125, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000
@@ -97,6 +101,10 @@ final class AudioEngineController: @unchecked Sendable {
         deck == .a ? deckDelayA : deckDelayB
     }
 
+    private func deckReverbNode(for deck: DeckID) -> AVAudioUnitReverb {
+        deck == .a ? deckReverbA : deckReverbB
+    }
+
     static func equalPowerGains(progress: Float) -> (outgoing: Float, incoming: Float) {
         let t = min(max(progress, 0), 1)
         let angle = t * (.pi / 2.0)
@@ -138,15 +146,24 @@ final class AudioEngineController: @unchecked Sendable {
         }
     }
 
+    private func updateTimePitchBypassLocked(_ timePitch: AVAudioUnitTimePitch) {
+        let atUnity = abs(timePitch.rate - 1.0) < 0.0005 && abs(timePitch.pitch) < 0.5
+        timePitch.bypass = atUnity
+    }
+
     func setDeckPlaybackRate(_ rate: Float, on deck: DeckID) {
         audioQueue.async {
-            self.timePitchNode(for: deck).rate = min(max(rate, 0.50), 1.16)
+            let tp = self.timePitchNode(for: deck)
+            tp.rate = min(max(rate, 0.50), 1.18)
+            self.updateTimePitchBypassLocked(tp)
         }
     }
 
     func setDeckPitchCents(_ cents: Float, on deck: DeckID) {
         audioQueue.async {
-            self.timePitchNode(for: deck).pitch = min(max(cents, -2400.0), 1200.0)
+            let tp = self.timePitchNode(for: deck)
+            tp.pitch = min(max(cents, -2400.0), 1200.0)
+            self.updateTimePitchBypassLocked(tp)
         }
     }
 
@@ -178,7 +195,7 @@ final class AudioEngineController: @unchecked Sendable {
         audioQueue.async {
             let band = self.deckEQNode(for: deck).bands[3]
             if let frequencyHz {
-                band.frequency = min(max(frequencyHz, 400.0), 20_000.0)
+                band.frequency = min(max(frequencyHz, 260.0), 20_000.0)
                 band.bypass = false
             } else {
                 band.bypass = true
@@ -193,11 +210,26 @@ final class AudioEngineController: @unchecked Sendable {
                 delay.wetDryMix = 0
                 delay.bypass = true
             } else {
+                let clampedWet = min(max(wetDryMix, 0.0), 60.0)
+                let intensity = min(max((clampedWet - 10.0) / 45.0, 0.0), 1.0)
                 delay.delayTime = min(max(delayTime, 0.1), 1.0)
-                delay.feedback = 34.0
-                delay.lowPassCutoff = 2_800.0
-                delay.wetDryMix = min(max(wetDryMix, 0.0), 40.0)
+                delay.feedback = 38.0 + 14.0 * intensity
+                delay.lowPassCutoff = 3_000.0 + 1_200.0 * intensity
+                delay.wetDryMix = clampedWet
                 delay.bypass = false
+            }
+        }
+    }
+
+    func setDeckReverb(wetDryMix: Float, on deck: DeckID) {
+        audioQueue.async {
+            let reverb = self.deckReverbNode(for: deck)
+            if wetDryMix <= 0.1 {
+                reverb.wetDryMix = 0
+                reverb.bypass = true
+            } else {
+                reverb.wetDryMix = min(max(wetDryMix, 0.0), 45.0)
+                reverb.bypass = false
             }
         }
     }
@@ -212,15 +244,24 @@ final class AudioEngineController: @unchecked Sendable {
         let timePitch = timePitchNode(for: deck)
         timePitch.rate = 1.0
         timePitch.pitch = 0.0
+        timePitch.bypass = true
+        timePitch.reset()
         let eq = deckEQNode(for: deck)
         eq.bands[0].gain = 0.0
         eq.bands[1].gain = 0.0
+        eq.bands[2].frequency = 25.0
         eq.bands[2].bypass = true
+        eq.bands[3].frequency = 18_000.0
         eq.bands[3].bypass = true
+        eq.reset()
         let delay = deckDelayNode(for: deck)
         delay.wetDryMix = 0
         delay.bypass = true
         delay.reset()
+        let reverb = deckReverbNode(for: deck)
+        reverb.wetDryMix = 0
+        reverb.bypass = true
+        reverb.reset()
         deckFadeGain[deck] = 1.0
         updateDeckVolumeLocked(deck)
     }
@@ -264,9 +305,15 @@ final class AudioEngineController: @unchecked Sendable {
         }
     }
 
-    func playVoiceAudio(data: Data, duckMusic: Bool) async throws {
+    func playVoiceAudio(
+        data: Data,
+        duckMusic: Bool,
+        onLevel: (@Sendable (Double) -> Void)? = nil
+    ) async throws {
         let pcmBuffer = try decodeVoiceDataToEngineFormat(data)
         try Task.checkCancellation()
+        let hopSeconds = 1.0 / 30.0
+        let envelope = onLevel != nil ? Self.voiceLevelEnvelope(from: pcmBuffer, hopSeconds: hopSeconds) : []
 
         final class ErrorBox: @unchecked Sendable {
             var error: Error?
@@ -292,6 +339,7 @@ final class AudioEngineController: @unchecked Sendable {
                     let generation = UUID()
                     self.voiceGeneration = generation
                     self.voiceContinuation = continuation
+                    self.voiceLevelHandler = onLevel
                     self.deckMixer.outputVolume = duckMusic ? 0.2 : 1.0
 
                     self.voiceNode.scheduleBuffer(
@@ -307,6 +355,29 @@ final class AudioEngineController: @unchecked Sendable {
                         }
                     }
                     self.voiceNode.play()
+
+                    if let onLevel, !envelope.isEmpty {
+                        let sampleRate = max(pcmBuffer.format.sampleRate, 1)
+                        var smoothed: Float = 0
+                        let timer = DispatchSource.makeTimerSource(queue: self.audioQueue)
+                        timer.schedule(deadline: .now(), repeating: .milliseconds(33))
+                        timer.setEventHandler { [weak self] in
+                            guard let self, self.voiceGeneration == generation else { return }
+                            let sampleTime: Double = if let nodeTime = self.voiceNode.lastRenderTime,
+                                                        let playerTime = self.voiceNode.playerTime(forNodeTime: nodeTime) {
+                                max(0, Double(playerTime.sampleTime))
+                            } else {
+                                0
+                            }
+                            let idx = min(envelope.count - 1, max(0, Int((sampleTime / sampleRate) / hopSeconds)))
+                            let target = envelope[idx]
+                            let coeff: Float = target > smoothed ? 0.58 : 0.22
+                            smoothed += (target - smoothed) * coeff
+                            onLevel(Double(smoothed))
+                        }
+                        self.voiceMeterTimer = timer
+                        timer.resume()
+                    }
                 }
             }
         } onCancel: {
@@ -324,8 +395,19 @@ final class AudioEngineController: @unchecked Sendable {
         }
     }
 
+    func setVoiceDucking(_ ducked: Bool) {
+        audioQueue.async {
+            self.deckMixer.outputVolume = ducked ? 0.25 : 1.0
+        }
+    }
+
     private func finishVoicePlaybackLocked() {
         voiceGeneration = UUID()
+        voiceMeterTimer?.cancel()
+        voiceMeterTimer = nil
+        let levelHandler = voiceLevelHandler
+        voiceLevelHandler = nil
+        levelHandler?(0)
         voiceNode.stop()
         deckMixer.outputVolume = 1.0
         let pending = voiceContinuation
@@ -409,6 +491,41 @@ final class AudioEngineController: @unchecked Sendable {
         }
         Self.normalizeVoicePCMBuffer(outputBuffer)
         return outputBuffer
+    }
+
+    static func voiceLevelEnvelope(
+        from buffer: AVAudioPCMBuffer,
+        hopSeconds: Double = 1.0 / 30.0
+    ) -> [Float] {
+        let frameCount = Int(buffer.frameLength)
+        let channelCount = Int(buffer.format.channelCount)
+        let sampleRate = buffer.format.sampleRate
+        guard frameCount > 0, channelCount > 0, sampleRate > 0, let channelData = buffer.floatChannelData else {
+            return []
+        }
+
+        let framesPerBucket = max(128, Int((sampleRate * hopSeconds).rounded()))
+        let bucketCount = max(1, (frameCount + framesPerBucket - 1) / framesPerBucket)
+        var result = [Float]()
+        result.reserveCapacity(bucketCount)
+
+        let samples = channelData[0]
+        var start = 0
+        while start < frameCount {
+            let end = min(frameCount, start + framesPerBucket)
+            let count = end - start
+            var sumSq: Double = 0
+            for i in start..<end {
+                let s = samples[i]
+                sumSq += Double(s * s)
+            }
+            let rms = Float(sqrt(sumSq / Double(max(count, 1))))
+            let db = rms > 1e-6 ? 20.0 * log10(rms) : -80.0
+            let normalized = min(max((db + 36.0) / 28.0, 0.0), 1.0)
+            result.append(pow(normalized, 0.85))
+            start = end
+        }
+        return result
     }
 
     static func normalizeVoicePCMBuffer(
@@ -542,6 +659,7 @@ final class AudioEngineController: @unchecked Sendable {
         for tp in [timePitchA, timePitchB] {
             tp.rate = 1.0
             tp.pitch = 0.0
+            tp.bypass = true
         }
         for deckEQ in [deckEQA, deckEQB] {
             deckEQ.bypass = false
@@ -575,6 +693,11 @@ final class AudioEngineController: @unchecked Sendable {
             delay.wetDryMix = 0.0
             delay.bypass = true
         }
+        for reverb in [deckReverbA, deckReverbB] {
+            reverb.loadFactoryPreset(.largeHall)
+            reverb.wetDryMix = 0.0
+            reverb.bypass = true
+        }
 
         eqNode.bypass = true
         for (index, freq) in Self.eqFrequencies.enumerated() {
@@ -605,6 +728,36 @@ final class AudioEngineController: @unchecked Sendable {
         }
     }
 
+    func deckMixStateForTesting(_ deck: DeckID) -> (
+        rate: Float,
+        pitch: Float,
+        timePitchBypass: Bool,
+        highPassHz: Float,
+        highPassBypass: Bool,
+        lowPassHz: Float,
+        lowPassBypass: Bool,
+        delayBypass: Bool,
+        reverbBypass: Bool
+    ) {
+        audioQueue.sync {
+            let tp = timePitchNode(for: deck)
+            let eq = deckEQNode(for: deck)
+            let delay = deckDelayNode(for: deck)
+            let reverb = deckReverbNode(for: deck)
+            return (
+                tp.rate,
+                tp.pitch,
+                tp.bypass,
+                eq.bands[2].frequency,
+                eq.bands[2].bypass,
+                eq.bands[3].frequency,
+                eq.bands[3].bypass,
+                delay.bypass,
+                reverb.bypass
+            )
+        }
+    }
+
     var graphMaximumFramesPerSlice: [AUAudioFrameCount] {
         audioQueue.sync {
             [
@@ -619,6 +772,8 @@ final class AudioEngineController: @unchecked Sendable {
                 deckEQB.auAudioUnit.maximumFramesToRender,
                 deckDelayA.auAudioUnit.maximumFramesToRender,
                 deckDelayB.auAudioUnit.maximumFramesToRender,
+                deckReverbA.auAudioUnit.maximumFramesToRender,
+                deckReverbB.auAudioUnit.maximumFramesToRender,
                 timePitchA.auAudioUnit.maximumFramesToRender,
                 timePitchB.auAudioUnit.maximumFramesToRender
             ]
@@ -639,6 +794,8 @@ final class AudioEngineController: @unchecked Sendable {
             deckEQB,
             deckDelayA,
             deckDelayB,
+            deckReverbA,
+            deckReverbB,
             timePitchA,
             timePitchB,
             deckA,
@@ -692,6 +849,8 @@ final class AudioEngineController: @unchecked Sendable {
         engine.attach(deckEQB)
         engine.attach(deckDelayA)
         engine.attach(deckDelayB)
+        engine.attach(deckReverbA)
+        engine.attach(deckReverbB)
         engine.attach(deckMixer)
         engine.attach(eqNode)
         engine.attach(voiceNode)
@@ -702,11 +861,13 @@ final class AudioEngineController: @unchecked Sendable {
         engine.connect(deckA, to: timePitchA, format: format)
         engine.connect(timePitchA, to: deckEQA, format: format)
         engine.connect(deckEQA, to: deckDelayA, format: format)
-        engine.connect(deckDelayA, to: deckMixer, format: format)
+        engine.connect(deckDelayA, to: deckReverbA, format: format)
+        engine.connect(deckReverbA, to: deckMixer, format: format)
         engine.connect(deckB, to: timePitchB, format: format)
         engine.connect(timePitchB, to: deckEQB, format: format)
         engine.connect(deckEQB, to: deckDelayB, format: format)
-        engine.connect(deckDelayB, to: deckMixer, format: format)
+        engine.connect(deckDelayB, to: deckReverbB, format: format)
+        engine.connect(deckReverbB, to: deckMixer, format: format)
         engine.connect(deckMixer, to: eqNode, format: format)
         engine.connect(eqNode, to: voiceMixer, format: format)
         engine.connect(voiceNode, to: voiceCompressorNode, format: format)

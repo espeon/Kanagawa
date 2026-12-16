@@ -142,7 +142,9 @@ struct MacMainView: View {
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("kanagawa.openDJInspector"))) { _ in
             guard developerModeEnabled else { return }
             if playbackStore.isNowPlayingPresented {
-                playbackStore.activeNowPlayingMode = .dj
+                withAnimation(.snappy(duration: 0.28)) {
+                    playbackStore.isDJPagePresented = true
+                }
             } else {
                 withAnimation(.snappy(duration: 0.2)) {
                     inspectorMode = .dj
@@ -352,6 +354,7 @@ struct MacMainView: View {
                             currentTime: playbackStore.playbackState.position,
                             isPlaying: playbackStore.playbackState.isPlaying,
                             attributionText: result.source.attributionText,
+                            romanizations: translationStore.syncedRomanizations(for: trackID),
                             translations: translationStore.syncedTranslations(for: trackID),
                             onTapLine: { line in
                                 playbackStore.seek(to: line.startTime)
@@ -360,20 +363,21 @@ struct MacMainView: View {
                     } else {
                         ScrollView(showsIndicators: false) {
                             VStack(alignment: .leading, spacing: 16) {
-                                Text(result.plainText)
-                                    .font(.title2.weight(.bold))
-                                    .lineSpacing(8)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                                if let translatedPlain = translationStore.plainTranslation(for: trackID),
-                                   !translatedPlain.isEmpty {
-                                    Divider()
-                                    Text(translatedPlain)
-                                        .font(.body.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                        .lineSpacing(6)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
+                                PlainLyricsView(
+                                    plainText: result.plainText,
+                                    romanizations: translationStore.plainLineRomanizations(for: trackID),
+                                    translations: translationStore.plainLineTranslations(for: trackID),
+                                    originalFont: .title2.weight(.bold),
+                                    originalLineSpacing: 8,
+                                    originalColor: .primary,
+                                    romanizationFont: .subheadline.weight(.medium),
+                                    romanizationColor: .secondary.opacity(0.85),
+                                    translationFont: .body.weight(.medium),
+                                    translationColor: .secondary,
+                                    translationLineSpacing: 6,
+                                    stanzaSpacing: 12,
+                                    lineStackSpacing: 10
+                                )
 
                                 if let error = translationStore.lastErrorMessage, translationStore.config.isEnabled {
                                     Text(error)
@@ -408,14 +412,14 @@ struct MacMainView: View {
                             Image(systemName: "translate")
                                 .font(.system(size: 10.5, weight: .medium))
                         }
-                        Text(translationStore.config.isEnabled ? "Translated" : "Translate")
+                        Text(macTranslateBadgeText)
                             .font(.system(size: 10.5, weight: .medium))
                     }
                     .padding(.horizontal, 6.5)
                     .padding(.vertical, 3)
-                    .foregroundStyle(translationStore.config.isEnabled ? Color.accentColor : .secondary)
+                    .foregroundStyle(translationStore.isAnyLyricsAssistActive ? Color.accentColor : .secondary)
                     .glassEffect(.regular, in: .capsule)
-                    .opacity(translationStore.config.isEnabled ? 0.72 : 0.56)
+                    .opacity(translationStore.isAnyLyricsAssistActive ? 0.72 : 0.56)
                 }
                 .buttonStyle(.plain)
                 .fixedSize()
@@ -427,22 +431,12 @@ struct MacMainView: View {
                         }
                 )
                 .popover(isPresented: $isLanguagePopoverPresented, arrowEdge: .top) {
-                    macLanguagePopoverContent
+                    LyricsTranslationPopoverContent {
+                        isLanguagePopoverPresented = false
+                    }
                 }
                 .contextMenu {
-                    Section("Target Language") {
-                        ForEach(LyricsTranslationStore.supportedLanguages) { lang in
-                            Button {
-                                translationStore.selectTargetLanguage(lang.code)
-                            } label: {
-                                if lang.code == translationStore.config.targetLanguageCode {
-                                    Label(lang.label, systemImage: "checkmark")
-                                } else {
-                                    Text(lang.label)
-                                }
-                            }
-                        }
-                    }
+                    LyricsTranslationMenuContent()
                 }
                 .padding(.top, 10)
                 .padding(.trailing, 18)
@@ -456,39 +450,14 @@ struct MacMainView: View {
         }
     }
 
-    private var macLanguagePopoverContent: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Target Language")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 4)
-
-                ForEach(LyricsTranslationStore.supportedLanguages) { lang in
-                    Button {
-                        translationStore.selectTargetLanguage(lang.code)
-                        isLanguagePopoverPresented = false
-                    } label: {
-                        HStack {
-                            Text(lang.label)
-                            Spacer()
-                            if lang.code == translationStore.config.targetLanguageCode {
-                                Image(systemName: "checkmark")
-                                    .foregroundStyle(Color.accentColor)
-                            }
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(8)
+    private var macTranslateBadgeText: String {
+        if translationStore.config.isEnabled {
+            return "Translated"
         }
-        .frame(width: 210)
-        .frame(maxHeight: 280)
+        if translationStore.config.romanizeCJK {
+            return "Romanized"
+        }
+        return "Translate"
     }
 
     private func openArtist(for track: Track) {
