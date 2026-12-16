@@ -234,14 +234,14 @@ import Testing
 
     let swapStart = DJTransitionPlanner.bassSwapGains(progress: 0.0, mode: .harmonicBeatBlend)
     #expect(swapStart.outgoingLowDb == 0)
-    #expect(swapStart.incomingLowDb == -18)
+    #expect(swapStart.incomingLowDb == -20)
 
-    let swapMid = DJTransitionPlanner.bassSwapGains(progress: 0.525, mode: .harmonicBeatBlend)
-    #expect(abs(swapMid.outgoingLowDb - (-9.0)) < 0.05)
-    #expect(abs(swapMid.incomingLowDb - (-9.0)) < 0.05)
+    let swapMid = DJTransitionPlanner.bassSwapGains(progress: 0.50, mode: .harmonicBeatBlend)
+    #expect(abs(swapMid.outgoingLowDb - (-10.0)) < 0.05)
+    #expect(abs(swapMid.incomingLowDb - (-10.0)) < 0.05)
 
     let swapEnd = DJTransitionPlanner.bassSwapGains(progress: 1.0, mode: .harmonicBeatBlend)
-    #expect(swapEnd.outgoingLowDb == -18)
+    #expect(swapEnd.outgoingLowDb == -20)
     #expect(swapEnd.incomingLowDb == 0)
 }
 
@@ -837,6 +837,11 @@ import Testing
     #expect(decoded.downbeatOffsetSeconds == 0)
     #expect(decoded.introVocalPresence == 0)
     #expect(decoded.naturalFadeInSeconds == 0)
+    #expect(decoded.bodyRMSDB == -18.0)
+    #expect(decoded.bodyLowFlux == 0)
+    #expect(decoded.mixOutSeconds == 0)
+    #expect(decoded.naturalFadeOutSeconds == 0)
+    #expect(decoded.outroKind == .none)
 }
 
 @Test func naturalFadeInAndFadeOutDetectionAvoidsDoubleFading() {
@@ -922,4 +927,330 @@ import Testing
     let frameAtEnd = DJTransitionPlanner.mixFrame(progress: 1.0, plan: plan)
     #expect(frameAtEnd.outgoingGain == 0.0)
     #expect(frameAtEnd.incomingGain == 1.0)
+}
+
+@Test func outroDetectorHandlesGradualFadePreOutroDipAndLeakyHysteresis() {
+    let dur: TimeInterval = 180.0
+    let step: TimeInterval = 0.02
+
+    // 1. Gradual ~0.42 dB/s studio fade-out at 20ms packet cadence survives a T-35s..T-32s bridge dip.
+    var fadeDetector = OutroSilenceDetector()
+    var t = 15.0
+    while t < dur - 35.0 {
+        fadeDetector.observe(ptsSeconds: t, bufferDuration: step, rmsDB: -12.0, trackDuration: dur, lowBandPulse: 0.12)
+        t += step
+    }
+    // 3-second quiet breakdown right before T-32s must not overwrite body baseline at 50 Hz.
+    while t < dur - 32.0 {
+        fadeDetector.observe(ptsSeconds: t, bufferDuration: step, rmsDB: -26.0, trackDuration: dur, lowBandPulse: 0.01)
+        t += step
+    }
+    // Silence gap also ignored.
+    fadeDetector.observe(ptsSeconds: dur - 33.0, bufferDuration: 0.5, rmsDB: -70.0, trackDuration: dur, lowBandPulse: 0.0)
+
+    // Gradual studio fade from -12.8 dB down at ~0.45 dB/s starting at T-18s (sec 162..176).
+    t = 162.0
+    while t <= 176.0 {
+        let elapsed = t - 162.0
+        let ripple = sin(elapsed * 5.0) * 0.15
+        let db = Float(-12.8 - 0.45 * elapsed + ripple)
+        fadeDetector.observe(ptsSeconds: t, bufferDuration: step, rmsDB: db, trackDuration: dur, lowBandPulse: 0.08)
+        t += step
+    }
+    #expect(fadeDetector.detectedOutroKind == .naturalFadeOut)
+    if let start = fadeDetector.detectedOutroStart {
+        #expect(start >= 162.0 && start <= 166.0)
+    }
+
+    // 2. Same pre-outro dip does not starve beatless outro detection, and a single transient doesn't wipe run duration.
+    var beatlessDetector = OutroSilenceDetector()
+    t = 15.0
+    while t < dur - 35.0 {
+        beatlessDetector.observe(ptsSeconds: t, bufferDuration: step, rmsDB: -12.0, trackDuration: dur, lowBandPulse: 0.12)
+        t += step
+    }
+    while t < dur - 32.0 {
+        beatlessDetector.observe(ptsSeconds: t, bufferDuration: step, rmsDB: -24.0, trackDuration: dur, lowBandPulse: 0.01)
+        t += step
+    }
+
+    // Accumulate 2.0s beatless -> 1 transient noisy packet (0.04) -> resume beatless: still triggers cleanly!
+    t = 155.0
+    while t < 157.0 {
+        beatlessDetector.observe(ptsSeconds: t, bufferDuration: 0.25, rmsDB: -15.0, trackDuration: dur, lowBandPulse: 0.01)
+        t += 0.25
+    }
+    #expect(beatlessDetector.detectedOutroStart == nil)
+    beatlessDetector.observe(ptsSeconds: 157.0, bufferDuration: 0.05, rmsDB: -15.0, trackDuration: dur, lowBandPulse: 0.04)
+    beatlessDetector.observe(ptsSeconds: 157.05, bufferDuration: 0.35, rmsDB: -15.0, trackDuration: dur, lowBandPulse: 0.01)
+    beatlessDetector.observe(ptsSeconds: 157.4, bufferDuration: 0.35, rmsDB: -15.0, trackDuration: dur, lowBandPulse: 0.01)
+    #expect(beatlessDetector.detectedOutroKind == .beatless)
+    #expect(beatlessDetector.detectedOutroStart == 155.0)
+
+    // Sustained strong kick pulse returns -> resets.
+    beatlessDetector.observe(ptsSeconds: 158.0, bufferDuration: 0.5, rmsDB: -13.0, trackDuration: dur, lowBandPulse: 0.10)
+    #expect(beatlessDetector.detectedOutroStart == nil)
+    #expect(beatlessDetector.detectedOutroKind == .none)
+}
+
+@Test func audioTrackAnalyzerAnalyzeTailDetectsGradualFadeBeatlessAndHeadAnchoredBaseline() {
+    let sampleRate = 24_000.0
+    let totalTrackDuration = 180.0
+    let tailDuration = 64.0
+    let tailStart = totalTrackDuration - tailDuration // 116s
+
+    // Analyze a steady 32s head segment using the same synth parameters so head.bodyRMSDB & head.bodyLowFlux are real.
+    func makeSamples(
+        duration: Double,
+        bodyAmp: Double,
+        anchorQuietUntil: Double = 0,
+        beatlessAfter: Double? = nil,
+        fadeStart: Double? = nil,
+        fadeRateDBPerSec: Double = 0.55
+    ) -> [Float] {
+        let count = Int(sampleRate * duration)
+        var samples = [Float](repeating: 0, count: count)
+        for i in 0..<count {
+            let t = Double(i) / sampleRate
+            let inAnchorDip = t < anchorQuietUntil
+            let rawAmp = inAnchorDip ? bodyAmp * 0.15 : bodyAmp
+            let envDB: Double = if let fs = fadeStart, t >= fs {
+                -(fadeRateDBPerSec * (t - fs))
+            } else {
+                0
+            }
+            let gain = rawAmp * pow(10.0, envDB / 20.0)
+            let pad = sin(2.0 * Double.pi * 261.63 * t) * 0.35 * gain
+            samples[i] = Float(pad)
+        }
+
+        // Inject 120 BPM low-band kicks where not quiet and not beatless.
+        var beatTime = 0.0
+        let burstCount = Int(0.06 * sampleRate)
+        while beatTime < duration - 0.1 {
+            let keepKick = beatTime >= anchorQuietUntil && (beatlessAfter == nil || beatTime < beatlessAfter!)
+            if keepKick {
+                let startIdx = Int(beatTime * sampleRate)
+                let envDB: Double = if let fs = fadeStart, beatTime >= fs {
+                    -(fadeRateDBPerSec * (beatTime - fs))
+                } else {
+                    0
+                }
+                let kickGain = bodyAmp * pow(10.0, envDB / 20.0) * 0.9
+                for k in 0..<burstCount where startIdx + k < count {
+                    let dt = Double(k) / sampleRate
+                    let decay = exp(-dt * 40.0)
+                    let freq = 60.0 + 70.0 * exp(-dt * 50.0)
+                    samples[startIdx + k] += Float(kickGain * decay * sin(2.0 * Double.pi * freq * dt))
+                }
+            }
+            beatTime += 0.5
+        }
+        return samples
+    }
+
+    let headSamples = makeSamples(duration: 32.0, bodyAmp: 0.5)
+    let head = AudioTrackAnalyzer.analyze(
+        monoSamples: headSamples,
+        sampleRate: sampleRate,
+        trackID: "tail-test"
+    )
+    #expect(head.bodyRMSDB > -30.0)
+    #expect(head.bodyLowFlux > 1.0)
+
+    // 1. Gradual ~0.55 dB/s studio fade-out over the last 18s (rel 46s -> abs 162s).
+    let fadeSamples = makeSamples(duration: tailDuration, bodyAmp: 0.5, fadeStart: 46.0, fadeRateDBPerSec: 0.55)
+    let fadeTail = AudioTrackAnalyzer.analyzeTail(
+        tailMonoSamples: fadeSamples,
+        sampleRate: sampleRate,
+        tailStartTimeSeconds: tailStart,
+        totalTrackDurationSeconds: totalTrackDuration,
+        headFeatures: head
+    )
+    #expect(fadeTail.outroKind == .naturalFadeOut)
+    #expect(fadeTail.naturalFadeOutSeconds >= 12.0)
+    #expect(fadeTail.mixOutSeconds >= 158.0 && fadeTail.mixOutSeconds <= 166.0)
+
+    // 2. Beatless outro (drums drop at rel 44s -> abs 160s), rescued by head.bodyRMSDB/bodyLowFlux
+    //    even though the tail anchor (rel 0..22s) has a quiet bridge!
+    let bridgeBeatlessSamples = makeSamples(
+        duration: tailDuration,
+        bodyAmp: 0.5,
+        anchorQuietUntil: 22.0,
+        beatlessAfter: 44.0
+    )
+    let beatlessTail = AudioTrackAnalyzer.analyzeTail(
+        tailMonoSamples: bridgeBeatlessSamples,
+        sampleRate: sampleRate,
+        tailStartTimeSeconds: tailStart,
+        totalTrackDurationSeconds: totalTrackDuration,
+        headFeatures: head
+    )
+    #expect(beatlessTail.outroKind == .beatless)
+    #expect(beatlessTail.mixOutSeconds >= 158.0 && beatlessTail.mixOutSeconds <= 163.0)
+
+    // 3. Rejects non-tail slice (e.g., 60s head window ending at 60s of a 180s track).
+    let nonTail = AudioTrackAnalyzer.analyzeTail(
+        tailMonoSamples: fadeSamples,
+        sampleRate: sampleRate,
+        tailStartTimeSeconds: 12.0,
+        totalTrackDurationSeconds: totalTrackDuration,
+        headFeatures: head
+    )
+    #expect(nonTail == .none)
+}
+
+@Test func liveBeatPhaseRelockSnapBassSwapAndCreativeTransitionsWork() {
+    // 1. LiveBeatPhaseTracker locks onto a drifted kick phase (~0.25s mod 0.5s @ 120 BPM) and ignores beatless tails.
+    var tracker = LiveBeatPhaseTracker()
+    var t = 180.0
+    while t < 186.0 {
+        let phase = (t - 0.25).truncatingRemainder(dividingBy: 0.5)
+        let norm = phase < 0 ? phase + 0.5 : phase
+        let pulse: Float = norm < 0.06 ? 0.14 : 0.02
+        tracker.observe(ptsSeconds: t, lowBandPulse: pulse)
+        t += 0.02
+    }
+    let lockedOffset = tracker.estimatedBeatOffsetSeconds(bpm: 120.0)
+    #expect(lockedOffset != nil)
+    if let lockedOffset {
+        #expect(abs(lockedOffset - 0.25) < 0.05)
+    }
+
+    var beatlessTracker = LiveBeatPhaseTracker()
+    t = 180.0
+    while t < 186.0 {
+        beatlessTracker.observe(ptsSeconds: t, lowBandPulse: 0.02)
+        t += 0.02
+    }
+    #expect(beatlessTracker.estimatedBeatOffsetSeconds(bpm: 120.0) == nil)
+
+    // 2. DJTransitionPlanner honors liveOutgoingBeatOffsetSeconds to re-lock barAlignmentDelaySeconds.
+    let aMin = MusicalKey(pitchClass: 9, isMinor: true)  // 8A
+    let cMaj = MusicalKey(pitchClass: 0, isMinor: false) // 8B (relative major -> same Camelot 8)
+    let eMin = MusicalKey(pitchClass: 4, isMinor: true)  // 9A
+    let out120 = TrackAudioFeatures(
+        trackID: "out_locked",
+        bpm: 120,
+        beatConfidence: 0.75,
+        beatOffsetSeconds: 0.0,
+        key: aMin,
+        leadingSilenceSeconds: 0,
+        energy: 0.65,
+        downbeatOffsetSeconds: 0.0
+    )
+    let in121Adj = TrackAudioFeatures(
+        trackID: "in_adj",
+        bpm: 120,
+        beatConfidence: 0.75,
+        beatOffsetSeconds: 0.0,
+        key: eMin,
+        leadingSilenceSeconds: 0,
+        energy: 0.50,
+        downbeatOffsetSeconds: 0.0
+    )
+    let unshiftedPlan = DJTransitionPlanner.plan(
+        outgoing: out120,
+        incoming: in121Adj,
+        outgoingPosition: 180.25, // downbeat at 182.0 -> 1.75s (> 1.6s bar limit, beat at 180.5 -> 0.25s)
+        baseCrossfadeDuration: 8.0,
+        allowCreativeEffects: true,
+        liveOutgoingBeatOffsetSeconds: 0.25
+    )
+    // Shifted live offset 0.25 means 180.25 IS on the live downbeat -> barDelay = 0.0!
+    #expect(abs(unshiftedPlan.beatAlignmentDelaySeconds) < 0.05)
+    #expect(unshiftedPlan.reason.contains("tail-locked"))
+
+    // 3. Bassline tease blend activates on ultra-compatible <3% same-Camelot bangers without vocal clash.
+    let inSameKeyBanger = TrackAudioFeatures(
+        trackID: "in_tease",
+        bpm: 122,
+        beatConfidence: 0.75,
+        beatOffsetSeconds: 0.0,
+        key: cMaj,
+        leadingSilenceSeconds: 0,
+        mixInSeconds: 16.0,
+        analyzedDurationSeconds: 60.0,
+        energy: 0.72,
+        downbeatOffsetSeconds: 0.0,
+        introVocalPresence: 0.1
+    )
+    let teasePlan = DJTransitionPlanner.plan(
+        outgoing: out120,
+        incoming: inSameKeyBanger,
+        outgoingPosition: 180.0,
+        baseCrossfadeDuration: 8.0,
+        allowIntroSkip: true,
+        allowCreativeEffects: true
+    )
+    #expect(teasePlan.mode == .basslineTeaseBlend)
+    #expect(teasePlan.durationSeconds >= 12.0 && teasePlan.durationSeconds <= 15.0)
+    #expect(teasePlan.reason.contains("bassline tease"))
+    let teaseEarly = DJTransitionPlanner.mixFrame(progress: 0.30, plan: teasePlan)
+    #expect(teaseEarly.incomingGain > 0.70)
+    #expect(teaseEarly.incomingLowDb <= -20.0)
+    let teaseLate = DJTransitionPlanner.mixFrame(progress: 0.80, plan: teasePlan)
+    #expect(teaseLate.outgoingLowDb <= -20.0)
+    #expect(teaseLate.incomingLowDb == 0.0)
+
+    // 4. Dub drop cut activates across >14% BPM jumps when incoming track has a verified high-energy mix-in drop.
+    let inDnBDrop = TrackAudioFeatures(
+        trackID: "in_dnb",
+        bpm: 170,
+        beatConfidence: 0.75,
+        beatOffsetSeconds: 0.0,
+        key: eMin,
+        leadingSilenceSeconds: 0,
+        mixInSeconds: 18.0,
+        analyzedDurationSeconds: 60.0,
+        energy: 0.78
+    )
+    let dubPlan = DJTransitionPlanner.plan(
+        outgoing: out120,
+        incoming: inDnBDrop,
+        outgoingPosition: 180.0,
+        baseCrossfadeDuration: 5.0,
+        allowIntroSkip: true,
+        allowCreativeEffects: true
+    )
+    #expect(dubPlan.mode == .dubDropCut)
+    #expect(dubPlan.incomingStartSeconds == 18.0)
+    #expect(dubPlan.reason.contains("dub drop cut"))
+    let dubPre = DJTransitionPlanner.mixFrame(progress: 0.35, plan: dubPlan)
+    #expect(dubPre.outgoingDelayWetMix > 15.0)
+    #expect(dubPre.incomingLowDb <= -20.0)
+    let dubSlam = DJTransitionPlanner.mixFrame(progress: 0.65, plan: dubPlan)
+    #expect(dubSlam.outgoingGain <= 0.01)
+    #expect(dubSlam.incomingGain >= 0.99)
+    #expect(dubSlam.incomingLowDb == 0.0)
+
+    // 5. Tension lift triggers from low-confidence/beatless outro into an energetic drop, and unsynced modes shield lows.
+    let ambientOut = TrackAudioFeatures(
+        trackID: "ambient",
+        bpm: 110,
+        beatConfidence: 0.12,
+        beatOffsetSeconds: 0,
+        key: nil,
+        leadingSilenceSeconds: 0,
+        energy: 0.30
+    )
+    let liftPlan = DJTransitionPlanner.plan(
+        outgoing: ambientOut,
+        incoming: inDnBDrop,
+        outgoingPosition: 140.0,
+        baseCrossfadeDuration: 6.0,
+        allowIntroSkip: true,
+        allowCreativeEffects: true,
+        outgoingOutroKind: .beatless
+    )
+    #expect(liftPlan.mode == .tensionLift)
+    #expect(liftPlan.reason.contains("tension lift"))
+    let liftPre = DJTransitionPlanner.mixFrame(progress: 0.30, plan: liftPlan)
+    #expect(liftPre.incomingLowDb <= -15.0)
+    #expect((liftPre.incomingLowPassHz ?? 20_000) < 10_000)
+
+    let cleanShield = DJTransitionPlanner.bassSwapGains(progress: 0.05, mode: .cleanCrossfade)
+    #expect(cleanShield.incomingLowDb < -10.0)
+    let sweepShield = DJTransitionPlanner.bassSwapGains(progress: 0.10, mode: .filterSweep)
+    #expect(sweepShield.incomingLowDb <= -14.0)
 }

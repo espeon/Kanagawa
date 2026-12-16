@@ -60,6 +60,35 @@ public struct MusicalKey: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+public enum DetectedOutroKind: String, Codable, Equatable, Sendable {
+    case none
+    case quiet
+    case beatless
+    case naturalFadeOut
+}
+
+public struct TrackTailFeatures: Equatable, Sendable {
+    public let mixOutSeconds: Double
+    public let naturalFadeOutSeconds: Double
+    public let outroKind: DetectedOutroKind
+
+    public init(
+        mixOutSeconds: Double,
+        naturalFadeOutSeconds: Double,
+        outroKind: DetectedOutroKind
+    ) {
+        self.mixOutSeconds = mixOutSeconds
+        self.naturalFadeOutSeconds = naturalFadeOutSeconds
+        self.outroKind = outroKind
+    }
+
+    public static let none = TrackTailFeatures(
+        mixOutSeconds: 0,
+        naturalFadeOutSeconds: 0,
+        outroKind: .none
+    )
+}
+
 /// Cached tempo, beat phase, key, and silence metadata analyzed from decoded track PCM.
 public struct TrackAudioFeatures: Codable, Equatable, Sendable {
     public let trackID: String
@@ -74,6 +103,11 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
     public let downbeatOffsetSeconds: Double
     public let introVocalPresence: Double
     public let naturalFadeInSeconds: Double
+    public let bodyRMSDB: Double
+    public let bodyLowFlux: Double
+    public let mixOutSeconds: Double
+    public let naturalFadeOutSeconds: Double
+    public let outroKind: DetectedOutroKind
     public let analyzedAt: Date
 
     public init(
@@ -89,6 +123,11 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
         downbeatOffsetSeconds: Double = 0,
         introVocalPresence: Double = 0,
         naturalFadeInSeconds: Double = 0,
+        bodyRMSDB: Double = -18.0,
+        bodyLowFlux: Double = 0,
+        mixOutSeconds: Double = 0,
+        naturalFadeOutSeconds: Double = 0,
+        outroKind: DetectedOutroKind = .none,
         analyzedAt: Date = Date()
     ) {
         self.trackID = trackID
@@ -103,6 +142,11 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
         self.downbeatOffsetSeconds = downbeatOffsetSeconds
         self.introVocalPresence = introVocalPresence
         self.naturalFadeInSeconds = naturalFadeInSeconds
+        self.bodyRMSDB = bodyRMSDB
+        self.bodyLowFlux = bodyLowFlux
+        self.mixOutSeconds = mixOutSeconds
+        self.naturalFadeOutSeconds = naturalFadeOutSeconds
+        self.outroKind = outroKind
         self.analyzedAt = analyzedAt
     }
 
@@ -120,7 +164,35 @@ public struct TrackAudioFeatures: Codable, Equatable, Sendable {
         self.downbeatOffsetSeconds = try container.decodeIfPresent(Double.self, forKey: .downbeatOffsetSeconds) ?? 0
         self.introVocalPresence = try container.decodeIfPresent(Double.self, forKey: .introVocalPresence) ?? 0
         self.naturalFadeInSeconds = try container.decodeIfPresent(Double.self, forKey: .naturalFadeInSeconds) ?? 0
+        self.bodyRMSDB = try container.decodeIfPresent(Double.self, forKey: .bodyRMSDB) ?? -18.0
+        self.bodyLowFlux = try container.decodeIfPresent(Double.self, forKey: .bodyLowFlux) ?? 0
+        self.mixOutSeconds = try container.decodeIfPresent(Double.self, forKey: .mixOutSeconds) ?? 0
+        self.naturalFadeOutSeconds = try container.decodeIfPresent(Double.self, forKey: .naturalFadeOutSeconds) ?? 0
+        self.outroKind = try container.decodeIfPresent(DetectedOutroKind.self, forKey: .outroKind) ?? .none
         self.analyzedAt = try container.decode(Date.self, forKey: .analyzedAt)
+    }
+
+    public func withTail(_ tail: TrackTailFeatures) -> TrackAudioFeatures {
+        TrackAudioFeatures(
+            trackID: trackID,
+            bpm: bpm,
+            beatConfidence: beatConfidence,
+            beatOffsetSeconds: beatOffsetSeconds,
+            key: key,
+            leadingSilenceSeconds: leadingSilenceSeconds,
+            mixInSeconds: mixInSeconds,
+            analyzedDurationSeconds: analyzedDurationSeconds,
+            energy: energy,
+            downbeatOffsetSeconds: downbeatOffsetSeconds,
+            introVocalPresence: introVocalPresence,
+            naturalFadeInSeconds: naturalFadeInSeconds,
+            bodyRMSDB: bodyRMSDB,
+            bodyLowFlux: bodyLowFlux,
+            mixOutSeconds: tail.mixOutSeconds,
+            naturalFadeOutSeconds: tail.naturalFadeOutSeconds,
+            outroKind: tail.outroKind,
+            analyzedAt: analyzedAt
+        )
     }
 }
 

@@ -3,13 +3,6 @@ import AVFAudio
 import Foundation
 import KanagawaCore
 
-public enum DetectedOutroKind: String, Equatable, Sendable {
-    case none
-    case quiet
-    case beatless
-    case naturalFadeOut
-}
-
 /// Detects quiet fade-outs, slope fade-outs, and beatless drum exits in the closing window of a track so crossfades avoid dead air or double-fading.
 public struct OutroSilenceDetector: Sendable, Equatable {
     private struct RMSSecondBucket: Equatable, Sendable {
@@ -30,11 +23,26 @@ public struct OutroSilenceDetector: Sendable, Equatable {
     private var quietRunDuration: TimeInterval = 0
     private var beatlessRunStart: TimeInterval?
     private var beatlessRunDuration: TimeInterval = 0
-    private var bodyLowBandPulse: Float = 0
-    private var bodyPulseSamples: Int = 0
-    private var bodyRMSDB: Float = -18.0
-    private var bodyRMSSamples: Int = 0
+
+    private var bodyWeightedRMSSum: Double = 0
+    private var bodyRMSWeightSeconds: Double = 0
+    private var bodyEMARMSDB: Double = -18.0
+    private var bodyWeightedPulseSum: Double = 0
+    private var bodyPulseWeightSeconds: Double = 0
+    private var bodyEMALowBandPulse: Double = 0
     private var closingRMSBuckets: [RMSSecondBucket] = []
+
+    private var effectiveBodyRMSDB: Float {
+        guard bodyRMSWeightSeconds > 0 else { return -18.0 }
+        let mean = bodyWeightedRMSSum / bodyRMSWeightSeconds
+        return Float(0.65 * mean + 0.35 * bodyEMARMSDB)
+    }
+
+    private var effectiveBodyLowBandPulse: Float {
+        guard bodyPulseWeightSeconds > 0 else { return 0 }
+        let mean = bodyWeightedPulseSum / bodyPulseWeightSeconds
+        return Float(0.65 * mean + 0.35 * bodyEMALowBandPulse)
+    }
 
     public init(
         windowFromEndSeconds: TimeInterval = 20.0,
@@ -59,32 +67,37 @@ public struct OutroSilenceDetector: Sendable, Equatable {
             return
         }
 
-        // Accumulate baseline body loudness and kick pulse from the steady mid-body of longer tracks.
+        // Accumulate time-weighted body baseline + slow tau=15s EMA over steady mid-body, skipping silence gaps.
         if trackDuration >= 40.0,
            ptsSeconds >= 15.0,
-           ptsSeconds < trackDuration - 32.0 {
-            if bodyRMSSamples == 0 {
-                bodyRMSDB = rmsDB
+           ptsSeconds < trackDuration - 32.0,
+           rmsDB > -55.0 {
+            let alpha = 1.0 - exp(-bufferDuration / 15.0)
+            if bodyRMSWeightSeconds == 0 {
+                bodyEMARMSDB = Double(rmsDB)
             } else {
-                bodyRMSDB = bodyRMSDB * 0.92 + rmsDB * 0.08
+                bodyEMARMSDB += alpha * (Double(rmsDB) - bodyEMARMSDB)
             }
-            bodyRMSSamples += 1
+            bodyWeightedRMSSum += Double(rmsDB) * bufferDuration
+            bodyRMSWeightSeconds += bufferDuration
 
             if let pulse = lowBandPulse {
-                if bodyPulseSamples == 0 {
-                    bodyLowBandPulse = pulse
+                if bodyPulseWeightSeconds == 0 {
+                    bodyEMALowBandPulse = Double(pulse)
                 } else {
-                    bodyLowBandPulse = bodyLowBandPulse * 0.92 + pulse * 0.08
+                    bodyEMALowBandPulse += alpha * (Double(pulse) - bodyEMALowBandPulse)
                 }
-                bodyPulseSamples += 1
+                bodyWeightedPulseSum += Double(pulse) * bufferDuration
+                bodyPulseWeightSeconds += bufferDuration
             }
         }
 
-        // Slope-based natural fade-out detection in the closing 26s.
+        // Multi-scale linear regression (4s..14s) for natural fade-out detection in the closing 28s.
         if trackDuration >= 40.0,
-           ptsSeconds >= trackDuration - 26.0,
-           bodyRMSSamples >= 10 {
-            if detectedOutroKind == .naturalFadeOut, rmsDB >= bodyRMSDB - 2.5 {
+           ptsSeconds >= trackDuration - 28.0,
+           bodyRMSWeightSeconds >= 4.0 {
+            let bodyRMS = effectiveBodyRMSDB
+            if detectedOutroKind == .naturalFadeOut, rmsDB >= bodyRMS - 2.5 {
                 detectedOutroStart = nil
                 detectedOutroKind = .none
                 closingRMSBuckets.removeAll()
@@ -95,38 +108,55 @@ public struct OutroSilenceDetector: Sendable, Equatable {
                 closingRMSBuckets[lastIdx].sum += rmsDB
                 closingRMSBuckets[lastIdx].count += 1
             } else {
-                if closingRMSBuckets.count >= 3, detectedOutroStart == nil {
-                    let tail = closingRMSBuckets.suffix(3)
-                    let i0 = tail.startIndex
-                    let i1 = tail.index(after: i0)
-                    let i2 = tail.index(after: i1)
-                    let b0 = tail[i0]
-                    let b1 = tail[i1]
-                    let b2 = tail[i2]
-                    if b1.sec == b0.sec + 1,
-                       b2.sec == b1.sec + 1,
-                       b0.average <= bodyRMSDB - 3.5,
-                       b1.average <= b0.average - 0.8,
-                       b2.average <= b1.average - 0.8,
-                       (b0.average - b2.average) >= 2.4 {
-                        detectedOutroStart = Double(b0.sec)
-                        detectedOutroKind = .naturalFadeOut
-                    }
-                }
                 closingRMSBuckets.append(RMSSecondBucket(sec: bucketSec, sum: rmsDB, count: 1))
-                if closingRMSBuckets.count > 6 {
-                    closingRMSBuckets.removeFirst(closingRMSBuckets.count - 6)
+                if closingRMSBuckets.count > 15 {
+                    closingRMSBuckets.removeFirst(closingRMSBuckets.count - 15)
+                }
+            }
+
+            if detectedOutroStart == nil, closingRMSBuckets.count >= 4 {
+                let end = closingRMSBuckets.count
+                let maxWindow = min(14, end)
+                for width in stride(from: maxWindow, through: 4, by: -1) {
+                    let start = end - width
+                    let firstSec = closingRMSBuckets[start].sec
+                    let lastSec = closingRMSBuckets[end - 1].sec
+                    guard lastSec - firstSec == width - 1 else { continue }
+
+                    let windowAverages = closingRMSBuckets[start..<end].map(\.average)
+                    let firstAvg = windowAverages[0]
+                    let lastAvg = windowAverages[width - 1]
+                    let startMargin: Float = width <= 5 ? 2.0 : 0.5
+                    let leadIdx = min(3, width - 2)
+                    let leadingOk = width < 7 || (firstAvg - windowAverages[leadIdx]) >= Float(leadIdx) * 0.20
+
+                    guard lastAvg <= bodyRMS - 3.0,
+                          firstAvg <= bodyRMS - startMargin,
+                          leadingOk,
+                          (firstAvg - lastAvg) >= 1.8 else {
+                        continue
+                    }
+
+                    let (slope, r2) = AudioTrackAnalyzer.linearRegression(windowAverages[...])
+                    if slope <= -0.32,
+                       (-slope * Double(width - 1)) >= 2.2,
+                       r2 >= 0.72 {
+                        detectedOutroStart = Double(firstSec)
+                        detectedOutroKind = .naturalFadeOut
+                        break
+                    }
                 }
             }
         }
 
-        // Check beatless outro (drums dropping out) in the closing 28s.
+        // Check beatless outro (drums dropping out) with leaky hysteresis in the closing 28s.
+        let bodyPulse = effectiveBodyLowBandPulse
         if trackDuration >= 45.0,
            ptsSeconds >= trackDuration - 28.0,
            let pulse = lowBandPulse,
-           bodyPulseSamples >= 10,
-           bodyLowBandPulse > 0.008 {
-            if pulse <= bodyLowBandPulse * 0.22 {
+           bodyPulseWeightSeconds >= 4.0,
+           bodyPulse > 0.008 {
+            if pulse <= bodyPulse * 0.22 {
                 if beatlessRunStart == nil {
                     beatlessRunStart = ptsSeconds
                 }
@@ -136,13 +166,17 @@ public struct OutroSilenceDetector: Sendable, Equatable {
                     detectedOutroKind = .beatless
                 }
             } else {
-                beatlessRunStart = nil
-                beatlessRunDuration = 0
+                beatlessRunDuration = max(0, beatlessRunDuration - bufferDuration * 2.0)
+                if beatlessRunDuration == 0 {
+                    beatlessRunStart = nil
+                }
                 if detectedOutroKind == .beatless,
-                   pulse >= bodyLowBandPulse * 0.50,
+                   pulse >= bodyPulse * 0.50,
                    quietRunDuration == 0 {
                     detectedOutroStart = nil
                     detectedOutroKind = .none
+                    beatlessRunDuration = 0
+                    beatlessRunStart = nil
                 }
             }
         }
@@ -161,13 +195,92 @@ public struct OutroSilenceDetector: Sendable, Equatable {
                 detectedOutroKind = .quiet
             }
         } else {
-            quietRunStart = nil
-            quietRunDuration = 0
+            quietRunDuration = max(0, quietRunDuration - bufferDuration * 2.0)
+            if quietRunDuration == 0 {
+                quietRunStart = nil
+            }
             if detectedOutroKind == .quiet, rmsDB >= resetLoudThresholdDB, beatlessRunDuration == 0 {
                 detectedOutroStart = nil
                 detectedOutroKind = .none
+                quietRunDuration = 0
+                quietRunStart = nil
             }
         }
+    }
+}
+
+/// Tracks the last ~6.5s of live low-band kick pulses so beat phase can be re-locked before transition planning.
+public struct LiveBeatPhaseTracker: Sendable, Equatable {
+    private struct Sample: Sendable, Equatable {
+        let ptsSeconds: TimeInterval
+        let lowBandPulse: Float
+    }
+
+    private var samples: [Sample] = []
+    private let windowSeconds: TimeInterval = 6.5
+
+    public init() {}
+
+    public mutating func reset() {
+        samples.removeAll(keepingCapacity: true)
+    }
+
+    public mutating func observe(ptsSeconds: TimeInterval, lowBandPulse: Float) {
+        if let last = samples.last, ptsSeconds < last.ptsSeconds - 0.5 {
+            samples.removeAll(keepingCapacity: true)
+        }
+        samples.append(Sample(ptsSeconds: ptsSeconds, lowBandPulse: lowBandPulse))
+        let cutoff = ptsSeconds - windowSeconds
+        var trimCount = 0
+        while trimCount < samples.count, samples[trimCount].ptsSeconds < cutoff {
+            trimCount += 1
+        }
+        if trimCount > 0 {
+            samples.removeFirst(trimCount)
+        }
+    }
+
+    public func estimatedBeatOffsetSeconds(bpm: Double, minWindowSeconds: TimeInterval = 3.5) -> TimeInterval? {
+        guard bpm > 0,
+              samples.count >= 24,
+              let first = samples.first,
+              let last = samples.last,
+              (last.ptsSeconds - first.ptsSeconds) >= minWindowSeconds else {
+            return nil
+        }
+
+        let period = 60.0 / bpm
+        guard period > 0.2 else { return nil }
+
+        let binCount = 32
+        var phaseBins = [Double](repeating: 0, count: binCount)
+        for i in 1..<samples.count {
+            let onset = max(0.0, Double(samples[i].lowBandPulse - samples[i - 1].lowBandPulse))
+            guard onset > 0 else { continue }
+            let rawPhase = samples[i].ptsSeconds.truncatingRemainder(dividingBy: period)
+            let normPhase = rawPhase < 0 ? rawPhase + period : rawPhase
+            let bin = min(binCount - 1, max(0, Int((normPhase / period) * Double(binCount))))
+            phaseBins[bin] += onset
+        }
+
+        var smoothed = [Double](repeating: 0, count: binCount)
+        for i in 0..<binCount {
+            let prev = phaseBins[(i + binCount - 1) % binCount]
+            let next = phaseBins[(i + 1) % binCount]
+            smoothed[i] = 0.25 * prev + 0.50 * phaseBins[i] + 0.25 * next
+        }
+
+        let meanBin = smoothed.reduce(0, +) / Double(binCount)
+        var bestBin = 0
+        var maxBin = 0.0
+        for i in 0..<binCount where smoothed[i] > maxBin {
+            maxBin = smoothed[i]
+            bestBin = i
+        }
+        guard meanBin > 1e-6, (maxBin / meanBin) >= 1.35 else {
+            return nil
+        }
+        return (Double(bestBin) + 0.5) / Double(binCount) * period
     }
 }
 
@@ -561,6 +674,11 @@ public enum AudioTrackAnalyzer {
 
         let bodyRMSSlice = frameRMSDB[bodyStartFrame..<frameCount].sorted()
         let bodyRMSMedian = bodyRMSSlice.isEmpty ? Float(-24.0) : bodyRMSSlice[bodyRMSSlice.count / 2]
+        let bodyLowFlux = Self.percentileSecondBucketFlux(
+            frameLowFlux[bodyStartFrame..<frameCount],
+            frameRate: frameRate,
+            quantile: 0.65
+        )
         let bodyFluxMean = flux[bodyStartFrame..<frameCount].reduce(0, +) / Double(max(1, frameCount - bodyStartFrame))
         let bodyHighMean = frameHighRatio[bodyStartFrame..<frameCount].reduce(0, +) / Double(max(1, frameCount - bodyStartFrame))
 
@@ -581,8 +699,311 @@ public enum AudioTrackAnalyzer {
             energy: energy,
             downbeatOffsetSeconds: downbeatOffsetSeconds,
             introVocalPresence: introVocalPresence,
-            naturalFadeInSeconds: naturalFadeInSeconds
+            naturalFadeInSeconds: naturalFadeInSeconds,
+            bodyRMSDB: Double(bodyRMSMedian),
+            bodyLowFlux: bodyLowFlux
         )
+    }
+
+    /// Analyzes a decoded tail window (seeked near EOF for offline tracks) using head-anchored body baselines and without extrapolating the head's beat grid.
+    public static func analyzeTail(
+        tailMonoSamples: [Float],
+        sampleRate: Double,
+        tailStartTimeSeconds: Double,
+        totalTrackDurationSeconds: Double,
+        headFeatures: TrackAudioFeatures
+    ) -> TrackTailFeatures {
+        guard sampleRate > 0,
+              totalTrackDurationSeconds >= 50.0,
+              tailStartTimeSeconds > 10.0,
+              tailMonoSamples.count >= fftSize else {
+            return .none
+        }
+
+        let tailDuration = Double(tailMonoSamples.count) / sampleRate
+        guard (tailStartTimeSeconds + tailDuration) >= (totalTrackDurationSeconds - 1.5) else {
+            return .none
+        }
+
+        let halfN = fftSize / 2
+        var window = [Float](repeating: 0, count: fftSize)
+        vDSP_hann_window(&window, vDSP_Length(fftSize), Int32(vDSP_HANN_NORM))
+
+        guard let fftSetup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else {
+            return .none
+        }
+        defer { vDSP_destroy_fftsetup(fftSetup) }
+
+        let binHz = sampleRate / Double(fftSize)
+        let lowMinBin = max(1, Int(ceil(40.0 / binHz)))
+        let lowMaxBin = min(halfN - 1, Int(floor(180.0 / binHz)))
+
+        let frameCount = 1 + (tailMonoSamples.count - fftSize) / hopSize
+        let frameRate = sampleRate / Double(hopSize)
+        let totalTailSeconds = Int(floor(Double(frameCount) / frameRate))
+        guard totalTailSeconds >= 24 else { return .none }
+
+        var real = [Float](repeating: 0, count: halfN)
+        var imag = [Float](repeating: 0, count: halfN)
+        var windowed = [Float](repeating: 0, count: fftSize)
+        var magnitudes = [Float](repeating: 0, count: halfN)
+        var prevMagnitudes = [Float](repeating: 0, count: halfN)
+
+        var frameRMSDB = [Float]()
+        frameRMSDB.reserveCapacity(frameCount)
+        var frameLowFlux = [Double]()
+        frameLowFlux.reserveCapacity(frameCount)
+
+        for frameIndex in 0..<frameCount {
+            let start = frameIndex * hopSize
+            var frameRMS: Float = 0
+            tailMonoSamples.withUnsafeBufferPointer { samplePtr in
+                let base = samplePtr.baseAddress! + start
+                vDSP_rmsqv(base, 1, &frameRMS, vDSP_Length(fftSize))
+                vDSP_vmul(base, 1, window, 1, &windowed, 1, vDSP_Length(fftSize))
+            }
+            frameRMSDB.append(frameRMS > 1e-6 ? 20.0 * log10(frameRMS) : -120.0)
+
+            for k in 0..<halfN {
+                real[k] = windowed[2 * k]
+                imag[k] = windowed[2 * k + 1]
+            }
+            real.withUnsafeMutableBufferPointer { realPtr in
+                imag.withUnsafeMutableBufferPointer { imagPtr in
+                    var split = DSPSplitComplex(realp: realPtr.baseAddress!, imagp: imagPtr.baseAddress!)
+                    vDSP_fft_zrip(fftSetup, &split, 1, log2n, FFTDirection(kFFTDirection_Forward))
+                    vDSP_zvabs(&split, 1, &magnitudes, 1, vDSP_Length(halfN))
+                }
+            }
+
+            var lowBandFlux = 0.0
+            if frameIndex > 0 {
+                for k in lowMinBin...max(lowMinBin, lowMaxBin) {
+                    let diff = magnitudes[k] - prevMagnitudes[k]
+                    if diff > 0 { lowBandFlux += Double(diff) }
+                    prevMagnitudes[k] = magnitudes[k]
+                }
+            } else {
+                for k in lowMinBin...max(lowMinBin, lowMaxBin) {
+                    prevMagnitudes[k] = magnitudes[k]
+                }
+            }
+            frameLowFlux.append(lowBandFlux)
+        }
+
+        var bucketRMSDB = [Float](repeating: -120, count: totalTailSeconds)
+        var bucketLowFlux = [Double](repeating: 0, count: totalTailSeconds)
+        for s in 0..<totalTailSeconds {
+            let lo = min(frameCount, Int(Double(s) * frameRate))
+            let hi = min(frameCount, Int(Double(s + 1) * frameRate))
+            let count = max(1, hi - lo)
+            var rmsSum: Float = 0
+            var fluxSum = 0.0
+            for idx in lo..<hi {
+                rmsSum += frameRMSDB[idx]
+                fluxSum += frameLowFlux[idx]
+            }
+            bucketRMSDB[s] = rmsSum / Float(count)
+            bucketLowFlux[s] = fluxSum / Double(count)
+        }
+
+        var smoothRMS = bucketRMSDB
+        var smoothFlux = bucketLowFlux
+        for s in 1..<(totalTailSeconds - 1) {
+            smoothRMS[s] = bucketRMSDB[s - 1] * 0.25 + bucketRMSDB[s] * 0.50 + bucketRMSDB[s + 1] * 0.25
+            smoothFlux[s] = bucketLowFlux[s - 1] * 0.25 + bucketLowFlux[s] * 0.50 + bucketLowFlux[s + 1] * 0.25
+        }
+
+        let anchorEnd = max(8, min(totalTailSeconds - 12, Int(Double(totalTailSeconds) * 0.35)))
+        let anchorRMSValues = bucketRMSDB[0..<anchorEnd].filter { $0 > -55.0 }.sorted()
+        let anchorFluxValues = bucketLowFlux[0..<anchorEnd].sorted()
+        guard !anchorRMSValues.isEmpty || headFeatures.bodyRMSDB > -55.0,
+              !anchorFluxValues.isEmpty else {
+            return .none
+        }
+
+        let tailAnchorRMSDB: Float = anchorRMSValues.isEmpty ? -120.0 : anchorRMSValues[anchorRMSValues.count / 2]
+        let fluxIdx = min(anchorFluxValues.count - 1, Int(floor(Double(anchorFluxValues.count - 1) * 0.65)))
+        let tailAnchorLowFlux = anchorFluxValues[fluxIdx]
+
+        let bodyRMSDB: Float = headFeatures.bodyRMSDB > -55.0
+            ? max(Float(headFeatures.bodyRMSDB), tailAnchorRMSDB)
+            : tailAnchorRMSDB
+        let bodyLowFlux = max(headFeatures.bodyLowFlux, tailAnchorLowFlux)
+
+        var activeEndIdx = totalTailSeconds - 1
+        while activeEndIdx > anchorEnd && bucketRMSDB[activeEndIdx] <= -45.0 {
+            activeEndIdx -= 1
+        }
+        let trailingSilenceSecs = (totalTailSeconds - 1) - activeEndIdx
+
+        let fadeSpan = detectBackwardNaturalFadeOutSeconds(
+            smoothRMS: smoothRMS,
+            activeEndSec: activeEndIdx,
+            bodyRMSDB: bodyRMSDB,
+            minAllowedStartSec: 2
+        )
+
+        var rawRelativeOutroIdx: Int?
+        var resolvedFadeOutSeconds = 0.0
+        var resolvedKind: DetectedOutroKind = .none
+
+        if fadeSpan >= 3.5 {
+            rawRelativeOutroIdx = max(2, activeEndIdx - Int(fadeSpan.rounded()) + 1)
+            resolvedFadeOutSeconds = fadeSpan + Double(trailingSilenceSecs)
+            resolvedKind = .naturalFadeOut
+        } else {
+            let hasPunchyBody = bodyLowFlux > 1e-4
+            func isBodySecond(_ idx: Int) -> Bool {
+                let loud = smoothRMS[idx] >= bodyRMSDB - 5.5
+                let punchy = !hasPunchyBody || smoothFlux[idx] >= bodyLowFlux * 0.38
+                return loud && punchy
+            }
+
+            var lastBodyIdx: Int?
+            for s in stride(from: activeEndIdx, through: 4, by: -1) {
+                if isBodySecond(s) && isBodySecond(s - 1) && isBodySecond(s - 2) {
+                    lastBodyIdx = s
+                    break
+                }
+            }
+
+            if let bodyExit = lastBodyIdx {
+                let candStart = bodyExit + 1
+                let outroSpan = totalTailSeconds - candStart
+                if outroSpan >= 3, candStart <= activeEndIdx {
+                    let outroRMSSorted = bucketRMSDB[candStart...activeEndIdx].sorted()
+                    let outroFluxSorted = bucketLowFlux[candStart...activeEndIdx].sorted()
+                    let medRMS = outroRMSSorted[outroRMSSorted.count / 2]
+                    let medFlux = outroFluxSorted[outroFluxSorted.count / 2]
+
+                    let isBeatless = hasPunchyBody
+                        && outroSpan >= 4
+                        && medFlux <= bodyLowFlux * 0.26
+                        && smoothFlux[bodyExit] >= max(medFlux * 2.0, bodyLowFlux * 0.38)
+                    let isQuiet = (bodyRMSDB - medRMS) >= 8.0 || medRMS <= -28.0
+
+                    if isBeatless {
+                        rawRelativeOutroIdx = candStart
+                        resolvedKind = .beatless
+                    } else if isQuiet {
+                        rawRelativeOutroIdx = candStart
+                        resolvedKind = .quiet
+                    }
+                }
+            }
+
+            if rawRelativeOutroIdx == nil, trailingSilenceSecs >= 2 {
+                rawRelativeOutroIdx = activeEndIdx + 1
+                resolvedKind = .quiet
+            }
+        }
+
+        guard let relIdx = rawRelativeOutroIdx else {
+            return .none
+        }
+
+        let rawAbsMixOut = tailStartTimeSeconds + Double(relIdx)
+        let minAllowed = max(20.0, headFeatures.mixInSeconds + 12.0)
+        let maxAllowed = max(minAllowed, totalTrackDurationSeconds - 2.0)
+        let clampedMixOut = min(maxAllowed, max(minAllowed, rawAbsMixOut))
+
+        return TrackTailFeatures(
+            mixOutSeconds: clampedMixOut,
+            naturalFadeOutSeconds: resolvedFadeOutSeconds,
+            outroKind: resolvedKind
+        )
+    }
+
+    static func linearRegression(_ values: ArraySlice<Float>) -> (slope: Double, r2: Double) {
+        let count = values.count
+        guard count >= 2 else { return (0, 0) }
+        let n = Double(count)
+        let meanX = (n - 1.0) * 0.5
+        let meanY = values.reduce(0.0) { $0 + Double($1) } / n
+
+        var sxx = 0.0
+        var sxy = 0.0
+        var syy = 0.0
+        for (offset, val) in values.enumerated() {
+            let dx = Double(offset) - meanX
+            let dy = Double(val) - meanY
+            sxx += dx * dx
+            sxy += dx * dy
+            syy += dy * dy
+        }
+        guard sxx > 1e-12 else { return (0, 0) }
+        let slope = sxy / sxx
+        let r2 = syy > 1e-9 ? (sxy * sxy) / (sxx * syy) : 0
+        return (slope, r2)
+    }
+
+    static func detectBackwardNaturalFadeOutSeconds(
+        smoothRMS: [Float],
+        activeEndSec: Int,
+        bodyRMSDB: Float,
+        minAllowedStartSec: Int
+    ) -> Double {
+        guard activeEndSec > minAllowedStartSec else { return 0 }
+        let maxSpan = min(32, activeEndSec - minAllowedStartSec + 1)
+        guard maxSpan >= 4 else { return 0 }
+
+        for span in stride(from: maxSpan, through: 4, by: -1) {
+            let startSec = activeEndSec - span + 1
+            let slice = smoothRMS[startSec...activeEndSec]
+            let startVal = smoothRMS[startSec]
+            let endVal = smoothRMS[activeEndSec]
+
+            guard startVal >= bodyRMSDB - 5.5,
+                  endVal <= bodyRMSDB - 4.5 else {
+                continue
+            }
+
+            // Do not absorb a flat pre-fade plateau into the fade start.
+            if span >= 7 {
+                let leadLen = min(4, max(2, span / 3))
+                let (leadSlope, _) = linearRegression(smoothRMS[startSec...(startSec + leadLen)])
+                if leadSlope > -0.22 {
+                    continue
+                }
+            }
+
+            let (slope, r2) = linearRegression(slice)
+            let netDrop = Double(startVal - endVal)
+            let projectedDrop = -slope * Double(span - 1)
+            if slope <= -0.32,
+               r2 >= 0.72,
+               (netDrop >= 3.0 || projectedDrop >= 3.0) {
+                return Double(span)
+            }
+        }
+        return 0
+    }
+
+    private static func percentileSecondBucketFlux(
+        _ frameFlux: ArraySlice<Double>,
+        frameRate: Double,
+        quantile: Double
+    ) -> Double {
+        guard frameRate > 0, !frameFlux.isEmpty else { return 0 }
+        let totalSeconds = Int(floor(Double(frameFlux.count) / frameRate))
+        guard totalSeconds >= 1 else {
+            return frameFlux.reduce(0, +) / Double(frameFlux.count)
+        }
+        let base = frameFlux.startIndex
+        var buckets = [Double]()
+        buckets.reserveCapacity(totalSeconds)
+        for s in 0..<totalSeconds {
+            let lo = base + min(frameFlux.count, Int(Double(s) * frameRate))
+            let hi = base + min(frameFlux.count, Int(Double(s + 1) * frameRate))
+            guard hi > lo else { continue }
+            let sum = frameFlux[lo..<hi].reduce(0, +)
+            buckets.append(sum / Double(hi - lo))
+        }
+        guard !buckets.isEmpty else { return 0 }
+        buckets.sort()
+        let idx = min(buckets.count - 1, max(0, Int(floor(Double(buckets.count - 1) * quantile))))
+        return buckets[idx]
     }
 
     static func detectNaturalFadeInSeconds(

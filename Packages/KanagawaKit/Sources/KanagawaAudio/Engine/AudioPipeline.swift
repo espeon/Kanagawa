@@ -68,6 +68,7 @@ public actor AudioPipeline {
     private var activeAnalysis: PCMAnalysisAccumulator?
     private var standbyAnalysis: PCMAnalysisAccumulator?
     private var activeOutroDetector = OutroSilenceDetector()
+    private var activeBeatPhaseTracker = LiveBeatPhaseTracker()
     private var outgoingTailVocalPresence: Double = 0
     private var preAnalysisTask: Task<Void, Never>?
     private var rateEaseTask: Task<Void, Never>?
@@ -181,6 +182,7 @@ public actor AudioPipeline {
         engineController.setDeckFadeGain(1.0, on: engineController.activeDeck)
 
         activeOutroDetector = OutroSilenceDetector()
+        activeBeatPhaseTracker.reset()
         outgoingTailVocalPresence = 0
         activeAnalysis = await featuresCache.features(for: trackID) == nil
             ? PCMAnalysisAccumulator(trackID: trackID, sampleRate: 24_000)
@@ -301,6 +303,7 @@ public actor AudioPipeline {
         inFlightDuration = 0
         remainingCodecDelaySamples = 0
         activeOutroDetector = OutroSilenceDetector()
+        activeBeatPhaseTracker.reset()
         outgoingTailVocalPresence = 0
 
         engineController.stop(deck: engineController.activeDeck)
@@ -331,6 +334,7 @@ public actor AudioPipeline {
         currentDuration = 0
         activeAnalysis = nil
         activeOutroDetector = OutroSilenceDetector()
+        activeBeatPhaseTracker.reset()
         outgoingTailVocalPresence = 0
         isPaused = false
         engineController.stop()
@@ -459,7 +463,7 @@ public actor AudioPipeline {
         startsAsStandby: Bool,
         standbySeekTarget: TimeInterval = 0
     ) async {
-        let targetLookaheadSeconds: TimeInterval = 7.0
+        let targetLookaheadSeconds: TimeInterval = 5.0
         let maxSilenceSkipSeconds: TimeInterval = 4.0
         let analysisWindowSeconds: TimeInterval = 18.0
         var reachedEOF = false
@@ -589,13 +593,15 @@ public actor AudioPipeline {
                     accumulateAnalysisSamples(from: pcm, trackID: trackID, isActiveGen: stillActive, maxSeconds: analysisWindowSeconds)
                 }
                 if stillActive && currentDuration >= 25.0 {
+                    let lowPulse = AudioTrackAnalyzer.lowBandPulse(of: pcm)
                     activeOutroDetector.observe(
                         ptsSeconds: packet.ptsSeconds,
                         bufferDuration: bufferDuration,
                         rmsDB: AudioTrackAnalyzer.rmsDB(of: pcm),
                         trackDuration: currentDuration,
-                        lowBandPulse: AudioTrackAnalyzer.lowBandPulse(of: pcm)
+                        lowBandPulse: lowPulse
                     )
+                    activeBeatPhaseTracker.observe(ptsSeconds: packet.ptsSeconds, lowBandPulse: lowPulse)
                     if currentDuration - packet.ptsSeconds <= 15.0 {
                         let chunkVocal = AudioTrackAnalyzer.vocalPresence(of: pcm)
                         outgoingTailVocalPresence = outgoingTailVocalPresence * 0.75 + chunkVocal * 0.25
@@ -768,7 +774,8 @@ public actor AudioPipeline {
         let bpmText = f.bpm > 0 ? "\(Int(f.bpm.rounded())) BPM (conf \(String(format: "%.2f", f.beatConfidence)))" : "no-bpm"
         let keyText = f.key?.camelotCode ?? "?"
         let fadeInPart = f.naturalFadeInSeconds >= 3.0 ? " fadeIn=\(String(format: "%.0f", f.naturalFadeInSeconds))s" : ""
-        return "\(bpmText) \(keyText) E=\(String(format: "%.2f", f.energy)) mixIn=\(String(format: "%.1f", f.mixInSeconds))s voc=\(String(format: "%.2f", f.introVocalPresence))\(fadeInPart)"
+        let mixOutPart = f.mixOutSeconds > 0 ? " mixOut=\(String(format: "%.1f", f.mixOutSeconds))s (\(f.outroKind.rawValue))" : ""
+        return "\(bpmText) \(keyText) E=\(String(format: "%.2f", f.energy)) mixIn=\(String(format: "%.1f", f.mixInSeconds))s\(mixOutPart) voc=\(String(format: "%.2f", f.introVocalPresence))\(fadeInPart)"
     }
 
     private func runAnalysisTask(trackID: String, samples: [Float], sampleRate: Double) {
@@ -801,7 +808,8 @@ public actor AudioPipeline {
             stream: stream,
             cache: cache,
             featuresCache: featuresCache,
-            targetDuration: targetDuration
+            targetDuration: targetDuration,
+            analyzeTail: allowIntroSkip && stream.clientName == "Offline"
         )
     }
 
@@ -815,12 +823,14 @@ public actor AudioPipeline {
         let cache = self.cache
         let featuresCache = self.featuresCache
         let targetDuration: TimeInterval = allowIntroSkip ? 60.0 : 12.0
+        let shouldAnalyzeTail = allowIntroSkip && stream.clientName == "Offline"
         preAnalysisTask = Task.detached(priority: .utility) {
             _ = await Self.decodeAndAnalyzeFeatures(
                 stream: stream,
                 cache: cache,
                 featuresCache: featuresCache,
-                targetDuration: targetDuration
+                targetDuration: targetDuration,
+                analyzeTail: shouldAnalyzeTail
             )
         }
     }
@@ -829,7 +839,8 @@ public actor AudioPipeline {
         stream: ResolvedStream,
         cache: ProgressiveRangeCache,
         featuresCache: TrackAudioFeaturesCache,
-        targetDuration: TimeInterval = 12.0
+        targetDuration: TimeInterval = 12.0,
+        analyzeTail: Bool = false
     ) async -> TrackAudioFeatures? {
         do {
             let reader: any ByteRangeReader = if stream.clientName == "Offline" {
@@ -846,9 +857,13 @@ public actor AudioPipeline {
             let decoder = try makeDecoder(for: header)
             var samples = [Float]()
             var analysisRate = 24_000.0
+            var reachedEOF = false
 
             while !Task.isCancelled {
-                guard let packet = try await demuxer.nextPacket() else { break }
+                guard let packet = try await demuxer.nextPacket() else {
+                    reachedEOF = true
+                    break
+                }
                 let pcm = try decoder.decode(packet)
                 guard pcm.frameLength > 0 else { continue }
                 let rate = pcm.format.sampleRate / 2.0
@@ -862,11 +877,55 @@ public actor AudioPipeline {
             }
 
             guard !Task.isCancelled, Double(samples.count) >= 4.0 * analysisRate else { return nil }
-            let features = AudioTrackAnalyzer.analyze(
+            var features = AudioTrackAnalyzer.analyze(
                 monoSamples: samples,
                 sampleRate: analysisRate,
                 trackID: stream.trackID
             )
+
+            // Only seek to the tail on local Offline files (ProgressiveRangeCache stays untouched).
+            let totalDuration = (header.durationSeconds ?? 0) > 0
+                ? (header.durationSeconds ?? 0)
+                : (stream.duration ?? 0)
+            if analyzeTail, stream.clientName == "Offline", !reachedEOF, totalDuration >= 75.0 {
+                do {
+                    let tailStartTarget = max(60.0, totalDuration - 64.0)
+                    try await demuxer.seek(toTime: tailStartTarget)
+                    var tailSamples = [Float]()
+                    var tailRate = analysisRate
+                    var actualTailStartPTS: Double?
+                    let maxTailSamples = Int(80.0 * tailRate)
+
+                    while !Task.isCancelled, tailSamples.count < maxTailSamples {
+                        guard let packet = try await demuxer.nextPacket() else { break }
+                        let pcm = try decoder.decode(packet)
+                        guard pcm.frameLength > 0 else { continue }
+                        if actualTailStartPTS == nil {
+                            actualTailStartPTS = packet.ptsSeconds
+                        }
+                        let rate = pcm.format.sampleRate / 2.0
+                        if rate > 0 {
+                            tailRate = rate
+                        }
+                        tailSamples.append(contentsOf: AudioTrackAnalyzer.extractMonoSamples(from: pcm, decimationFactor: 2))
+                    }
+
+                    if !Task.isCancelled, let tailStartPTS = actualTailStartPTS {
+                        let tailFeatures = AudioTrackAnalyzer.analyzeTail(
+                            tailMonoSamples: tailSamples,
+                            sampleRate: tailRate,
+                            tailStartTimeSeconds: tailStartPTS,
+                            totalTrackDurationSeconds: totalDuration,
+                            headFeatures: features
+                        )
+                        features = features.withTail(tailFeatures)
+                    }
+                } catch {
+                    // Keep head features if seeking/decoding the tail fails.
+                }
+            }
+
+            guard !Task.isCancelled else { return nil }
             await featuresCache.store(features)
             AppLogStore.shared.log(
                 "Analyzed \(features.trackID): \(Self.describeFeatures(features)) (window=\(String(format: "%.0f", features.analyzedDurationSeconds))s)",
@@ -888,7 +947,9 @@ public actor AudioPipeline {
     }
 
     private func runRateEaseLoop(deck: DeckID, from startRate: Float, generation: UUID) async {
-        let steps = 60
+        // Glide back to 1.0x at ~0.4%/s (3s...14s) so the recovery is imperceptible to the listener.
+        let glideSeconds = min(max(Double(abs(startRate - 1.0)) / 0.004, 3.0), 14.0)
+        let steps = max(20, Int((glideSeconds / 0.05).rounded()))
         for step in 1...steps {
             try? await Task.sleep(for: .milliseconds(50))
             guard !Task.isCancelled, playbackGeneration == generation else { return }
@@ -914,6 +975,11 @@ public actor AudioPipeline {
                    currentDuration >= max(20.0, crossfadeDuration * 2.5) {
                     let outFeatures = await featuresCache.features(for: trackID)
                     let inFeatures = await featuresCache.features(for: nextStream.trackID)
+                    let effectiveOutroKind: DetectedOutroKind = activeOutroDetector.detectedOutroKind != .none
+                        ? activeOutroDetector.detectedOutroKind
+                        : (outFeatures?.outroKind ?? .none)
+                    let hasNaturalFadeOut = effectiveOutroKind == .naturalFadeOut
+                    let liveBeatOffset = activeBeatPhaseTracker.estimatedBeatOffsetSeconds(bpm: outFeatures?.bpm ?? 0)
                     let previewPlan = DJTransitionPlanner.plan(
                         outgoing: outFeatures,
                         incoming: inFeatures,
@@ -923,21 +989,32 @@ public actor AudioPipeline {
                         allowCreativeEffects: allowIntroSkip,
                         crossfadeMode: crossfadeMode,
                         outgoingVocalPresence: outgoingTailVocalPresence,
-                        outgoingHasNaturalFadeOut: activeOutroDetector.detectedOutroKind == .naturalFadeOut
+                        outgoingHasNaturalFadeOut: hasNaturalFadeOut,
+                        outgoingOutroKind: effectiveOutroKind,
+                        liveOutgoingBeatOffsetSeconds: liveBeatOffset
                     )
                     let defaultFadeStart = currentDuration - previewPlan.durationSeconds
-                    let targetFadeStart: TimeInterval = if crossfadeMode == .auto,
-                                                           let outroStart = activeOutroDetector.detectedOutroStart {
-                        min(defaultFadeStart, max(currentDuration - 24.0, outroStart))
+                    let targetFadeStart: TimeInterval
+                    let outroTriggerLabel: String?
+                    if crossfadeMode == .auto,
+                       let outMix = outFeatures?.mixOutSeconds,
+                       outMix > 0 {
+                        targetFadeStart = min(defaultFadeStart, max(currentDuration - 32.0, outMix))
+                        outroTriggerLabel = outFeatures?.outroKind.rawValue
+                    } else if crossfadeMode == .auto,
+                              let outroStart = activeOutroDetector.detectedOutroStart {
+                        targetFadeStart = min(defaultFadeStart, max(currentDuration - 24.0, outroStart))
+                        outroTriggerLabel = activeOutroDetector.detectedOutroKind.rawValue
                     } else {
-                        defaultFadeStart
+                        targetFadeStart = defaultFadeStart
+                        outroTriggerLabel = nil
                     }
                     let remaining = currentDuration - currentPosition
                     if previewPlan.durationSeconds > 0,
                        currentPosition >= targetFadeStart - 1.5 && remaining > 0.6 {
-                        if targetFadeStart < defaultFadeStart - 0.5 {
+                        if targetFadeStart < defaultFadeStart - 0.5, let triggerKind = outroTriggerLabel {
                             AppLogStore.shared.log(
-                                "Outro trigger (\(activeOutroDetector.detectedOutroKind.rawValue)) \(trackID): fadeAt=\(String(format: "%.1f", targetFadeStart))s (default=\(String(format: "%.1f", defaultFadeStart))s, dur=\(String(format: "%.1f", currentDuration))s)",
+                                "Outro trigger (\(triggerKind)) \(trackID): fadeAt=\(String(format: "%.1f", targetFadeStart))s (default=\(String(format: "%.1f", defaultFadeStart))s, dur=\(String(format: "%.1f", currentDuration))s)",
                                 level: .info,
                                 category: "Mix"
                             )
@@ -1011,6 +1088,11 @@ public actor AudioPipeline {
                 : nil
 
             updateMeasuredPosition()
+            let effectiveOutroKind: DetectedOutroKind = activeOutroDetector.detectedOutroKind != .none
+                ? activeOutroDetector.detectedOutroKind
+                : (outgoingFeatures?.outroKind ?? .none)
+            let hasNaturalFadeOut = effectiveOutroKind == .naturalFadeOut
+            let liveBeatOffset = activeBeatPhaseTracker.estimatedBeatOffsetSeconds(bpm: outgoingFeatures?.bpm ?? 0)
             let plan = DJTransitionPlanner.plan(
                 outgoing: outgoingFeatures,
                 incoming: incomingFeatures,
@@ -1020,7 +1102,9 @@ public actor AudioPipeline {
                 allowCreativeEffects: allowIntroSkip,
                 crossfadeMode: crossfadeMode,
                 outgoingVocalPresence: outgoingTailVocalPresence,
-                outgoingHasNaturalFadeOut: activeOutroDetector.detectedOutroKind == .naturalFadeOut
+                outgoingHasNaturalFadeOut: hasNaturalFadeOut,
+                outgoingOutroKind: effectiveOutroKind,
+                liveOutgoingBeatOffsetSeconds: liveBeatOffset
             )
 
             let standbyTargetStart: TimeInterval = (
