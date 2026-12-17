@@ -51,6 +51,7 @@ public struct SystemVolumeSlider: View {
     @State private var atLowerBoundary = false
     @State private var atUpperBoundary = false
     @State private var boundaryHitCount = 0
+    @State private var speakerNudgeCount = 0
 
     public init(onDragStateChange: ((Bool) -> Void)? = nil) {
         self.onDragStateChange = onDragStateChange
@@ -62,10 +63,18 @@ public struct SystemVolumeSlider: View {
 
     public var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            Image(systemName: "speaker.fill")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(ink.opacity(0.62))
-                .frame(height: 24)
+            Button {
+                controller.setSystemVolume(controller.volume - 0.08)
+                speakerNudgeCount += 1
+            } label: {
+                Image(systemName: "speaker.fill")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(ink.opacity(0.62))
+                    .frame(height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.tactile)
+            .accessibilityLabel("Decrease Volume")
 
             GeometryReader { proxy in
                 let width = max(proxy.size.width, 1)
@@ -97,11 +106,20 @@ public struct SystemVolumeSlider: View {
             }
             .frame(height: 24)
             .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.75), trigger: boundaryHitCount)
+            .sensoryFeedback(.selection, trigger: speakerNudgeCount)
 
-            Image(systemName: "speaker.wave.3.fill")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(ink.opacity(0.62))
-                .frame(height: 24)
+            Button {
+                controller.setSystemVolume(controller.volume + 0.08)
+                speakerNudgeCount += 1
+            } label: {
+                Image(systemName: "speaker.wave.3.fill")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(ink.opacity(0.62))
+                    .frame(height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.tactile)
+            .accessibilityLabel("Increase Volume")
         }
         .background {
             VolumeBridgeRepresentable(controller: controller)

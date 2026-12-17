@@ -6,10 +6,8 @@ struct DJView: View {
     @Environment(DJStore.self) private var djStore
     @Environment(PlaybackStore.self) private var playbackStore
     @Environment(LibraryStore.self) private var libraryStore
-    @Environment(DownloadStore.self) private var downloadStore
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("developerModeEnabled") private var developerModeEnabled = false
 
     var isEmbeddedBelowPlayer: Bool = false
     var scrollProgress: CGFloat = 1
@@ -244,67 +242,19 @@ struct DJView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(isLiked ? "Remove from Library" : "Like")
 
-                miniMoreMenu(track: track)
+                miniMoreMenu
             }
         }
     }
 
-    private func miniMoreMenu(track: Track) -> some View {
-        let isDisliked = libraryStore.isTrackDisliked(track.id)
-        return Menu {
-            if !djStore.messages.isEmpty {
-                Button("Session History", systemImage: "clock") {
-                    isFullHistoryPresented = true
-                }
-                Divider()
-            }
-
-            if djStore.isActive {
-                Button("End DJ", systemImage: "stop.circle", role: .destructive) {
-                    djStore.stopSession()
-                    onDismissToPlayer?()
-                }
-            } else if developerModeEnabled {
-                Button("Start DJ", systemImage: "sparkles") {
-                    Task { await djStore.startSession() }
-                }
-            }
-
-            Divider()
-
-            Button(
-                isDisliked ? "Remove Dislike" : "Dislike",
-                systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
-            ) {
-                libraryStore.toggleDislikeTrack(track)
-            }
-            AddToPlaylistMenu(track: track)
-            MusicShareLink(track: track)
-
-            if let onOpenArtist, !track.artist.isEmpty, track.artist != "Unknown Artist" {
-                Button("Go to Artist", systemImage: "person.crop.circle") {
-                    onOpenArtist(track)
-                }
-            }
-            if let onOpenAlbum, let album = track.album, !album.isEmpty {
-                Button("Go to Album", systemImage: "square.stack") {
-                    onOpenAlbum(track)
-                }
-            }
-
-            let isDownloaded = downloadStore.isDownloaded(track.id)
-            let isActive = downloadStore.isDownloadingOrQueued(track.id)
-            Button(
-                isDownloaded ? "Remove Download" : (isActive ? "Downloading…" : "Download for Offline"),
-                systemImage: isDownloaded ? "trash" : "arrow.down.circle"
-            ) {
-                if isDownloaded {
-                    downloadStore.removeDownload(trackID: track.id)
-                } else {
-                    downloadStore.download(track: track)
-                }
-            }
-            .disabled(isActive)
+    private var miniMoreMenu: some View {
+        Menu {
+            NowPlayingTrackMenuContent(
+                onOpenArtist: onOpenArtist,
+                onOpenAlbum: onOpenAlbum,
+                onOpenHistory: djStore.messages.isEmpty ? nil : { isFullHistoryPresented = true },
+                onAfterEndDJ: { onDismissToPlayer?() }
+            )
         } label: {
             Image(systemName: "ellipsis")
                 .font(.body.weight(.medium))
@@ -312,6 +262,7 @@ struct DJView: View {
                 .frame(width: 30, height: 30)
                 .contentShape(.circle)
         }
+        .menuOrder(.fixed)
     }
 
     // MARK: - Top Session Status Row (Vibe Rendered Once)
@@ -361,9 +312,49 @@ struct DJView: View {
 
     // MARK: - Bottom-Anchored DJ Voice History & Phase Ring
 
+    private enum DJMarkAnchor: Equatable {
+        case message(UUID)
+        case bottom
+    }
+
+    private var markZoomTransition: AnyTransition {
+        if reduceMotion {
+            return .opacity
+        }
+        return .asymmetric(
+            insertion: .scale(scale: 0.45).combined(with: .opacity),
+            removal: .scale(scale: 0.45).combined(with: .opacity)
+        )
+    }
+
+    private var activeDJPhaseMark: some View {
+        KanagawaDJMark(
+            mode: markMode,
+            audioLevel: djStore.speechAudioLevel,
+            color: trackAccentColor,
+            size: 44,
+            isActive: djStore.isActive || markMode != .silent
+        )
+        .onGeometryChange(for: CGRect.self) { markProxy in
+            guard let space = stageCoordinateSpaceName else { return .zero }
+            return markProxy.frame(in: .named(space))
+        } action: { frame in
+            guard frame.width > 0 else { return }
+            trackedMarkFrame = frame
+            emitShockwave(for: frame)
+        }
+    }
+
     private var historyFeed: some View {
         let messages = djStore.messages
         let latestAssistantID = messages.last(where: { $0.role == .assistant })?.id
+        let markAnchor: DJMarkAnchor = if djStore.isChatBusy {
+            .bottom
+        } else if let latestAssistantID {
+            .message(latestAssistantID)
+        } else {
+            .bottom
+        }
 
         return GeometryReader { feedGeo in
             ScrollViewReader { proxy in
@@ -371,45 +362,37 @@ struct DJView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         Spacer(minLength: 0)
 
-                        KanagawaDJMark(
-                            mode: markMode,
-                            audioLevel: djStore.speechAudioLevel,
-                            color: trackAccentColor,
-                            size: 44,
-                            isActive: djStore.isActive || markMode != .silent
-                        )
-                        .padding(.bottom, 12)
-                        .onGeometryChange(for: CGRect.self) { markProxy in
-                            guard let space = stageCoordinateSpaceName else { return .zero }
-                            return markProxy.frame(in: .named(space))
-                        } action: { frame in
-                            guard frame.width > 0 else { return }
-                            trackedMarkFrame = frame
-                            emitShockwave(for: frame)
-                        }
-
                         if !messages.isEmpty {
                             VStack(alignment: .leading, spacing: 14) {
                                 ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                                     let restOpacity = restingOpacity(index: index, total: messages.count)
-                                    historyRow(
-                                        message,
-                                        isLatestAssistant: message.id == latestAssistantID
-                                    )
-                                    .opacity(isReplying ? 1.0 : restOpacity)
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        if markAnchor == .message(message.id) {
+                                            activeDJPhaseMark
+                                                .padding(.top, 2)
+                                                .transition(markZoomTransition)
+                                        }
+
+                                        historyRow(
+                                            message,
+                                            isLatestAssistant: message.id == latestAssistantID
+                                        )
+                                        .opacity(isReplying ? 1.0 : restOpacity)
+                                    }
                                     .id(message.id)
                                 }
                             }
                         }
 
-                        if djStore.isChatBusy {
-                            DJWavePill(
-                                style: .working,
-                                color: Color(red: 1.0, green: 0.72, blue: 0.28),
-                                audioLevel: 0
-                            )
-                            .padding(.top, 12)
+                        if markAnchor == .bottom {
+                            activeDJPhaseMark
+                                .padding(.top, messages.isEmpty ? 0 : 14)
+                                .transition(markZoomTransition)
                         }
+
+                        Color.clear
+                            .frame(height: 1)
+                            .id("dj-feed-bottom")
                     }
                     .padding(.top, 12)
                     .padding(.bottom, 24)
@@ -417,6 +400,10 @@ struct DJView: View {
                         maxWidth: .infinity,
                         minHeight: feedGeo.size.height,
                         alignment: .bottomLeading
+                    )
+                    .animation(
+                        reduceMotion ? .easeInOut(duration: 0.2) : KanagawaSprings.state,
+                        value: markAnchor
                     )
                 }
                 .defaultScrollAnchor(.bottom)
@@ -440,10 +427,14 @@ struct DJView: View {
                     }
                 }
                 .onChange(of: djStore.messages.count) { _, _ in
-                    if let lastID = djStore.messages.last?.id {
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
-                            proxy.scrollTo(lastID, anchor: .bottom)
-                        }
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                        proxy.scrollTo("dj-feed-bottom", anchor: .bottom)
+                    }
+                }
+                .onChange(of: djStore.isChatBusy) { _, busy in
+                    guard busy else { return }
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                        proxy.scrollTo("dj-feed-bottom", anchor: .bottom)
                     }
                 }
             }

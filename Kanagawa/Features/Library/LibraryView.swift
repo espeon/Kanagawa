@@ -153,6 +153,7 @@ struct LibraryView: View {
                 }
                 .padding(.bottom, isDesktop ? 110 : 108)
             }
+            .stabilizeTabBottomAccessory()
             .refreshable {
                 await libraryStore.syncWithYouTubeMusic()
             }
@@ -476,6 +477,8 @@ struct CollectionDetailListView: View {
             }
             #else
             listView
+                .contentMargins(.bottom, 64, for: .scrollContent)
+                .stabilizeTabBottomAccessory()
             #endif
         }
         .musicDropBorder(isLibraryDropTargeted && category != .history, cornerRadius: 12)

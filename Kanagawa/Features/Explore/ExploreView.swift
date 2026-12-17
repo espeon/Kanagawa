@@ -125,6 +125,7 @@ struct ExploreView: View {
                     .padding(.bottom, isDesktop ? 110 : 100)
                 }
             }
+            .stabilizeTabBottomAccessory()
             #if os(iOS)
             .navigationTitle("Explore")
             #else

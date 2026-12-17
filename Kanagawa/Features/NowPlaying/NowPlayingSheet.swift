@@ -31,6 +31,8 @@ struct NowPlayingSheet: View {
     @State private var djShockwave: DJBackdropShockwave?
     @State private var coverRingFrame: CGRect = .zero
     @State private var djPageDragOffset: CGFloat = 0
+    @State private var artworkSwipeOffset: CGFloat = 0
+    @State private var trackSkipTrigger = 0
     @State private var pendingDJReplyRequestID: UUID?
     @State private var pendingDJMicRequestID: UUID?
 
@@ -510,7 +512,7 @@ struct NowPlayingSheet: View {
 
                     if djStore.isActive {
                         djPeekPocket(pageHeight: size.height)
-                            .padding(.top, 4)
+                        
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -572,7 +574,6 @@ struct NowPlayingSheet: View {
 
             if djStore.isActive {
                 djPeekPocket(pageHeight: size.height)
-                    .padding(.bottom, 6)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -628,6 +629,9 @@ struct NowPlayingSheet: View {
             y: isPlaying ? 14 : 6
         )
         .scaleEffect(isPlaying ? 1.0 : 0.84)
+        .offset(x: artworkSwipeOffset * 0.34)
+        .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.65), trigger: trackSkipTrigger)
+        .gesture(artworkSwipeGesture)
         .animation(
             reduceMotion ? nil : KanagawaSprings.state,
             value: isPlaying
@@ -636,6 +640,39 @@ struct NowPlayingSheet: View {
             reduceMotion ? .easeInOut(duration: 0.2) : KanagawaSprings.state,
             value: isTakeoverActive
         )
+    }
+
+    private var artworkSwipeGesture: some Gesture {
+        DragGesture(minimumDistance: 20)
+            .onChanged { value in
+                guard playbackStore.currentTrack != nil,
+                      playbackStore.activeNowPlayingMode == .artwork,
+                      abs(value.translation.width) > abs(value.translation.height) * 1.35 else {
+                    return
+                }
+                artworkSwipeOffset = RubberBand.offset(overshoot: value.translation.width, dimension: 220)
+            }
+            .onEnded { value in
+                guard artworkSwipeOffset != 0 else { return }
+                let projected = VelocityProjection.projectedEndpoint(
+                    current: artworkSwipeOffset,
+                    velocity: value.velocity.width
+                )
+                if projected < -95 || artworkSwipeOffset < -75 {
+                    trackSkipTrigger += 1
+                    playbackStore.nextTrack()
+                } else if projected > 95 || artworkSwipeOffset > 75 {
+                    trackSkipTrigger += 1
+                    playbackStore.previousTrack()
+                }
+                if reduceMotion {
+                    artworkSwipeOffset = 0
+                } else {
+                    withAnimation(KanagawaSprings.momentum) {
+                        artworkSwipeOffset = 0
+                    }
+                }
+            }
     }
 
     private func metadataRow(track: Track?, scale: CGFloat = 1.0) -> some View {
@@ -790,16 +827,25 @@ struct NowPlayingSheet: View {
 
     private func compactTrackHeader(track: Track?) -> some View {
         HStack(spacing: 12) {
-            AsyncImage(url: track?.artworkURL) { phase in
-                if let image = phase.image {
-                    image.resizable().scaledToFill()
-                } else {
-                    ink.opacity(0.15)
+            Button {
+                previousMode = playbackStore.activeNowPlayingMode
+                withAnimation(modeAnimation) {
+                    playbackStore.activeNowPlayingMode = .artwork
                 }
+            } label: {
+                AsyncImage(url: track?.artworkURL) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                    } else {
+                        ink.opacity(0.15)
+                    }
+                }
+                .frame(width: 48, height: 48)
+                .clipShape(.rect(cornerRadius: 8))
             }
-            .frame(width: 48, height: 48)
-            .clipShape(.rect(cornerRadius: 8))
+            .buttonStyle(.plain)
             .matchedIf(!reduceMotion, id: "np-artwork", in: modeNamespace)
+            .accessibilityLabel("Show Album Artwork")
 
             VStack(alignment: .leading, spacing: 2) {
                 MarqueeText(track?.title ?? "Not Playing", font: .headline.weight(.semibold))
@@ -1216,61 +1262,72 @@ struct NowPlayingSheet: View {
 }
 
 private struct NowPlayingMoreMenu: View {
-    @Environment(PlaybackStore.self) private var playbackStore
-    @Environment(LibraryStore.self) private var libraryStore
-    @Environment(DownloadStore.self) private var downloadStore
-    @Environment(LyricsTranslationStore.self) private var translationStore
-    @Environment(DJStore.self) private var djStore
-    @AppStorage("developerModeEnabled") private var developerModeEnabled = false
-
     let ink: Color
     @Binding var isEQPresented: Bool
     var onOpenArtist: ((Track) -> Void)?
     var onOpenAlbum: ((Track) -> Void)?
 
     var body: some View {
+        Menu {
+            NowPlayingTrackMenuContent(
+                onOpenEQ: { isEQPresented = true },
+                onOpenArtist: onOpenArtist,
+                onOpenAlbum: onOpenAlbum
+            )
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(ink.opacity(0.86))
+                .frame(width: 32, height: 32)
+                .background(ink.opacity(0.14), in: .circle)
+                .contentShape(.circle)
+        }
+        .menuOrder(.fixed)
+        .accessibilityLabel("More Track Options")
+    }
+}
+
+struct NowPlayingTrackMenuContent: View {
+    @Environment(PlaybackStore.self) private var playbackStore
+    @Environment(LibraryStore.self) private var libraryStore
+    @Environment(DownloadStore.self) private var downloadStore
+    @Environment(DJStore.self) private var djStore
+    @AppStorage("developerModeEnabled") private var developerModeEnabled = false
+
+    var onOpenEQ: (() -> Void)? = nil
+    var onOpenArtist: ((Track) -> Void)? = nil
+    var onOpenAlbum: ((Track) -> Void)? = nil
+    var onOpenHistory: (() -> Void)? = nil
+    var onAfterEndDJ: (() -> Void)? = nil
+
+    var body: some View {
         @Bindable var store = playbackStore
 
-        Menu {
-            if let track = playbackStore.currentTrack {
-                let isSaved = libraryStore.isTrackSaved(track.id)
-                let isDisliked = libraryStore.isTrackDisliked(track.id)
-                Button(
-                    isSaved ? "Remove from Library" : "Add to Library",
-                    systemImage: isSaved ? "heart.fill" : "heart"
-                ) {
-                    libraryStore.toggleSaveTrack(track)
-                }
+        if let track = playbackStore.currentTrack {
+            let isDisliked = libraryStore.isTrackDisliked(track.id)
+            let isDownloaded = downloadStore.isDownloaded(track.id)
+            let isDownloadActive = downloadStore.isDownloadingOrQueued(track.id)
+            let canOpenArtist = onOpenArtist != nil && !track.artist.isEmpty && track.artist != "Unknown Artist"
+            let canOpenAlbum = onOpenAlbum != nil && track.album.map { !$0.isEmpty } ?? false
+            let hasShareArtist = track.artistID != nil && !track.artist.isEmpty && track.artist != "Unknown Artist"
+            let hasShareAlbum = track.albumID != nil && track.album.map { !$0.isEmpty } ?? false
+
+            Section {
                 Button(
                     isDisliked ? "Remove Dislike" : "Dislike",
                     systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
                 ) {
                     libraryStore.toggleDislikeTrack(track)
                 }
+
                 AddToPlaylistMenu(track: track)
-                MusicShareLink(track: track)
-                if let artistID = track.artistID, !track.artist.isEmpty, track.artist != "Unknown Artist" {
-                    MusicShareLink(artist: ArtistSummary(id: artistID, name: track.artist))
-                }
-                if let albumID = track.albumID, let album = track.album, !album.isEmpty {
-                    MusicShareLink(album: AlbumSummary(id: albumID, title: album, artist: track.artist))
+
+                Button("Start Radio", systemImage: "dot.radiowaves.left.and.right") {
+                    playbackStore.playRadio(for: track)
                 }
 
-                if onOpenArtist != nil, !track.artist.isEmpty, track.artist != "Unknown Artist" {
-                    Button("Go to Artist", systemImage: "person.crop.circle") {
-                        onOpenArtist?(track)
-                    }
-                }
-                if onOpenAlbum != nil, let album = track.album, !album.isEmpty {
-                    Button("Go to Album", systemImage: "square.stack") {
-                        onOpenAlbum?(track)
-                    }
-                }
-
-                let isDownloaded = downloadStore.isDownloaded(track.id)
-                let isActive = downloadStore.isDownloadingOrQueued(track.id)
                 Button(
-                    isDownloaded ? "Remove Download" : (isActive ? "Downloading…" : "Download for Offline"),
+                    isDownloaded ? "Remove Download" : (isDownloadActive ? "Downloading…" : "Download"),
                     systemImage: isDownloaded ? "trash" : "arrow.down.circle"
                 ) {
                     if isDownloaded {
@@ -1279,30 +1336,79 @@ private struct NowPlayingMoreMenu: View {
                         downloadStore.download(track: track)
                     }
                 }
-                .disabled(isActive)
+                .disabled(isDownloadActive)
             }
 
-            Toggle(
-                "Loudness Normalization",
-                systemImage: "speaker.wave.2",
-                isOn: $store.loudnessNormalizationEnabled
-            )
+            Section {
+                if hasShareArtist || hasShareAlbum {
+                    Menu("Share", systemImage: "square.and.arrow.up") {
+                        MusicShareLink(track: track)
+                        if let artistID = track.artistID, !track.artist.isEmpty, track.artist != "Unknown Artist" {
+                            MusicShareLink(artist: ArtistSummary(id: artistID, name: track.artist))
+                        }
+                        if let albumID = track.albumID, let album = track.album, !album.isEmpty {
+                            MusicShareLink(album: AlbumSummary(id: albumID, title: album, artist: track.artist))
+                        }
+                    }
+                } else {
+                    MusicShareLink(track: track)
+                }
 
-            Button("Equalizer", systemImage: "slider.vertical.3") {
-                isEQPresented = true
+                if canOpenArtist && canOpenAlbum {
+                    Menu("Go to", systemImage: "arrow.up.forward.app") {
+                        Button("Artist", systemImage: "person.crop.circle") {
+                            onOpenArtist?(track)
+                        }
+                        Button("Album", systemImage: "square.stack") {
+                            onOpenAlbum?(track)
+                        }
+                    }
+                } else if canOpenArtist {
+                    Button("Go to Artist", systemImage: "person.crop.circle") {
+                        onOpenArtist?(track)
+                    }
+                } else if canOpenAlbum {
+                    Button("Go to Album", systemImage: "square.stack") {
+                        onOpenAlbum?(track)
+                    }
+                }
+
+                audioMenu(store: $store)
             }
+        } else {
+            audioMenu(store: $store)
+        }
 
-            if djStore.isActive {
-                Divider()
+        if djStore.isActive {
+            Section {
+                if let onOpenHistory {
+                    Button("Session History", systemImage: "clock", action: onOpenHistory)
+                }
                 Button("End DJ", systemImage: "stop.circle", role: .destructive) {
                     djStore.stopSession()
+                    onAfterEndDJ?()
                 }
-            } else if developerModeEnabled {
-                Divider()
+            }
+        } else if developerModeEnabled {
+            Section {
                 Button("Start DJ", systemImage: "sparkles") {
                     Task { await djStore.startSession() }
                 }
             }
+        }
+    }
+
+    private func audioMenu(store: Bindable<PlaybackStore>) -> some View {
+        Menu("Audio", systemImage: "slider.vertical.3") {
+            if let onOpenEQ {
+                Button("Equalizer", systemImage: "slider.vertical.3", action: onOpenEQ)
+            }
+
+            Toggle(
+                "Normalize Audio",
+                systemImage: "speaker.wave.2",
+                isOn: store.loudnessNormalizationEnabled
+            )
 
             if let stream = playbackStore.activeStream {
                 Divider()
@@ -1314,15 +1420,7 @@ private struct NowPlayingMoreMenu: View {
                     }
                 }
             }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(ink.opacity(0.86))
-                .frame(width: 32, height: 32)
-                .background(ink.opacity(0.14), in: .circle)
-                .contentShape(.circle)
         }
-        .accessibilityLabel("More Track Options")
     }
 }
 
@@ -1396,81 +1494,12 @@ private struct NowPlayingSyncedLyricsView: View {
 
 #if os(macOS)
 private struct MacNowPlayingMoreMenuItems: View {
-    @Environment(PlaybackStore.self) private var playbackStore
-    @Environment(LibraryStore.self) private var libraryStore
-    @Environment(DownloadStore.self) private var downloadStore
-    @Environment(LyricsTranslationStore.self) private var translationStore
-    @Environment(DJStore.self) private var djStore
-    @AppStorage("developerModeEnabled") private var developerModeEnabled = false
-
     @Binding var isEQPresented: Bool
 
     var body: some View {
-        @Bindable var store = playbackStore
-
-        if let track = playbackStore.currentTrack {
-            let isSaved = libraryStore.isTrackSaved(track.id)
-            let isDisliked = libraryStore.isTrackDisliked(track.id)
-            Button("Start Radio", systemImage: "dot.radiowaves.left.and.right") {
-                playbackStore.playRadio(for: track)
-            }
-            Button(
-                isSaved ? "Remove from Library" : "Add to Library",
-                systemImage: isSaved ? "heart.fill" : "heart"
-            ) {
-                libraryStore.toggleSaveTrack(track)
-            }
-            Button(
-                isDisliked ? "Remove Dislike" : "Dislike",
-                systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
-            ) {
-                libraryStore.toggleDislikeTrack(track)
-            }
-            AddToPlaylistMenu(track: track)
-            MusicShareLink(track: track)
-            if let artistID = track.artistID, !track.artist.isEmpty, track.artist != "Unknown Artist" {
-                MusicShareLink(artist: ArtistSummary(id: artistID, name: track.artist))
-            }
-            if let albumID = track.albumID, let album = track.album, !album.isEmpty {
-                MusicShareLink(album: AlbumSummary(id: albumID, title: album, artist: track.artist))
-            }
-
-            let isDownloaded = downloadStore.isDownloaded(track.id)
-            let isActive = downloadStore.isDownloadingOrQueued(track.id)
-            Button(
-                isDownloaded ? "Remove Download" : (isActive ? "Downloading…" : "Download for Offline"),
-                systemImage: isDownloaded ? "trash" : "arrow.down.circle"
-            ) {
-                if isDownloaded {
-                    downloadStore.removeDownload(trackID: track.id)
-                } else {
-                    downloadStore.download(track: track)
-                }
-            }
-            .disabled(isActive)
-        }
-
-        Toggle(
-            "Loudness Normalization",
-            systemImage: "speaker.wave.2",
-            isOn: $store.loudnessNormalizationEnabled
+        NowPlayingTrackMenuContent(
+            onOpenEQ: { isEQPresented = true }
         )
-
-        Button("Equalizer", systemImage: "slider.vertical.3") {
-            isEQPresented = true
-        }
-
-        if djStore.isActive {
-            Divider()
-            Button("End DJ", systemImage: "stop.circle", role: .destructive) {
-                djStore.stopSession()
-            }
-        } else if developerModeEnabled {
-            Divider()
-            Button("Start DJ", systemImage: "sparkles") {
-                Task { await djStore.startSession() }
-            }
-        }
     }
 }
 

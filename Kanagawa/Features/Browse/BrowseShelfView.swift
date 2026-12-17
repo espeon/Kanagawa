@@ -360,15 +360,19 @@ extension View {
     func withBrowseDestinations() -> some View {
         navigationDestination(for: AlbumSummary.self) { album in
             AlbumDetailView(summary: album)
+                .stabilizeTabBottomAccessory()
         }
         .navigationDestination(for: PlaylistSummary.self) { playlist in
             AlbumDetailView(playlist: playlist)
+                .stabilizeTabBottomAccessory()
         }
         .navigationDestination(for: ArtistSummary.self) { artist in
             ArtistDetailView(summary: artist)
+                .stabilizeTabBottomAccessory()
         }
         .navigationDestination(for: DiscographyRoute.self) { route in
             DiscographyGridView(route: route)
+                .stabilizeTabBottomAccessory()
         }
     }
 }

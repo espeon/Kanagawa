@@ -141,6 +141,7 @@ struct ListenNowView: View {
                     .padding(.bottom, isDesktop ? 110 : 100)
                 }
             }
+            .stabilizeTabBottomAccessory()
             #if os(iOS)
             .navigationTitle("Listen Now")
             .navigationBarTitleDisplayMode(.inline)

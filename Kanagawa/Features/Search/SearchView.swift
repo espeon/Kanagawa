@@ -156,6 +156,8 @@ struct SearchView: View {
                     ContentUnavailableView.search(text: query)
                 }
             }
+            .contentMargins(.bottom, 64, for: .scrollContent)
+            .stabilizeTabBottomAccessory()
             .navigationTitle("Search")
             .withBrowseDestinations()
             .searchable(text: $query, prompt: "Songs, albums, artists, playlists")
