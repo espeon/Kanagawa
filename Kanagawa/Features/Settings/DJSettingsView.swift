@@ -38,8 +38,9 @@ struct DJSettingsView: View {
                             .truncationMode(.middle)
                     }
                     LabeledContent("API Key") {
-                        Text(translationStore.apiKey.isEmpty ? "Not set" : "Shared from Translation")
-                            .foregroundStyle(translationStore.apiKey.isEmpty ? .orange : .secondary)
+                        let sharedKeyEmpty = translationStore.apiKey.isEmpty
+                        Text(sharedKeyEmpty ? (DJAgent.isAppleIntelligenceAvailable ? "Apple Intelligence (Fallback)" : "Not set") : "Shared from Translation")
+                            .foregroundStyle(sharedKeyEmpty && !DJAgent.isAppleIntelligenceAvailable ? .orange : .secondary)
                     }
                 } else {
                     HStack {

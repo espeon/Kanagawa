@@ -3,6 +3,9 @@ import KanagawaAudio
 import KanagawaCore
 import Observation
 import SwiftData
+#if os(iOS) && canImport(BackgroundTasks)
+import BackgroundTasks
+#endif
 
 struct LocalDownloadDescriptor: Sendable {
     let fileURL: URL
@@ -38,6 +41,7 @@ final class DownloadStore {
     private var workerTask: Task<Void, Never>?
 
     private static let capKey = "kanagawa.downloadStorageCapMB"
+    static let backgroundAudioAnalysisTaskID = "vg.nat.Kanagawa.audioAnalysis"
 
     init(
         modelContext: ModelContext,
@@ -209,10 +213,32 @@ final class DownloadStore {
             try modelContext.save()
             reloadFromStore()
             enforceStorageCap(preserving: track.id)
+            scheduleBackgroundAudioAnalysisIfSupported()
         } catch is CancellationError {
             return
         } catch {
             lastError = "\(track.title): \(error.localizedDescription)"
+        }
+    }
+
+    private func scheduleBackgroundAudioAnalysisIfSupported() {
+        #if os(iOS) && canImport(BackgroundTasks)
+        guard #available(iOS 27.0, *) else { return }
+        let request = BGProcessingTaskRequest(identifier: Self.backgroundAudioAnalysisTaskID)
+        request.requiresNetworkConnectivity = false
+        request.requiresExternalPower = false
+        try? BGTaskScheduler.shared.submit(request)
+        #endif
+    }
+
+    func runBackgroundAudioAnalysis(using playbackStore: PlaybackStore, limit: Int = 6) async {
+        let trackIDs = Array(downloadedTrackIDs.prefix(limit))
+        for trackID in trackIDs {
+            guard !Task.isCancelled,
+                  let descriptor = localPlaybackDescriptor(for: trackID) else {
+                continue
+            }
+            await playbackStore.preAnalyzeDownloadedTrack(descriptor, trackID: trackID)
         }
     }
 

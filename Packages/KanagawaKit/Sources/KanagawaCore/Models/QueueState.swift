@@ -156,6 +156,15 @@ public struct QueueState: Equatable, Sendable {
         }
     }
 
+    public mutating func moveItems(withIDs sourceIDs: [UUID], beforeTargetID targetID: UUID?) {
+        let sourceSet = Set(sourceIDs)
+        guard !sourceSet.isEmpty else { return }
+        if let targetID, sourceSet.contains(targetID) { return }
+        let indices = IndexSet(items.indices.filter { sourceSet.contains(items[$0].id) })
+        let targetIndex = targetID.flatMap { id in items.firstIndex { $0.id == id } } ?? items.count
+        move(fromOffsets: indices, toOffset: targetIndex)
+    }
+
     @discardableResult
     public mutating func advanceToNext(manual: Bool = false) -> QueueItem? {
         guard let current = currentIndex, !items.isEmpty else { return nil }

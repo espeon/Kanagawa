@@ -5,6 +5,7 @@ import SwiftUI
 struct ExploreView: View {
     @Environment(PlaybackStore.self) private var playbackStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.kanagawaMetrics) private var metrics
 
     var navigationPath: Binding<NavigationPath>? = nil
 
@@ -80,7 +81,7 @@ struct ExploreView: View {
                                     }
                                     .buttonStyle(.bordered)
                                 }
-                                .padding(.horizontal, isDesktop ? 28 : 20)
+                                .padding(.horizontal, metrics.horizontalPadding)
                             }
 
                             ForEach(shelves) { shelf in
@@ -122,12 +123,14 @@ struct ExploreView: View {
                         }
                     }
                     .padding(.top, isDesktop ? 12 : 16)
-                    .padding(.bottom, isDesktop ? 110 : 100)
+                    .padding(.bottom, metrics.isWide ? 116 : 100)
                 }
             }
+            .kanagawaAdaptiveContainer()
             .stabilizeTabBottomAccessory()
             #if os(iOS)
             .navigationTitle("Explore")
+            .navigationBarTitleDisplayMode(.inline)
             #else
             .navigationTitle("")
             #endif
@@ -180,7 +183,7 @@ struct ExploreView: View {
     }
 
     private var categoryTilesStrip: some View {
-        let pad: CGFloat = isDesktop ? 28 : 20
+        let pad = metrics.horizontalPadding
 
         return ScrollView(.horizontal, showsIndicators: false) {
             GlassEffectContainer(spacing: 10) {
@@ -262,6 +265,6 @@ struct ExploreView: View {
     }
 
     private var shelfSpacing: CGFloat {
-        isDesktop ? 34 : 28
+        metrics.sectionSpacing
     }
 }

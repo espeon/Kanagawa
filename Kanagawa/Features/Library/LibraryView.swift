@@ -40,6 +40,7 @@ struct LibraryView: View {
     @Environment(PlaybackStore.self) private var playbackStore
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(DownloadStore.self) private var downloadStore
+    @Environment(\.kanagawaMetrics) private var metrics
 
     @Query(sort: \SavedTrackEntity.savedAt, order: .reverse)
     private var savedTracks: [SavedTrackEntity]
@@ -75,7 +76,7 @@ struct LibraryView: View {
                         Text(syncError)
                             .font(.caption)
                             .foregroundStyle(.red)
-                            .padding(.horizontal, isDesktop ? 28 : 20)
+                            .padding(.horizontal, metrics.horizontalPadding)
                     }
 
                     #if os(macOS)
@@ -97,7 +98,7 @@ struct LibraryView: View {
                         .frame(maxWidth: .infinity, minHeight: 260)
                     } else {
                         if !recentlyAddedItems.isEmpty {
-                            macRecentlyAddedGrid
+                            recentlyAddedGrid
                         }
 
                         if !recentlyViewed.isEmpty {
@@ -113,20 +114,24 @@ struct LibraryView: View {
                         recentActivityShelf
                     }
                     #else
-                    VStack(spacing: 0) {
-                        ForEach(CollectionCategory.allCases) { category in
-                            NavigationLink(value: category) {
-                                categoryRow(category: category, count: count(for: category))
-                            }
-                            .buttonStyle(.tactile)
+                    if metrics.isWide {
+                        wideCategoryTiles
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(CollectionCategory.allCases) { category in
+                                NavigationLink(value: category) {
+                                    categoryRow(category: category, count: count(for: category))
+                                }
+                                .buttonStyle(.tactile)
 
-                            if category != CollectionCategory.allCases.last {
-                                Divider()
-                                    .padding(.leading, 58)
+                                if category != CollectionCategory.allCases.last {
+                                    Divider()
+                                        .padding(.leading, 58)
+                                }
                             }
                         }
+                        .padding(.top, 4)
                     }
-                    .padding(.top, 4)
 
                     if !recentlyViewed.isEmpty {
                         BrowseShelfView(
@@ -139,26 +144,38 @@ struct LibraryView: View {
                     }
 
                     if !recentlyAddedItems.isEmpty {
-                        BrowseShelfView(
-                            shelf: BrowseShelf(
-                                id: "library_recently_added",
-                                title: "Recently added",
-                                items: recentlyAddedItems
+                        if metrics.isDesktopStyle {
+                            VStack(alignment: .leading, spacing: 14) {
+                                Text("Recently added")
+                                    .font(.title2.weight(.bold))
+                                    .padding(.horizontal, metrics.horizontalPadding)
+
+                                recentlyAddedGrid
+                            }
+                        } else {
+                            BrowseShelfView(
+                                shelf: BrowseShelf(
+                                    id: "library_recently_added",
+                                    title: "Recently added",
+                                    items: recentlyAddedItems
+                                )
                             )
-                        )
+                        }
                     }
 
                     recentActivityShelf
                     #endif
                 }
-                .padding(.bottom, isDesktop ? 110 : 108)
+                .padding(.bottom, metrics.isWide ? 116 : 108)
             }
+            .kanagawaAdaptiveContainer()
             .stabilizeTabBottomAccessory()
             .refreshable {
                 await libraryStore.syncWithYouTubeMusic()
             }
             #if os(iOS)
             .navigationTitle("Library")
+            .navigationBarTitleDisplayMode(UIDevice.current.userInterfaceIdiom == .pad ? .large : .inline)
             #else
             .navigationTitle("")
             #endif
@@ -289,16 +306,55 @@ struct LibraryView: View {
         #endif
     }
 
-    #if os(macOS)
-    private var macRecentlyAddedGrid: some View {
-        let columns = [GridItem(.adaptive(minimum: 168, maximum: 210), spacing: 20)]
+    private var wideCategoryTiles: some View {
+        let columnCount = metrics.isPad && metrics.containerSize.width >= 680 ? 3 : 2
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: columnCount)
 
-        return LazyVGrid(columns: columns, spacing: 22) {
+        return LazyVGrid(columns: columns, spacing: 12) {
+            ForEach(CollectionCategory.allCases) { category in
+                let itemCount = count(for: category)
+                NavigationLink(value: category) {
+                    HStack(spacing: 12) {
+                        Image(systemName: category.systemImage)
+                            .font(.headline.weight(.semibold))
+                            .foregroundStyle(.tint)
+                            .frame(width: 24)
+
+                        Text(category.title)
+                            .font(.headline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 4)
+
+                        if itemCount > 0 {
+                            Text("\(itemCount)")
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 13)
+                    .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 14))
+                }
+                .buttonStyle(.tactile)
+            }
+        }
+        .padding(.horizontal, metrics.horizontalPadding)
+        .padding(.top, 6)
+    }
+
+    private var recentlyAddedGrid: some View {
+        LazyVGrid(columns: metrics.gridColumns, spacing: 22) {
             ForEach(recentlyAddedItems) { item in
                 switch item {
                 case let .album(album):
                     NavigationLink(value: album) {
-                        macAddedCard(artworkURL: album.artworkURL, title: album.title, subtitle: album.artist)
+                        libraryAddedCard(artworkURL: album.artworkURL, title: album.title, subtitle: album.artist)
                     }
                     .buttonStyle(.tactile)
                     .draggable(MusicDragItem.album(album))
@@ -308,7 +364,7 @@ struct LibraryView: View {
 
                 case let .playlist(playlist):
                     NavigationLink(value: playlist) {
-                        macAddedCard(artworkURL: playlist.artworkURL, title: playlist.title, subtitle: playlist.author ?? "Playlist")
+                        libraryAddedCard(artworkURL: playlist.artworkURL, title: playlist.title, subtitle: playlist.author ?? "Playlist")
                     }
                     .buttonStyle(.tactile)
                     .draggable(MusicDragItem.playlist(playlist))
@@ -320,7 +376,7 @@ struct LibraryView: View {
                     Button {
                         playbackStore.play(track: track)
                     } label: {
-                        macAddedCard(artworkURL: track.artworkURL, title: track.title, subtitle: track.artist, isSong: true)
+                        libraryAddedCard(artworkURL: track.artworkURL, title: track.title, subtitle: track.artist, isSong: true)
                     }
                     .buttonStyle(.tactile)
                     .draggable(MusicDragItem.track(track))
@@ -330,7 +386,7 @@ struct LibraryView: View {
 
                 case let .artist(artist):
                     NavigationLink(value: artist) {
-                        macAddedCard(artworkURL: artist.artworkURL, title: artist.name, subtitle: artist.subtitle ?? "Artist", isCircle: true)
+                        libraryAddedCard(artworkURL: artist.artworkURL, title: artist.name, subtitle: artist.subtitle ?? "Artist", isCircle: true)
                     }
                     .buttonStyle(.tactile)
                     .draggable(MusicDragItem.artist(artist))
@@ -340,10 +396,10 @@ struct LibraryView: View {
                 }
             }
         }
-        .padding(.horizontal, 28)
+        .padding(.horizontal, metrics.horizontalPadding)
     }
 
-    private func macAddedCard(artworkURL: URL?, title: String, subtitle: String, isSong: Bool = false, isCircle: Bool = false) -> some View {
+    private func libraryAddedCard(artworkURL: URL?, title: String, subtitle: String, isSong: Bool = false, isCircle: Bool = false) -> some View {
         VStack(alignment: isCircle ? .center : .leading, spacing: 7) {
             AsyncImage(url: artworkURL) { phase in
                 if let image = phase.image {
@@ -369,18 +425,15 @@ struct LibraryView: View {
         }
         .frame(maxWidth: .infinity, alignment: isCircle ? .center : .leading)
     }
-    #endif
 
     private var recentActivityShelf: some View {
-        let pad: CGFloat = isDesktop ? 28 : 20
-        let cardSide: CGFloat = isDesktop ? 176 : 164
+        let pad = metrics.horizontalPadding
+        let cardSide = metrics.squareCardSize
 
         return VStack(alignment: .leading, spacing: 14) {
             Text("Recent activity")
                 .font(.title2.weight(.bold))
-                #if os(macOS)
-                .tracking(-0.4)
-                #endif
+                .tracking(metrics.isDesktopStyle ? -0.4 : 0)
                 .padding(.horizontal, pad)
 
             if playHistory.isEmpty {
@@ -391,7 +444,7 @@ struct LibraryView: View {
             } else {
                 let tracks = Array(playHistory.prefix(20)).map(\.asTrack)
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: isDesktop ? 18 : 14) {
+                    LazyHStack(alignment: .top, spacing: metrics.shelfSpacing) {
                         ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
                             Button {
                                 playbackStore.play(track: track, fromQueue: tracks, startingAt: index)
@@ -436,6 +489,7 @@ struct CollectionDetailListView: View {
     @Environment(PlaybackStore.self) private var playbackStore
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(DownloadStore.self) private var downloadStore
+    @Environment(\.kanagawaMetrics) private var metrics
 
     let category: CollectionCategory
 
@@ -467,20 +521,24 @@ struct CollectionDetailListView: View {
 
     var body: some View {
         Group {
-            #if os(macOS)
-            if category == .albums || category == .playlists || category == .artists {
-                macCollectionGrid
+            if metrics.usesAdaptiveGrid && (category == .albums || category == .playlists || category == .artists) {
+                collectionGrid
+                    #if os(macOS)
                     .navigationTitle("")
+                    #else
+                    .navigationTitle(category.title)
+                    #endif
             } else {
                 listView
+                    #if os(macOS)
                     .safeAreaPadding(.bottom, 96)
+                    #else
+                    .contentMargins(.bottom, 64, for: .scrollContent)
+                    #endif
             }
-            #else
-            listView
-                .contentMargins(.bottom, 64, for: .scrollContent)
-                .stabilizeTabBottomAccessory()
-            #endif
         }
+        .kanagawaAdaptiveContainer()
+        .stabilizeTabBottomAccessory()
         .musicDropBorder(isLibraryDropTargeted && category != .history, cornerRadius: 12)
         .dropDestination(for: MusicDragItem.self) { items, _ in
             switch category {
@@ -586,6 +644,7 @@ struct CollectionDetailListView: View {
         .navigationTitle(category.title)
         #else
         .navigationTitle("")
+        .contentMargins(.bottom, 96, for: .scrollContent)
         #endif
         .refreshable {
             await libraryStore.syncWithYouTubeMusic()
@@ -595,18 +654,19 @@ struct CollectionDetailListView: View {
         }
     }
 
-    #if os(macOS)
-    private var macCollectionGrid: some View {
-        let columns = [GridItem(.adaptive(minimum: 172, maximum: 220), spacing: 20)]
+    private var collectionGrid: some View {
+        let columns = metrics.gridColumns
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                #if os(macOS)
                 VStack(alignment: .leading, spacing: 10) {
                     Text(category.title)
                         .font(.largeTitle.weight(.bold))
                         .tracking(-0.6)
                     Divider()
                 }
+                #endif
 
                 if category == .albums {
                     if savedAlbums.isEmpty {
@@ -621,7 +681,7 @@ struct CollectionDetailListView: View {
                             ForEach(savedAlbums, id: \.browseID) { entity in
                                 let summary = entity.asSummary
                                 NavigationLink(value: summary) {
-                                    macCollectionCard(artworkURL: summary.artworkURL, title: summary.title, subtitle: summary.artist)
+                                    collectionCard(artworkURL: summary.artworkURL, title: summary.title, subtitle: summary.artist)
                                 }
                                 .buttonStyle(.tactile)
                                 .draggable(MusicDragItem.album(summary))
@@ -644,7 +704,7 @@ struct CollectionDetailListView: View {
                             ForEach(savedArtists, id: \.browseID) { entity in
                                 let summary = entity.asSummary
                                 NavigationLink(value: summary) {
-                                    macCollectionCard(artworkURL: summary.artworkURL, title: summary.name, subtitle: summary.subtitle ?? "Artist", isCircle: true)
+                                    collectionCard(artworkURL: summary.artworkURL, title: summary.name, subtitle: summary.subtitle ?? "Artist", isCircle: true)
                                 }
                                 .buttonStyle(.tactile)
                                 .draggable(MusicDragItem.artist(summary))
@@ -666,7 +726,7 @@ struct CollectionDetailListView: View {
                         ForEach(savedPlaylists, id: \.browseID) { entity in
                             let summary = entity.asSummary
                             NavigationLink(value: summary) {
-                                macCollectionCard(artworkURL: summary.artworkURL, title: summary.title, subtitle: summary.author ?? "Playlist")
+                                collectionCard(artworkURL: summary.artworkURL, title: summary.title, subtitle: summary.author ?? "Playlist")
                             }
                             .buttonStyle(.tactile)
                             .draggable(MusicDragItem.playlist(summary))
@@ -677,13 +737,13 @@ struct CollectionDetailListView: View {
                     }
                 }
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, metrics.horizontalPadding)
             .padding(.top, 12)
-            .padding(.bottom, 110)
+            .padding(.bottom, metrics.isWide ? 116 : 100)
         }
     }
 
-    private func macCollectionCard(artworkURL: URL?, title: String, subtitle: String, isCircle: Bool = false) -> some View {
+    private func collectionCard(artworkURL: URL?, title: String, subtitle: String, isCircle: Bool = false) -> some View {
         VStack(alignment: isCircle ? .center : .leading, spacing: 7) {
             AsyncImage(url: artworkURL) { phase in
                 if let image = phase.image {
@@ -709,7 +769,6 @@ struct CollectionDetailListView: View {
         }
         .frame(maxWidth: .infinity, alignment: isCircle ? .center : .leading)
     }
-    #endif
 
     @ViewBuilder
     private var tracksList: some View {

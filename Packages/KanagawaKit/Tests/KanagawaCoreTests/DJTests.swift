@@ -449,6 +449,22 @@ import Testing
     #expect(args7.firstString(["browse_id", "collection_id", "playlist_id", "album_id", "id"]) == "VLPLAduTvGXrzRZGndeio-EsEKPetUg2KjgL")
 }
 
+@Test func djDeClaudeAndThinkingMarkupStripping() throws {
+    let rawWithThinking = """
+    <think>Maybe pick {"bad": true} first, no wait pick t1 and t2.</think>
+    {"theme": "Indie Guitars", "track_ids": ["t1", "t2"], "intro_script": "Energy's up — Phoenix into Alvvays next -- tight snare transition."}
+    """
+    let plan = try DJAgent.parseSetPlanResponse(rawWithThinking, validIDs: ["t1", "t2"])
+    #expect(plan.theme == "Indie Guitars")
+    #expect(plan.trackIDs == ["t1", "t2"])
+    #expect(plan.introScript == "Energy's up, Phoenix into Alvvays next, tight snare transition.")
+    #expect(!plan.introScript.contains("—"))
+    #expect(!plan.introScript.contains("--"))
+
+    let chatReply = "<reasoning>checking queue</reasoning>\nSwapped in 4 fresher tracks — Phoenix stays on deck."
+    #expect(DJAgent.deClaudeText(chatReply) == "Swapped in 4 fresher tracks, Phoenix stays on deck.")
+}
+
 @Test func queueStateInsertAfterTrackIDPlacesAndMovesWithoutDuplicating() {
     func track(_ id: String) -> Track {
         Track(id: id, title: "Title \(id)", artist: "Artist \(id)", duration: 180)
@@ -518,7 +534,7 @@ import Testing
     let spoken = "  That was Tennyson — sliding straight into some fresh UKG next.\n"
     #expect(
         DJAgent.parseInterludeResponse(spoken)
-            == "That was Tennyson — sliding straight into some fresh UKG next."
+            == "That was Tennyson, sliding straight into some fresh UKG next."
     )
 }
 
@@ -598,8 +614,128 @@ import Testing
     #expect(payloads.allSatisfy { $0["content"] != receipt.summary })
 }
 
+private struct DeterministicTestRNG: RandomNumberGenerator {
+    private var state: UInt64 = 0x9E37_79B9_7F4A_7C15
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+}
 
+@Test func djCuratorDiversifyCandidatesCapsArtistAndRotatesCooldowns() {
+    let brunoTracks = (1...8).map { Track(id: "bm\($0)", title: "BM \($0)", artist: "Bruno Major") }
+    let otherTracks = [
+        Track(id: "m1", title: "Show Me How", artist: "Men I Trust"),
+        Track(id: "m2", title: "Numb", artist: "Men I Trust"),
+        Track(id: "c1", title: "Bags", artist: "Clairo"),
+        Track(id: "c2", title: "Amoeba", artist: "Clairo"),
+        Track(id: "f1", title: "Kingston", artist: "Faye Webster"),
+        Track(id: "l1", title: "Yume Utsutsu", artist: "Lamp"),
+        Track(id: "la1", title: "Promise", artist: "Laufey")
+    ]
+    var rng = DeterministicTestRNG()
+    let diversified = DJCuratorFilter.diversifyCandidates(
+        brunoTracks + otherTracks,
+        recentlyServedIDs: ["m1", "bm1"],
+        recentlyPlayedIDs: ["bm2"],
+        recentArtists: ["Bruno Major"],
+        excludingIDs: ["la1"],
+        maxPerArtist: 2,
+        minimumBeforeOverflow: 4,
+        limit: 20,
+        using: &rng
+    )
 
+    #expect(!diversified.contains { $0.id == "la1" })
+    // Fresh non-cooled artists fill the first round before Bruno Major or recently served tracks appear.
+    let firstThreeArtists = Set(diversified.prefix(3).map { DJCuratorFilter.normalizedArtistKey($0.artist) })
+    #expect(!firstThreeArtists.contains("bruno major"))
+    #expect(firstThreeArtists.count == 3)
 
+    let brunoCount = diversified.filter { DJCuratorFilter.normalizedArtistKey($0.artist) == "bruno major" }.count
+    #expect(brunoCount <= 2)
+    // Recently served m1 / bm1 should stay toward the end after fresh candidates.
+    if let m1Index = diversified.firstIndex(where: { $0.id == "m1" }),
+       let c1Index = diversified.firstIndex(where: { $0.id == "c1" }) {
+        #expect(c1Index < m1Index)
+    }
+}
+
+@Test func djCuratorDiversifyCandidatesNormalizesFeaturesAndPreventsStarvation() {
+    let tracks = [
+        Track(id: "b1", title: "One", artist: "Bruno Major"),
+        Track(id: "b2", title: "Two", artist: "Bruno Major feat. Guest"),
+        Track(id: "b3", title: "Three", artist: "Bruno Major"),
+        Track(id: "b4", title: "Four", artist: "Bruno Major")
+    ]
+    var rng = DeterministicTestRNG()
+    let result = DJCuratorFilter.diversifyCandidates(
+        tracks,
+        maxPerArtist: 2,
+        minimumBeforeOverflow: 4,
+        limit: 10,
+        using: &rng
+    )
+
+    #expect(DJCuratorFilter.normalizedArtistKey("Bruno Major feat. Guest") == "bruno major")
+    #expect(result.count == 4)
+}
+
+@Test func djCuratorFilterExtractsCommuteSupermixesAndTrySomethingNewSeeds() {
+    let shelves: [BrowseShelf] = [
+        BrowseShelf(
+            id: "s_mixes",
+            title: "Mixed for your commute",
+            items: [
+                .playlist(PlaylistSummary(id: "pl_mix1", title: "My Mix 1", author: "YouTube Music")),
+                .playlist(PlaylistSummary(id: "pl_super", title: "My Supermix", author: "YouTube Music")),
+                .playlist(PlaylistSummary(id: "pl_drive", title: "Morning Indie Drive", author: "YouTube Music")),
+                .playlist(PlaylistSummary(id: "pl_remix", title: "Club Remixes", author: "YouTube Music"))
+            ]
+        ),
+        BrowseShelf(
+            id: "s_try_new",
+            title: "Try something new",
+            items: [
+                .playlist(PlaylistSummary(id: "pl_fresh", title: "Fresh Finds Indie", author: "YouTube Music")),
+                .song(Track(id: "tn1", title: "Fresh Track", artist: "New Artist", duration: 195)),
+                .song(Track(id: "tn_cov", title: "Fresh Track (Acoustic Cover)", artist: "Cover Band", duration: 195)),
+                .song(Track(id: "tn_avoid", title: "Avoided", artist: "Blocked Artist", duration: 195))
+            ]
+        ),
+        BrowseShelf(
+            id: "s_charts",
+            title: "Top songs",
+            items: [
+                .song(Track(id: "chart1", title: "Viral Hit", artist: "Pop Star", duration: 180))
+            ]
+        ),
+        BrowseShelf(
+            id: "s_commute_picks",
+            title: "Commute picks",
+            items: [
+                .song(Track(id: "cp1", title: "Highway Song", artist: "Local Band", duration: 210)),
+                .album(AlbumSummary(id: "alb1", title: "Blue Rev", artist: "Alvvays"))
+            ]
+        )
+    ]
+
+    let pool = DJCuratorFilter.extractCommuteSeeds(
+        from: shelves,
+        avoidArtists: ["Blocked Artist"],
+        allowCoversAndRemixes: false
+    )
+
+    // Supermix leads supermixes ahead of My Mix 1; remixes and charts are filtered out.
+    #expect(pool.supermixes.map(\.id) == ["pl_super", "pl_mix1"])
+    #expect(pool.commutePlaylists.map(\.id) == ["pl_drive"])
+    #expect(pool.trySomethingNewPlaylists.map(\.id) == ["pl_fresh"])
+    #expect(pool.trySomethingNewTracks.map(\.track.id) == ["tn1"])
+    #expect(pool.looseTracks.map(\.track.id) == ["cp1"])
+    #expect(pool.albums.map(\.id) == ["alb1"])
+}
 
 

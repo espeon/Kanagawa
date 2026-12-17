@@ -11,6 +11,8 @@ struct SettingsView: View {
     @Environment(DJStore.self) private var djStore
     @Environment(\.dismiss) private var dismiss
 
+    var showsDoneButton: Bool = true
+
     @AppStorage("scrubberStyle") private var scrubberStyleRaw: String = ScrubberStyle.apple.rawValue
     @AppStorage("scrubberEasterEggUnlocked") private var scrubberEasterEggUnlocked = false
     @AppStorage("developerModeEnabled") private var developerModeEnabled = false
@@ -233,8 +235,10 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                if showsDoneButton {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
+                    }
                 }
             }
             .task {

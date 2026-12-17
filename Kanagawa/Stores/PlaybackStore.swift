@@ -97,6 +97,7 @@ final class PlaybackStore {
     var onDJCrossfadeStarting: ((Track, TimeInterval) -> Void)?
     var onDJTrackSkipped: ((Track, TimeInterval, TimeInterval) -> Void)?
     var onManualPlaybackStarted: (() -> Void)?
+    var onNowPlayingUpdated: ((_ track: Track?, _ position: TimeInterval, _ duration: TimeInterval, _ isPlaying: Bool, _ subtitle: String?, _ repeatMode: RepeatMode) -> Void)?
     var localDownloadLookup: ((String) -> LocalDownloadDescriptor?)?
     var scrobbleStore: ScrobbleStore?
 
@@ -115,13 +116,28 @@ final class PlaybackStore {
                 volume = clamped
                 return
             }
+            if clamped > 0.01 {
+                preMuteVolume = clamped
+            }
             Task {
                 await pipeline.setVolume(Float(clamped))
             }
         }
     }
 
+    @ObservationIgnored private var preMuteVolume: Double = 0.75
+
+    func toggleMute() {
+        if volume <= 0.01 {
+            volume = preMuteVolume > 0.05 ? preMuteVolume : 0.75
+        } else {
+            preMuteVolume = volume
+            volume = 0
+        }
+    }
+
     let backend: any MusicBackend
+    private let isPreviewMode: Bool
     private let lyricsService: LyricsService
     private let pipeline: AudioPipeline
     private let nowPlaying: NowPlayingBridge
@@ -156,9 +172,11 @@ final class PlaybackStore {
     init(
         backend: any MusicBackend = SwiftyTubeAdapter(),
         pipeline: AudioPipeline = AudioPipeline(),
-        nowPlaying: NowPlayingBridge? = nil
+        nowPlaying: NowPlayingBridge? = nil,
+        isPreview: Bool = false
     ) {
         self.backend = backend
+        self.isPreviewMode = isPreview
         self.lyricsService = LyricsService(backend: backend)
         self.pipeline = pipeline
         self.nowPlaying = nowPlaying ?? NowPlayingBridge()
@@ -193,15 +211,43 @@ final class PlaybackStore {
         } else {
             self.skipCrossfadeForSameAlbum = true
         }
-        configureNowPlaying()
-        startEventConsumer()
-        restorePersistedPlayback()
-        syncPipelineCrossfadeDuration()
-        let savedEQ = eqConfiguration
-        Task {
-            await pipeline.applyEQ(savedEQ)
-            await restoreSession()
+        if !isPreview {
+            configureNowPlaying()
+            startEventConsumer()
+            restorePersistedPlayback()
+            syncPipelineCrossfadeDuration()
+            let savedEQ = eqConfiguration
+            Task {
+                await pipeline.applyEQ(savedEQ)
+                await restoreSession()
+            }
         }
+    }
+
+    func configurePreview(
+        tracks: [Track],
+        currentIndex: Int = 0,
+        position: TimeInterval = 74,
+        isPlaying: Bool = true,
+        mode: NowPlayingMode = .artwork,
+        lyrics: LyricsResult? = nil,
+        repeatMode: RepeatMode = .off
+    ) {
+        queueState.replaceQueue(with: tracks, startingAt: currentIndex)
+        queueState.repeatMode = repeatMode
+        activeNowPlayingMode = mode
+        lyricsResult = lyrics
+        isLoadingLyrics = false
+        guard let track = queueState.currentTrack else {
+            playbackState = .idle
+            return
+        }
+        let duration = track.duration ?? 210
+        let clampedPosition = min(max(position, 0), duration)
+        lastKnownPosition = clampedPosition
+        playbackState = isPlaying
+            ? .playing(track: track, position: clampedPosition, duration: duration)
+            : .paused(track: track, position: clampedPosition, duration: duration)
     }
 
     func restoreSession() async {
@@ -439,6 +485,7 @@ final class PlaybackStore {
             position: playbackState.position,
             duration: playbackState.duration
         )
+        guard !isPreviewMode else { return }
         persistPlaybackSnapshot(force: true)
         syncNowPlaying()
         Task { await pipeline.pause() }
@@ -446,6 +493,14 @@ final class PlaybackStore {
 
     func resume() {
         guard let track = playbackState.currentTrack else { return }
+        if isPreviewMode {
+            playbackState = .playing(
+                track: track,
+                position: playbackState.position,
+                duration: playbackState.duration
+            )
+            return
+        }
         if activeStream == nil {
             startCurrentQueueTrack(startTime: playbackState.position, forceRefresh: false)
             return
@@ -466,6 +521,14 @@ final class PlaybackStore {
     func seek(to seconds: TimeInterval) {
         guard let track = playbackState.currentTrack else { return }
         let clamped = max(0, seconds)
+        if isPreviewMode {
+            let duration = playbackState.duration
+            let bounded = duration > 0 ? min(clamped, duration) : clamped
+            playbackState = playbackState.isPlaying
+                ? .playing(track: track, position: bounded, duration: duration)
+                : .paused(track: track, position: bounded, duration: duration)
+            return
+        }
         if activeStream == nil {
             startCurrentQueueTrack(startTime: clamped, forceRefresh: false)
             return
@@ -522,6 +585,12 @@ final class PlaybackStore {
 
     func moveQueueItems(fromOffsets source: IndexSet, toOffset destination: Int) {
         queueState.move(fromOffsets: source, toOffset: destination)
+        persistPlaybackSnapshot(force: true)
+        preloadNextIfNeeded()
+    }
+
+    func moveQueueItems(ids sourceIDs: [UUID], beforeTargetID targetID: UUID?) {
+        queueState.moveItems(withIDs: sourceIDs, beforeTargetID: targetID)
         persistPlaybackSnapshot(force: true)
         preloadNextIfNeeded()
     }
@@ -603,6 +672,7 @@ final class PlaybackStore {
     }
 
     private func syncPipelineCrossfadeDuration() {
+        guard !isPreviewMode else { return }
         let effectiveMode: CrossfadeMode = isDJModeActive ? .auto : crossfadeMode
         let effective = DJTransitionPlanner.effectiveCrossfadeDuration(
             mode: effectiveMode,
@@ -663,6 +733,24 @@ final class PlaybackStore {
         preloadNextIfNeeded()
     }
 
+    func preAnalyzeDownloadedTrack(_ descriptor: LocalDownloadDescriptor, trackID: String) async {
+        let mimeType = descriptor.container == .webmOpus ? "audio/webm" : "audio/mp4"
+        let stream = ResolvedStream(
+            trackID: trackID,
+            url: descriptor.fileURL,
+            itag: descriptor.itag,
+            container: descriptor.container,
+            mimeType: mimeType,
+            bitrate: descriptor.bitrate,
+            duration: descriptor.duration,
+            loudnessDb: descriptor.loudnessDb,
+            clientName: "Offline",
+            expiresAt: .distantFuture
+        )
+        let targetDuration: TimeInterval = (crossfadeMode == .auto) ? 60.0 : 18.0
+        _ = await pipeline.analyzeStreamFeatures(stream, targetDuration: targetDuration)
+    }
+
     func stop() {
         playTask?.cancel()
         playTask = nil
@@ -678,6 +766,7 @@ final class PlaybackStore {
         failedClientsForCurrentTrack.removeAll()
         playbackState = .idle
         isNowPlayingPresented = false
+        guard !isPreviewMode else { return }
         UserDefaults.standard.removeObject(forKey: Self.persistedPlaybackKey)
         nowPlaying.updateNowPlaying(track: nil, position: 0, duration: 0, isPlaying: false)
         scrobbleStore?.handleStopped()
@@ -695,6 +784,14 @@ final class PlaybackStore {
     ) {
         guard let track = queueState.currentTrack else {
             stop()
+            return
+        }
+
+        if isPreviewMode {
+            let duration = track.duration ?? 210
+            let clamped = min(max(startTime, 0), duration)
+            lastKnownPosition = clamped
+            playbackState = .playing(track: track, position: clamped, duration: duration)
             return
         }
 
@@ -802,6 +899,7 @@ final class PlaybackStore {
     }
 
     private func preloadNextIfNeeded() {
+        guard !isPreviewMode else { return }
         syncPipelineCrossfadeDuration()
         preloadTask?.cancel()
         guard let nextTrack = queueState.nextItem?.track else {
@@ -1048,16 +1146,25 @@ final class PlaybackStore {
     }
 
     private func syncNowPlaying() {
+        guard !isPreviewMode else { return }
+        let track = playbackState.currentTrack
+        let position = playbackState.position
+        let duration = playbackState.duration
+        let isPlaying = playbackState.isPlaying
+        let subtitle = djLockScreenSubtitle
+
         nowPlaying.updateNowPlaying(
-            track: playbackState.currentTrack,
-            position: playbackState.position,
-            duration: playbackState.duration,
-            isPlaying: playbackState.isPlaying,
-            subtitleOverride: djLockScreenSubtitle
+            track: track,
+            position: position,
+            duration: duration,
+            isPlaying: isPlaying,
+            subtitleOverride: subtitle
         )
+        onNowPlayingUpdated?(track, position, duration, isPlaying, subtitle, queueState.repeatMode)
     }
 
     private func persistPlaybackSnapshot(force: Bool) {
+        guard !isPreviewMode else { return }
         guard let currentIndex = queueState.currentIndex, !queueState.items.isEmpty else {
             return
         }
@@ -1093,5 +1200,48 @@ final class PlaybackStore {
         playbackState = .paused(track: track, position: pos, duration: duration)
         syncNowPlaying()
         loadLyrics(for: track)
+    }
+
+    func resolveArtistSummary(for track: Track) async -> ArtistSummary? {
+        if let id = track.artistID, !id.isEmpty {
+            return ArtistSummary(id: id, name: track.artist)
+        }
+        guard !track.artist.isEmpty, track.artist != "Unknown Artist" else { return nil }
+        let results = try? await backend.search(
+            query: track.artist,
+            scope: .artists,
+            audioTracksOnly: false
+        )
+        guard !Task.isCancelled else { return nil }
+        let artists = (results ?? []).compactMap { item -> ArtistSummary? in
+            if case let .artist(summary) = item { return summary }
+            return nil
+        }
+        return artists.first(where: { $0.name.caseInsensitiveCompare(track.artist) == .orderedSame })
+            ?? artists.first
+    }
+
+    func resolveAlbumSummary(for track: Track) async -> AlbumSummary? {
+        if let id = track.albumID, !id.isEmpty {
+            return AlbumSummary(
+                id: id,
+                title: track.album ?? track.title,
+                artist: track.artist,
+                artworkURL: track.artworkURL
+            )
+        }
+        guard let album = track.album, !album.isEmpty else { return nil }
+        let results = try? await backend.search(
+            query: "\(album) \(track.artist)",
+            scope: .albums,
+            audioTracksOnly: false
+        )
+        guard !Task.isCancelled else { return nil }
+        let albums = (results ?? []).compactMap { item -> AlbumSummary? in
+            if case let .album(summary) = item { return summary }
+            return nil
+        }
+        return albums.first(where: { $0.title.caseInsensitiveCompare(album) == .orderedSame })
+            ?? albums.first
     }
 }

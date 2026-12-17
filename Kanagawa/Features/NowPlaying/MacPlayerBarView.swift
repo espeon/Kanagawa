@@ -12,6 +12,8 @@ enum MacInspectorMode: Hashable {
 struct MacPlayerBarView: View {
     @Environment(PlaybackStore.self) private var playbackStore
     @Environment(LibraryStore.self) private var libraryStore
+    @Environment(DJStore.self) private var djStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("developerModeEnabled") private var developerModeEnabled = false
     @Binding var inspectorMode: MacInspectorMode?
     var isResolvingLink: Bool = false
@@ -26,7 +28,12 @@ struct MacPlayerBarView: View {
     @State private var isDraggingScrubber = false
     @State private var dragProgress: Double = 0
     @State private var isVolumePresented = false
+    @State private var isEQPresented = false
     @State private var isDropTargeted = false
+
+    private var uiSpring: Animation {
+        reduceMotion ? .easeInOut(duration: 0.16) : KanagawaSprings.state
+    }
 
     private var currentTrack: Track? {
         playbackStore.playbackState.currentTrack
@@ -64,14 +71,14 @@ struct MacPlayerBarView: View {
     }
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             transportCluster
             centerTrackArea
             utilityCluster
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 16)
         .frame(height: 56)
-        .frame(maxWidth: 740)
+        .frame(maxWidth: 760)
         .background {
             Capsule()
                 .fill(.clear)
@@ -94,6 +101,9 @@ struct MacPlayerBarView: View {
             isDropTargeted = targeted
         }
         .shadow(color: .black.opacity(0.28), radius: 18, y: 8)
+        .sheet(isPresented: $isEQPresented) {
+            EQSheetView()
+        }
     }
 
     private var transportCluster: some View {
@@ -102,43 +112,47 @@ struct MacPlayerBarView: View {
         let repeatSymbol = repeatMode == .one ? "repeat.1" : "repeat"
         let hasUpNext = !playbackStore.queueState.upNext.isEmpty
 
-        return HStack(spacing: 12) {
+        return HStack(spacing: 6) {
             Button {
                 playbackStore.shuffleUpNext()
             } label: {
                 Image(systemName: "shuffle")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(hasUpNext ? .primary : .tertiary)
+                    .macBarIconButtonFrame(isDisabled: !hasUpNext)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.tactile)
             .disabled(!hasUpNext)
-            .help("Shuffle Up Next")
+            .help("Shuffle Up Next (⌥⌘S)")
 
             Button {
                 playbackStore.previousTrack()
             } label: {
                 Image(systemName: "backward.fill")
                     .font(.system(size: 14, weight: .semibold))
+                    .macBarIconButtonFrame(isDisabled: currentTrack == nil)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.tactile)
             .disabled(currentTrack == nil)
-            .help("Previous Track")
+            .help("Previous Track (⌘←)")
 
             Group {
                 if isResolvingOrBuffering {
                     ProgressView()
                         .controlSize(.small)
-                        .frame(width: 24, height: 24)
+                        .frame(width: 28, height: 28)
                 } else {
                     Button {
                         playbackStore.togglePlayPause()
                     } label: {
                         Image(systemName: playbackStore.playbackState.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 18, weight: .bold))
-                            .frame(width: 24, height: 24)
+                            .frame(width: 30, height: 30)
+                            .contentShape(.circle)
                             .contentTransition(.symbolEffect(.replace))
+                            .macBarHoverCircle()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.tactile)
                     .disabled(currentTrack == nil)
                     .help(playbackStore.playbackState.isPlaying ? "Pause" : "Play")
                 }
@@ -149,10 +163,11 @@ struct MacPlayerBarView: View {
             } label: {
                 Image(systemName: "forward.fill")
                     .font(.system(size: 14, weight: .semibold))
+                    .macBarIconButtonFrame(isDisabled: currentTrack == nil)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.tactile)
             .disabled(currentTrack == nil)
-            .help("Next Track")
+            .help("Next Track (⌘→)")
 
             Button {
                 playbackStore.cycleRepeatMode()
@@ -160,9 +175,10 @@ struct MacPlayerBarView: View {
                 Image(systemName: repeatSymbol)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(repeatActive ? Color.accentColor : Color.secondary)
+                    .macBarIconButtonFrame()
             }
-            .buttonStyle(.plain)
-            .help("Repeat Mode")
+            .buttonStyle(.tactile)
+            .help("Repeat Mode (⌥⌘R)")
         }
     }
 
@@ -278,7 +294,7 @@ struct MacPlayerBarView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
 
                 scrubberBar
-                    .padding(.bottom, 1)
+                    .padding(.bottom, 2)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -319,7 +335,7 @@ struct MacPlayerBarView: View {
                         .offset(x: thumbOffset)
                 }
             }
-            .frame(height: 8)
+            .frame(height: 12)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -336,55 +352,42 @@ struct MacPlayerBarView: View {
                     }
             )
             .onHover { hovering in
-                withAnimation(.easeInOut(duration: 0.14)) {
+                withAnimation(uiSpring) {
                     isHoveringScrubber = hovering
                 }
             }
         }
-        .frame(height: 8)
+        .frame(height: 12)
     }
 
     private var utilityCluster: some View {
-        HStack(spacing: 8) {
-            if currentTrack != nil || developerModeEnabled {
+        HStack(spacing: 4) {
+            if let track = currentTrack {
                 Menu {
-                    if let track = currentTrack {
-                        let isDisliked = libraryStore.isTrackDisliked(track.id)
-                        Button(
-                            isDisliked ? "Remove Dislike" : "Dislike",
-                            systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
-                        ) {
-                            libraryStore.toggleDislikeTrack(track)
+                    Button("Open Full Screen Player", systemImage: "arrow.up.left.and.arrow.down.right") {
+                        withAnimation(uiSpring) {
+                            playbackStore.isNowPlayingPresented = true
                         }
                     }
 
-                    if developerModeEnabled {
-                        if currentTrack != nil {
-                            Divider()
-                        }
-                        Button(
-                            inspectorMode == .dj ? "Hide Kanagawa DJ" : "Kanagawa DJ",
-                            systemImage: "sparkles"
-                        ) {
-                            withAnimation(.snappy(duration: 0.2)) {
-                                inspectorMode = inspectorMode == .dj ? nil : .dj
-                            }
-                        }
-                    }
+                    Divider()
+
+                    NowPlayingTrackMenuContent(
+                        onOpenEQ: { isEQPresented = true },
+                        onOpenArtist: onOpenArtist,
+                        onOpenAlbum: onOpenAlbum
+                    )
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(inspectorMode == .dj ? Color.accentColor : Color.primary.opacity(0.84))
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
+                        .foregroundStyle(Color.primary.opacity(0.84))
+                        .macBarIconButtonFrame()
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .help("More")
-            }
 
-            if let track = currentTrack {
                 let isLiked = libraryStore.isTrackSaved(track.id)
                 Button {
                     libraryStore.toggleSaveTrack(track)
@@ -392,89 +395,178 @@ struct MacPlayerBarView: View {
                     Image(systemName: isLiked ? "heart.fill" : "heart")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(isLiked ? Color.accentColor : Color.primary.opacity(0.84))
-                        .frame(width: 28, height: 28)
+                        .macBarIconButtonFrame()
                 }
-                .buttonStyle(.plain)
-                .help(isLiked ? "Remove from Library" : "Like")
+                .buttonStyle(.tactile)
+                .help(isLiked ? "Remove from Library (⌥⌘L)" : "Like (⌥⌘L)")
+            }
+
+            if developerModeEnabled {
+                inspectorButton(
+                    mode: .dj,
+                    label: "Kanagawa DJ (⇧⌘J)",
+                    symbol: djStore.isActive ? "sparkles.2" : "sparkles",
+                    hasActiveSessionDot: djStore.isActive
+                )
             }
 
             inspectorButton(
                 mode: .lyrics,
-                label: "Lyrics",
+                label: "Lyrics (⇧⌘L)",
                 symbol: inspectorMode == .lyrics ? "quote.bubble.fill" : "quote.bubble"
             )
 
             inspectorButton(
                 mode: .queue,
-                label: "Playing Next",
+                label: "Playing Next (⇧⌘U)",
                 symbol: "list.bullet"
             )
 
             Button {
                 isVolumePresented.toggle()
             } label: {
-                Image(systemName: volumeSymbol)
+                Image(systemName: MacAudioControls.volumeSymbol(for: playbackStore.volume))
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.primary.opacity(0.84))
-                    .frame(width: 28, height: 28)
+                    .macBarIconButtonFrame()
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.tactile)
             .help("Volume")
             .popover(isPresented: $isVolumePresented, arrowEdge: .top) {
-                volumePopoverContent
+                MacVolumeControlRow(playbackStore: playbackStore)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
             }
         }
     }
 
-    private func inspectorButton(mode: MacInspectorMode, label: String, symbol: String) -> some View {
+    private func inspectorButton(
+        mode: MacInspectorMode,
+        label: String,
+        symbol: String,
+        hasActiveSessionDot: Bool = false
+    ) -> some View {
         let isActive = inspectorMode == mode
 
         return Button {
-            withAnimation(.snappy(duration: 0.2)) {
+            withAnimation(uiSpring) {
                 inspectorMode = isActive ? nil : mode
             }
         } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(isActive ? Color.accentColor : Color.primary.opacity(0.84))
-                .frame(width: 28, height: 28)
-                .background(
-                    isActive ? Color.accentColor.opacity(0.18) : Color.clear,
-                    in: .circle
-                )
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(
+                        isActive ? Color.accentColor : (hasActiveSessionDot ? Color.accentColor.opacity(0.9) : Color.primary.opacity(0.84))
+                    )
+                    .frame(width: 28, height: 28)
+                    .background(
+                        isActive ? Color.accentColor.opacity(0.18) : Color.clear,
+                        in: .circle
+                    )
+                    .contentShape(.circle)
+                    .macBarHoverCircle()
+
+                if hasActiveSessionDot && !isActive {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 5, height: 5)
+                        .offset(x: -3, y: 4)
+                }
+            }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.tactile)
         .help(label)
-    }
-
-    private var volumeSymbol: String {
-        let v = playbackStore.volume
-        if v <= 0.01 { return "speaker.slash.fill" }
-        if v < 0.34 { return "speaker.wave.1.fill" }
-        if v < 0.67 { return "speaker.wave.2.fill" }
-        return "speaker.wave.3.fill"
-    }
-
-    private var volumePopoverContent: some View {
-        @Bindable var store = playbackStore
-
-        return HStack(spacing: 10) {
-            Image(systemName: "speaker.fill")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Slider(value: $store.volume, in: 0...1)
-                .frame(width: 140)
-            Image(systemName: "speaker.wave.3.fill")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
     }
 
     private func formatTime(_ seconds: TimeInterval) -> String {
         let total = max(0, Int(seconds.rounded(.down)))
         return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+enum MacAudioControls {
+    static func volumeSymbol(for volume: Double) -> String {
+        if volume <= 0.01 { return "speaker.slash.fill" }
+        if volume < 0.34 { return "speaker.wave.1.fill" }
+        if volume < 0.67 { return "speaker.wave.2.fill" }
+        return "speaker.wave.3.fill"
+    }
+}
+
+struct MacVolumeControlRow: View {
+    @Bindable var playbackStore: PlaybackStore
+    var showsPercentage: Bool = true
+    var sliderWidth: CGFloat? = 132
+
+    var body: some View {
+        let percent = Int((playbackStore.volume * 100).rounded())
+
+        HStack(spacing: 10) {
+            Button {
+                playbackStore.toggleMute()
+            } label: {
+                Image(systemName: playbackStore.volume <= 0.01 ? "speaker.slash.fill" : "speaker.fill")
+                    .font(.caption)
+                    .foregroundStyle(playbackStore.volume <= 0.01 ? Color.accentColor : Color.secondary)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.tactile)
+            .help(playbackStore.volume <= 0.01 ? "Unmute (⌥⌘M)" : "Mute (⌥⌘M)")
+
+            Slider(value: $playbackStore.volume, in: 0...1)
+                .frame(width: sliderWidth)
+
+            Image(systemName: "speaker.wave.3.fill")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            if showsPercentage {
+                Text("\(percent)%")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 34, alignment: .trailing)
+            }
+        }
+    }
+}
+
+private struct MacBarHoverCircle: ViewModifier {
+    var hoverColor: Color = .primary
+    var hoverOpacity: Double = 0.09
+    var isDisabled: Bool = false
+    @State private var isHovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                !isDisabled && isHovering ? hoverColor.opacity(hoverOpacity) : Color.clear,
+                in: .circle
+            )
+            .onHover { hovering in
+                isHovering = hovering
+            }
+    }
+}
+
+extension View {
+    func macBarHoverCircle(
+        hoverColor: Color = .primary,
+        hoverOpacity: Double = 0.09,
+        isDisabled: Bool = false
+    ) -> some View {
+        modifier(MacBarHoverCircle(hoverColor: hoverColor, hoverOpacity: hoverOpacity, isDisabled: isDisabled))
+    }
+
+    func macBarIconButtonFrame(
+        hoverColor: Color = .primary,
+        hoverOpacity: Double = 0.09,
+        isDisabled: Bool = false
+    ) -> some View {
+        frame(width: 28, height: 28)
+            .contentShape(.circle)
+            .macBarHoverCircle(hoverColor: hoverColor, hoverOpacity: hoverOpacity, isDisabled: isDisabled)
     }
 }
 #endif

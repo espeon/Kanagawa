@@ -12,6 +12,7 @@ struct DiscographyRoute: Hashable {
 struct DiscographyGridView: View {
     @Environment(PlaybackStore.self) private var playbackStore
     @Environment(LibraryStore.self) private var libraryStore
+    @Environment(\.kanagawaMetrics) private var metrics
 
     let route: DiscographyRoute
 
@@ -28,22 +29,11 @@ struct DiscographyGridView: View {
     }
 
     private var columns: [GridItem] {
-        #if os(macOS)
-        [GridItem(.adaptive(minimum: 172, maximum: 220), spacing: 20)]
-        #else
-        [
-            GridItem(.flexible(), spacing: 16),
-            GridItem(.flexible(), spacing: 16)
-        ]
-        #endif
+        metrics.gridColumns
     }
 
     private var horizontalPad: CGFloat {
-        #if os(macOS)
-        28
-        #else
-        20
-        #endif
+        metrics.horizontalPadding
     }
 
     var body: some View {
@@ -105,12 +95,9 @@ struct DiscographyGridView: View {
                     }
                 }
             }
-            #if os(macOS)
-            .padding(.bottom, 110)
-            #else
-            .padding(.bottom, 96)
-            #endif
+            .padding(.bottom, metrics.isWide ? 116 : 96)
         }
+        .kanagawaAdaptiveContainer()
         #if os(iOS)
         .navigationTitle(route.title)
         .navigationBarTitleDisplayMode(.large)

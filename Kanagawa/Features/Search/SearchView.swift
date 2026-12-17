@@ -26,6 +26,7 @@ struct SearchView: View {
     @Environment(PlaybackStore.self) private var playbackStore
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(DownloadStore.self) private var downloadStore
+    @Environment(\.kanagawaMetrics) private var metrics
 
     @AppStorage("kanagawa.recentSearches") private var recentSearchesData = "[]"
 
@@ -44,6 +45,11 @@ struct SearchView: View {
     @State private var searchTask: Task<Void, Never>?
     @State private var suggestionTask: Task<Void, Never>?
     @State private var hoveredSongID: String?
+    #if os(macOS)
+    @State private var isSearchFieldPresented = false
+    @State private var hoveredSuggestion: String?
+    @State private var hoveredRecentSearch: String?
+    #endif
 
     var body: some View {
         NavigationStack(path: navigationPath ?? $fallbackPath) {
@@ -51,7 +57,15 @@ struct SearchView: View {
             macDesktopBody
                 .navigationTitle("")
                 .withBrowseDestinations()
-                .searchable(text: $query, prompt: "Songs, albums, artists, playlists")
+                .searchable(text: $query, isPresented: $isSearchFieldPresented, prompt: "Songs, albums, artists, playlists")
+                .onAppear {
+                    if query.isEmpty {
+                        isSearchFieldPresented = true
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: Notification.Name("kanagawa.focusSearch"))) { _ in
+                    isSearchFieldPresented = true
+                }
                 .onSubmit(of: .search) {
                     runSearch()
                 }
@@ -143,6 +157,16 @@ struct SearchView: View {
                     ForEach(results) { item in
                         resultRow(for: item, showingType: true)
                     }
+                } else if metrics.usesAdaptiveGrid && (scope == .albums || scope == .artists || scope == .playlists) && !results.isEmpty {
+                    LazyVGrid(columns: metrics.gridColumns, spacing: 20) {
+                        ForEach(results) { item in
+                            gridResultCard(for: item)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                    .listRowInsets(EdgeInsets(top: 8, leading: metrics.horizontalPadding, bottom: 8, trailing: metrics.horizontalPadding))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
                 } else {
                     ForEach(results) { item in
                         resultRow(for: item)
@@ -156,6 +180,7 @@ struct SearchView: View {
                     ContentUnavailableView.search(text: query)
                 }
             }
+            .kanagawaAdaptiveContainer()
             .contentMargins(.bottom, 64, for: .scrollContent)
             .stabilizeTabBottomAccessory()
             .navigationTitle("Search")
@@ -283,27 +308,13 @@ struct SearchView: View {
 
             VStack(spacing: 2) {
                 ForEach(suggestions, id: \.self) { suggestion in
-                    Button {
-                        submitSearchTerm(suggestion)
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Text(suggestion)
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            Spacer()
-                            Image(systemName: "arrow.up.left")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .background(Color.primary.opacity(0.04), in: .rect(cornerRadius: 8))
+                    macQueryShortcutRow(
+                        term: suggestion,
+                        systemImage: "magnifyingglass",
+                        verticalPadding: 8,
+                        trailingIconSize: .caption2,
+                        hoveredTerm: $hoveredSuggestion
+                    )
                 }
             }
         }
@@ -325,31 +336,52 @@ struct SearchView: View {
 
             LazyVStack(spacing: 2) {
                 ForEach(recentSearches, id: \.self) { term in
-                    Button {
-                        submitSearchTerm(term)
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "clock.arrow.circlepath")
-                                .foregroundStyle(.secondary)
-                            Text(term)
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            Spacer()
-                            Image(systemName: "arrow.up.left")
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .background(Color.primary.opacity(0.04), in: .rect(cornerRadius: 8))
+                    macQueryShortcutRow(
+                        term: term,
+                        systemImage: "clock.arrow.circlepath",
+                        verticalPadding: 9,
+                        trailingIconSize: .caption,
+                        hoveredTerm: $hoveredRecentSearch
+                    )
                 }
             }
         }
         .padding(.horizontal, 28)
         .padding(.top, 4)
+    }
+
+    private func macQueryShortcutRow(
+        term: String,
+        systemImage: String,
+        verticalPadding: CGFloat,
+        trailingIconSize: Font,
+        hoveredTerm: Binding<String?>
+    ) -> some View {
+        let isHovered = hoveredTerm.wrappedValue == term
+        return Button {
+            submitSearchTerm(term)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: systemImage)
+                    .font(trailingIconSize)
+                    .foregroundStyle(.secondary)
+                Text(term)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer()
+                Image(systemName: "arrow.up.left")
+                    .font(trailingIconSize)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, verticalPadding)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.tactile)
+        .background(Color.primary.opacity(isHovered ? 0.09 : 0.04), in: .rect(cornerRadius: 8))
+        .onHover { hovering in
+            hoveredTerm.wrappedValue = hovering ? term : (hoveredTerm.wrappedValue == term ? nil : hoveredTerm.wrappedValue)
+        }
     }
 
     private var macSongResultsList: some View {
@@ -477,24 +509,23 @@ struct SearchView: View {
     }
 
     private var macGridResults: some View {
-        let columns = [GridItem(.adaptive(minimum: 168, maximum: 210), spacing: 20)]
-
-        return LazyVGrid(columns: columns, spacing: 22) {
+        LazyVGrid(columns: metrics.gridColumns, spacing: 22) {
             ForEach(results) { item in
-                macGridCard(for: item)
+                gridResultCard(for: item)
             }
         }
         .padding(.horizontal, 28)
         .padding(.top, 4)
     }
+    #endif
 
     @ViewBuilder
-    private func macGridCard(for item: BrowseItem) -> some View {
+    private func gridResultCard(for item: BrowseItem) -> some View {
         switch item {
         case let .album(album):
             NavigationLink(value: album) {
                 VStack(alignment: .leading, spacing: 7) {
-                    macGridArtwork(url: album.artworkURL, isCircle: false)
+                    gridArtwork(url: album.artworkURL, isCircle: false)
                     Text(album.title)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
@@ -515,7 +546,7 @@ struct SearchView: View {
         case let .artist(artist):
             NavigationLink(value: artist) {
                 VStack(alignment: .center, spacing: 7) {
-                    macGridArtwork(url: artist.artworkURL, isCircle: true)
+                    gridArtwork(url: artist.artworkURL, isCircle: true)
                     Text(artist.name)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
@@ -538,7 +569,7 @@ struct SearchView: View {
         case let .playlist(playlist):
             NavigationLink(value: playlist) {
                 VStack(alignment: .leading, spacing: 7) {
-                    macGridArtwork(url: playlist.artworkURL, isCircle: false)
+                    gridArtwork(url: playlist.artworkURL, isCircle: false)
                     Text(playlist.title)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
@@ -563,7 +594,7 @@ struct SearchView: View {
         }
     }
 
-    private func macGridArtwork(url: URL?, isCircle: Bool) -> some View {
+    private func gridArtwork(url: URL?, isCircle: Bool) -> some View {
         AsyncImage(url: url) { phase in
             if let image = phase.image {
                 image.resizable().scaledToFill()
@@ -581,7 +612,6 @@ struct SearchView: View {
         let total = max(0, Int(seconds.rounded(.down)))
         return String(format: "%d:%02d", total / 60, total % 60)
     }
-    #endif
 
     @ViewBuilder
     private func resultRow(
@@ -637,6 +667,13 @@ struct SearchView: View {
                 .buttonStyle(.tactile)
                 .accessibilityLabel("\(track.title), \(track.artist)")
                 .accessibilityHint("Plays this song and continues through search results")
+
+                if metrics.isWide, let duration = track.duration, duration > 0 {
+                    Text(formatDuration(duration))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.trailing, 4)
+                }
 
                 Menu {
                     TrackMenuItems(track: track)

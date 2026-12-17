@@ -21,7 +21,12 @@ struct MacMainView: View {
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(DownloadStore.self) private var downloadStore
     @Environment(LyricsTranslationStore.self) private var translationStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("developerModeEnabled") private var developerModeEnabled = false
+
+    private var uiSpring: Animation {
+        reduceMotion ? .easeInOut(duration: 0.16) : KanagawaSprings.state
+    }
     @State private var targetedSidebarDropKey: String?
 
     @Query(sort: \SavedPlaylistEntity.savedAt, order: .reverse)
@@ -37,6 +42,7 @@ struct MacMainView: View {
     @State private var isResolvingPillLink = false
     @State private var isLanguagePopoverPresented = false
     @State private var suppressNextTranslateTap = false
+    @State private var isHoveringSettingsFooter = false
 
     private var activeDestination: MacSidebarDestination {
         selection ?? .listenNow
@@ -65,9 +71,19 @@ struct MacMainView: View {
     var body: some View {
         ZStack {
             if playbackStore.isNowPlayingPresented {
-                NowPlayingSheet(onDismiss: {
-                    playbackStore.isNowPlayingPresented = false
-                })
+                NowPlayingSheet(
+                    onDismiss: {
+                        playbackStore.isNowPlayingPresented = false
+                    },
+                    onOpenArtist: { track in
+                        playbackStore.isNowPlayingPresented = false
+                        openArtist(for: track)
+                    },
+                    onOpenAlbum: { track in
+                        playbackStore.isNowPlayingPresented = false
+                        openAlbum(for: track)
+                    }
+                )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea()
             } else {
@@ -139,16 +155,50 @@ struct MacMainView: View {
             }
             selection = .search
         }
-        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("kanagawa.openDJInspector"))) { _ in
-            guard developerModeEnabled else { return }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("kanagawa.navigateDestination"))) { notification in
+            guard let target = notification.object as? String else { return }
             if playbackStore.isNowPlayingPresented {
-                withAnimation(.snappy(duration: 0.28)) {
-                    playbackStore.isDJPagePresented = true
+                playbackStore.isNowPlayingPresented = false
+            }
+            switch target {
+            case "listenNow": selection = .listenNow
+            case "explore": selection = .explore
+            case "recentlyAdded": selection = .recentlyAdded
+            case "search": selection = .search
+            default: break
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("kanagawa.toggleInspector"))) { notification in
+            guard let modeName = notification.object as? String else { return }
+            if modeName == "dj" && !developerModeEnabled { return }
+
+            if playbackStore.isNowPlayingPresented {
+                withAnimation(uiSpring) {
+                    switch modeName {
+                    case "lyrics":
+                        playbackStore.isDJPagePresented = false
+                        playbackStore.activeNowPlayingMode = playbackStore.activeNowPlayingMode == .lyrics ? .artwork : .lyrics
+                    case "queue":
+                        playbackStore.isDJPagePresented = false
+                        playbackStore.activeNowPlayingMode = playbackStore.activeNowPlayingMode == .queue ? .artwork : .queue
+                    case "dj":
+                        playbackStore.isDJPagePresented.toggle()
+                    default:
+                        break
+                    }
                 }
-            } else {
-                withAnimation(.snappy(duration: 0.2)) {
-                    inspectorMode = .dj
-                }
+                return
+            }
+
+            let targetMode: MacInspectorMode? = switch modeName {
+            case "lyrics": .lyrics
+            case "queue": .queue
+            case "dj": .dj
+            default: nil
+            }
+            guard let targetMode else { return }
+            withAnimation(uiSpring) {
+                inspectorMode = inspectorMode == targetMode ? nil : targetMode
             }
         }
         .onChange(of: developerModeEnabled) { _, enabled in
@@ -177,36 +227,24 @@ struct MacMainView: View {
                     .tag(MacSidebarDestination.recentlyAdded)
                 Label("Albums", systemImage: "opticaldisc")
                     .tag(MacSidebarDestination.category(.albums))
-                    .musicDropBorder(targetedSidebarDropKey == "albums", cornerRadius: 6)
-                    .dropDestination(for: MusicDragItem.self) { items, _ in
+                    .modifier(SidebarDropModifier(targetKey: $targetedSidebarDropKey, key: "albums") { items in
                         libraryStore.saveDroppedItems(items, category: .albums, playbackStore: playbackStore)
-                    } isTargeted: { targeted in
-                        targetedSidebarDropKey = targeted ? "albums" : (targetedSidebarDropKey == "albums" ? nil : targetedSidebarDropKey)
-                    }
+                    })
                 Label("Artists", systemImage: "music.mic")
                     .tag(MacSidebarDestination.category(.artists))
-                    .musicDropBorder(targetedSidebarDropKey == "artists", cornerRadius: 6)
-                    .dropDestination(for: MusicDragItem.self) { items, _ in
+                    .modifier(SidebarDropModifier(targetKey: $targetedSidebarDropKey, key: "artists") { items in
                         libraryStore.saveDroppedItems(items, category: .artists, playbackStore: playbackStore)
-                    } isTargeted: { targeted in
-                        targetedSidebarDropKey = targeted ? "artists" : (targetedSidebarDropKey == "artists" ? nil : targetedSidebarDropKey)
-                    }
+                    })
                 Label("Tracks", systemImage: "music.note")
                     .tag(MacSidebarDestination.category(.tracks))
-                    .musicDropBorder(targetedSidebarDropKey == "tracks", cornerRadius: 6)
-                    .dropDestination(for: MusicDragItem.self) { items, _ in
+                    .modifier(SidebarDropModifier(targetKey: $targetedSidebarDropKey, key: "tracks") { items in
                         libraryStore.saveDroppedItems(items, category: .tracks, playbackStore: playbackStore)
-                    } isTargeted: { targeted in
-                        targetedSidebarDropKey = targeted ? "tracks" : (targetedSidebarDropKey == "tracks" ? nil : targetedSidebarDropKey)
-                    }
+                    })
                 Label("Downloads", systemImage: "arrow.down.circle")
                     .tag(MacSidebarDestination.category(.downloads))
-                    .musicDropBorder(targetedSidebarDropKey == "downloads", cornerRadius: 6)
-                    .dropDestination(for: MusicDragItem.self) { items, _ in
+                    .modifier(SidebarDropModifier(targetKey: $targetedSidebarDropKey, key: "downloads") { items in
                         downloadStore.downloadDroppedItems(items, playbackStore: playbackStore)
-                    } isTargeted: { targeted in
-                        targetedSidebarDropKey = targeted ? "downloads" : (targetedSidebarDropKey == "downloads" ? nil : targetedSidebarDropKey)
-                    }
+                    })
                 Label("History", systemImage: "clock.arrow.circlepath")
                     .tag(MacSidebarDestination.category(.history))
             }
@@ -214,25 +252,18 @@ struct MacMainView: View {
             Section("Playlists") {
                 Label("All Playlists", systemImage: "music.note.list")
                     .tag(MacSidebarDestination.category(.playlists))
-                    .musicDropBorder(targetedSidebarDropKey == "playlists", cornerRadius: 6)
-                    .dropDestination(for: MusicDragItem.self) { items, _ in
+                    .modifier(SidebarDropModifier(targetKey: $targetedSidebarDropKey, key: "playlists") { items in
                         libraryStore.saveDroppedItems(items, category: .playlists, playbackStore: playbackStore)
-                    } isTargeted: { targeted in
-                        targetedSidebarDropKey = targeted ? "playlists" : (targetedSidebarDropKey == "playlists" ? nil : targetedSidebarDropKey)
-                    }
+                    })
 
                 ForEach(savedPlaylists, id: \.browseID) { entity in
                     let summary = entity.asSummary
-                    let dropKey = "playlist:\(entity.browseID)"
                     Label(entity.title, systemImage: "music.note.list")
                         .lineLimit(1)
                         .tag(MacSidebarDestination.playlist(summary))
-                        .musicDropBorder(targetedSidebarDropKey == dropKey, cornerRadius: 6)
-                        .dropDestination(for: MusicDragItem.self) { items, _ in
+                        .modifier(SidebarDropModifier(targetKey: $targetedSidebarDropKey, key: "playlist:\(entity.browseID)") { items in
                             libraryStore.addDroppedItems(items, toPlaylist: summary, playbackStore: playbackStore)
-                        } isTargeted: { targeted in
-                            targetedSidebarDropKey = targeted ? dropKey : (targetedSidebarDropKey == dropKey ? nil : targetedSidebarDropKey)
-                        }
+                        })
                         .draggable(MusicDragItem.playlist(summary))
                 }
             }
@@ -268,12 +299,26 @@ struct MacMainView: View {
                         .lineLimit(1)
 
                     Spacer()
+
+                    Image(systemName: "gearshape")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(isHoveringSettingsFooter ? .primary : .secondary)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    isHoveringSettingsFooter ? Color.primary.opacity(0.08) : Color.clear,
+                    in: .rect(cornerRadius: 8)
+                )
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.tactile)
+            .onHover { hovering in
+                isHoveringSettingsFooter = hovering
+            }
+            .help("Settings (⌘,)")
             .background(.bar)
         }
     }
@@ -318,20 +363,84 @@ struct MacMainView: View {
 
     @ViewBuilder
     private var inspectorContent: some View {
-        switch inspectorMode ?? .lyrics {
-        case .lyrics:
-            lyricsInspector
-        case .queue:
-            QueueView()
-                .padding(.horizontal, 12)
-                .padding(.top, 8)
-                .padding(.bottom, 76)
-        case .dj:
-            DJView()
-                .padding(.horizontal, 12)
-                .padding(.top, 8)
-                .padding(.bottom, 76)
+        VStack(spacing: 0) {
+            inspectorHeader
+
+            Group {
+                switch inspectorMode ?? .lyrics {
+                case .lyrics:
+                    lyricsInspector
+                case .queue:
+                    QueueView()
+                        .padding(.horizontal, 12)
+                        .padding(.top, 4)
+                        .padding(.bottom, 76)
+                case .dj:
+                    DJView()
+                        .padding(.horizontal, 12)
+                        .padding(.top, 4)
+                        .padding(.bottom, 76)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(uiSpring, value: inspectorMode)
         }
+    }
+
+    private var inspectorHeader: some View {
+        HStack(spacing: 6) {
+            inspectorTabPill(mode: .lyrics, title: "Lyrics", symbol: "quote.bubble")
+            inspectorTabPill(mode: .queue, title: "Up Next", symbol: "list.bullet")
+            if developerModeEnabled {
+                inspectorTabPill(mode: .dj, title: "DJ", symbol: "sparkles")
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                withAnimation(uiSpring) {
+                    inspectorMode = nil
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(.circle)
+                    .macBarHoverCircle()
+            }
+            .buttonStyle(.tactile)
+            .help("Hide Inspector")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial)
+    }
+
+    private func inspectorTabPill(mode: MacInspectorMode, title: String, symbol: String) -> some View {
+        let isSelected = (inspectorMode ?? .lyrics) == mode
+        return Button {
+            withAnimation(uiSpring) {
+                inspectorMode = mode
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: symbol)
+                    .font(.caption2.weight(.semibold))
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(
+                isSelected ? Color.accentColor.opacity(0.14) : Color.clear,
+                in: .capsule
+            )
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.tactile)
     }
 
     @ViewBuilder
@@ -466,26 +575,12 @@ struct MacMainView: View {
             selection = .artist(ArtistSummary(id: id, name: track.artist))
             return
         }
-        guard !track.artist.isEmpty, track.artist != "Unknown Artist" else { return }
-
-        let artistName = track.artist
         pillNavigationTask = Task {
             isResolvingPillLink = true
             defer { isResolvingPillLink = false }
-            let results = try? await playbackStore.backend.search(
-                query: artistName,
-                scope: .artists,
-                audioTracksOnly: false
-            )
-            guard !Task.isCancelled else { return }
-            let artists = (results ?? []).compactMap { item -> ArtistSummary? in
-                if case let .artist(summary) = item { return summary }
-                return nil
-            }
-            if let match = artists.first(where: { $0.name.caseInsensitiveCompare(artistName) == .orderedSame })
-                ?? artists.first {
-                selection = .artist(match)
-            }
+            guard let summary = await playbackStore.resolveArtistSummary(for: track),
+                  !Task.isCancelled else { return }
+            selection = .artist(summary)
         }
     }
 
@@ -502,27 +597,29 @@ struct MacMainView: View {
             )
             return
         }
-        guard let album = track.album, !album.isEmpty else { return }
-
-        let artistName = track.artist
         pillNavigationTask = Task {
             isResolvingPillLink = true
             defer { isResolvingPillLink = false }
-            let results = try? await playbackStore.backend.search(
-                query: "\(album) \(artistName)",
-                scope: .albums,
-                audioTracksOnly: false
-            )
-            guard !Task.isCancelled else { return }
-            let albums = (results ?? []).compactMap { item -> AlbumSummary? in
-                if case let .album(summary) = item { return summary }
-                return nil
-            }
-            if let match = albums.first(where: { $0.title.caseInsensitiveCompare(album) == .orderedSame })
-                ?? albums.first {
-                selection = .album(match)
-            }
+            guard let summary = await playbackStore.resolveAlbumSummary(for: track),
+                  !Task.isCancelled else { return }
+            selection = .album(summary)
         }
+    }
+}
+
+private struct SidebarDropModifier: ViewModifier {
+    @Binding var targetKey: String?
+    let key: String
+    let onDrop: ([MusicDragItem]) -> Bool
+
+    func body(content: Content) -> some View {
+        content
+            .musicDropBorder(targetKey == key, cornerRadius: 6)
+            .dropDestination(for: MusicDragItem.self) { items, _ in
+                onDrop(items)
+            } isTargeted: { targeted in
+                targetKey = targeted ? key : (targetKey == key ? nil : targetKey)
+            }
     }
 }
 #endif

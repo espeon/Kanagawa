@@ -453,6 +453,40 @@ public struct DJHomeSeedPool: Equatable, Sendable {
     }
 }
 
+public struct DJCommuteSeedPool: Equatable, Sendable {
+    public let supermixes: [DJHomePlaylistSeed]
+    public let trySomethingNewPlaylists: [DJHomePlaylistSeed]
+    public let trySomethingNewTracks: [DJShelfTrack]
+    public let commutePlaylists: [DJHomePlaylistSeed]
+    public let albums: [DJHomeAlbumSeed]
+    public let looseTracks: [DJShelfTrack]
+
+    public var isEmpty: Bool {
+        supermixes.isEmpty
+            && trySomethingNewPlaylists.isEmpty
+            && trySomethingNewTracks.isEmpty
+            && commutePlaylists.isEmpty
+            && albums.isEmpty
+            && looseTracks.isEmpty
+    }
+
+    public init(
+        supermixes: [DJHomePlaylistSeed] = [],
+        trySomethingNewPlaylists: [DJHomePlaylistSeed] = [],
+        trySomethingNewTracks: [DJShelfTrack] = [],
+        commutePlaylists: [DJHomePlaylistSeed] = [],
+        albums: [DJHomeAlbumSeed] = [],
+        looseTracks: [DJShelfTrack] = []
+    ) {
+        self.supermixes = supermixes
+        self.trySomethingNewPlaylists = trySomethingNewPlaylists
+        self.trySomethingNewTracks = trySomethingNewTracks
+        self.commutePlaylists = commutePlaylists
+        self.albums = albums
+        self.looseTracks = looseTracks
+    }
+}
+
 public enum DJShelfRelevance: Equatable, Sendable {
     case personalized
     case neutral
@@ -530,6 +564,19 @@ public enum DJCuratorFilter {
 
     public static func isExcludedCollectionTitle(_ title: String) -> Bool {
         classifyShelf(title: title) == .excluded
+    }
+
+    public static func isSupermixTitle(_ title: String) -> Bool {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !matchesExcludedShelfTerm(trimmed) else {
+            return false
+        }
+        return trimmed.localizedCaseInsensitiveContains("supermix")
+    }
+
+    public static func isTrySomethingNewShelf(_ title: String) -> Bool {
+        title.trimmingCharacters(in: .whitespacesAndNewlines)
+            .localizedCaseInsensitiveContains("try something new")
     }
 
     public static func directionAllowsCoversOrRemixes(_ direction: DJDirection) -> Bool {
@@ -669,6 +716,232 @@ public enum DJCuratorFilter {
             }
         }
         return tracks
+    }
+
+    /// Extracts Commute mood page seeds split into supermixes/personalized mixes, "Try something new" items,
+    /// and general non-excluded Commute playlists/albums/tracks.
+    public static func extractCommuteSeeds(
+        from shelves: [BrowseShelf],
+        avoidArtists: [String] = [],
+        allowCoversAndRemixes: Bool = false
+    ) -> DJCommuteSeedPool {
+        var explicitSupermixes: [DJHomePlaylistSeed] = []
+        var personalizedMixes: [DJHomePlaylistSeed] = []
+        var tryNewPlaylists: [DJHomePlaylistSeed] = []
+        var tryNewTracks: [DJShelfTrack] = []
+        var otherPlaylists: [DJHomePlaylistSeed] = []
+        var albums: [DJHomeAlbumSeed] = []
+        var looseTracks: [DJShelfTrack] = []
+
+        var seenPlaylists = Set<String>()
+        var seenAlbums = Set<String>()
+        var seenTracks = Set<String>()
+
+        for shelf in shelves {
+            guard classifyShelf(title: shelf.title) != .excluded else { continue }
+            let isTryNewShelf = isTrySomethingNewShelf(shelf.title)
+
+            for item in shelf.items {
+                switch item {
+                case let .playlist(playlist):
+                    guard !isExcludedCollectionTitle(playlist.title),
+                          seenPlaylists.insert(playlist.id).inserted else {
+                        continue
+                    }
+                    let seed = DJHomePlaylistSeed(
+                        id: playlist.id,
+                        title: playlist.title,
+                        author: playlist.author,
+                        shelfTitle: shelf.title
+                    )
+                    if isSupermixTitle(playlist.title) {
+                        explicitSupermixes.append(seed)
+                    } else if isTryNewShelf {
+                        tryNewPlaylists.append(seed)
+                    } else if isPersonalizedMixTitle(playlist.title) {
+                        personalizedMixes.append(seed)
+                    } else {
+                        otherPlaylists.append(seed)
+                    }
+                case let .album(album):
+                    guard !isExcludedCollectionTitle(album.title),
+                          seenAlbums.insert(album.id).inserted else {
+                        continue
+                    }
+                    albums.append(
+                        DJHomeAlbumSeed(
+                            id: album.id,
+                            title: album.title,
+                            artist: album.artist,
+                            shelfTitle: shelf.title
+                        )
+                    )
+                case let .song(track):
+                    guard isAllowedTrack(
+                        track,
+                        avoidArtists: avoidArtists,
+                        allowCoversAndRemixes: allowCoversAndRemixes
+                    ),
+                          seenTracks.insert(track.id).inserted else {
+                        continue
+                    }
+                    let shelfTrack = DJShelfTrack(track: track, shelfTitle: shelf.title)
+                    if isTryNewShelf {
+                        tryNewTracks.append(shelfTrack)
+                    } else {
+                        looseTracks.append(shelfTrack)
+                    }
+                case .artist:
+                    break
+                }
+            }
+        }
+
+        return DJCommuteSeedPool(
+            supermixes: explicitSupermixes + personalizedMixes,
+            trySomethingNewPlaylists: tryNewPlaylists,
+            trySomethingNewTracks: tryNewTracks,
+            commutePlaylists: otherPlaylists,
+            albums: albums,
+            looseTracks: looseTracks
+        )
+    }
+
+    public static func normalizedArtistKey(_ artist: String) -> String {
+        var base = artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for separator in [" feat. ", " ft. ", " featuring "] {
+            if let range = base.range(of: separator) {
+                base = String(base[..<range.lowerBound])
+                break
+            }
+        }
+        return base.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Spreads candidate tracks across artists, filters/deprioritizes recently served tracks and artists,
+    /// and enforces a per-artist cap before appending overflow tracks only if needed to avoid starvation.
+    public static func diversifyCandidates(
+        _ tracks: [Track],
+        recentlyServedIDs: Set<String> = [],
+        recentlyPlayedIDs: Set<String> = [],
+        recentArtists: [String] = [],
+        excludingIDs: Set<String> = [],
+        maxPerArtist: Int = 2,
+        minimumBeforeOverflow: Int = 10,
+        limit: Int = 60
+    ) -> [Track] {
+        var rng = SystemRandomNumberGenerator()
+        return diversifyCandidates(
+            tracks,
+            recentlyServedIDs: recentlyServedIDs,
+            recentlyPlayedIDs: recentlyPlayedIDs,
+            recentArtists: recentArtists,
+            excludingIDs: excludingIDs,
+            maxPerArtist: maxPerArtist,
+            minimumBeforeOverflow: minimumBeforeOverflow,
+            limit: limit,
+            using: &rng
+        )
+    }
+
+    public static func diversifyCandidates<R: RandomNumberGenerator>(
+        _ tracks: [Track],
+        recentlyServedIDs: Set<String> = [],
+        recentlyPlayedIDs: Set<String> = [],
+        recentArtists: [String] = [],
+        excludingIDs: Set<String> = [],
+        maxPerArtist: Int = 2,
+        minimumBeforeOverflow: Int = 10,
+        limit: Int = 60,
+        using generator: inout R
+    ) -> [Track] {
+        guard limit > 0 else { return [] }
+
+        var seenIDs = Set<String>()
+        let unique = tracks.filter { track in
+            guard !excludingIDs.contains(track.id) else { return false }
+            return seenIDs.insert(track.id).inserted
+        }
+        guard !unique.isEmpty else { return [] }
+
+        let cooledArtists = Set(
+            recentArtists
+                .map { normalizedArtistKey($0) }
+                .filter { !$0.isEmpty }
+        )
+
+        var tier0Fresh: [Track] = []
+        var tier1RecentArtist: [Track] = []
+        var tier2RecentlyPlayed: [Track] = []
+        var tier3RecentlyServed: [Track] = []
+
+        for track in unique {
+            let artistKey = normalizedArtistKey(track.artist)
+            if recentlyServedIDs.contains(track.id) {
+                tier3RecentlyServed.append(track)
+            } else if recentlyPlayedIDs.contains(track.id) {
+                tier2RecentlyPlayed.append(track)
+            } else if cooledArtists.contains(artistKey) {
+                tier1RecentArtist.append(track)
+            } else {
+                tier0Fresh.append(track)
+            }
+        }
+
+        let effectiveCap = max(1, maxPerArtist)
+        var artistCounts: [String: Int] = [:]
+        var result: [Track] = []
+        var deferredOverflow: [Track] = []
+
+        func appendRoundRobin(from pool: [Track]) {
+            guard !pool.isEmpty, result.count < limit else { return }
+            let shuffled = pool.shuffled(using: &generator)
+            var buckets: [String: [Track]] = [:]
+            for track in shuffled {
+                buckets[normalizedArtistKey(track.artist), default: []].append(track)
+            }
+            var artistKeys = Array(buckets.keys).shuffled(using: &generator)
+
+            while !artistKeys.isEmpty && result.count < limit {
+                var nextRoundKeys: [String] = []
+                for key in artistKeys {
+                    guard result.count < limit else { break }
+                    guard var bucket = buckets[key], !bucket.isEmpty else { continue }
+                    let currentCount = artistCounts[key, default: 0]
+                    if currentCount < effectiveCap {
+                        let nextTrack = bucket.removeFirst()
+                        result.append(nextTrack)
+                        artistCounts[key] = currentCount + 1
+                        buckets[key] = bucket
+                        if !bucket.isEmpty && artistCounts[key, default: 0] < effectiveCap {
+                            nextRoundKeys.append(key)
+                        } else if !bucket.isEmpty {
+                            deferredOverflow.append(contentsOf: bucket)
+                            buckets[key] = nil
+                        }
+                    } else {
+                        deferredOverflow.append(contentsOf: bucket)
+                        buckets[key] = nil
+                    }
+                }
+                artistKeys = nextRoundKeys.shuffled(using: &generator)
+            }
+        }
+
+        appendRoundRobin(from: tier0Fresh)
+        appendRoundRobin(from: tier1RecentArtist)
+        if result.count < min(limit, max(minimumBeforeOverflow, 12)) {
+            appendRoundRobin(from: tier2RecentlyPlayed)
+        }
+        if result.count < min(limit, minimumBeforeOverflow) {
+            appendRoundRobin(from: tier3RecentlyServed)
+        }
+        if result.count < min(limit, minimumBeforeOverflow) && !deferredOverflow.isEmpty {
+            let needed = min(limit, minimumBeforeOverflow) - result.count
+            result.append(contentsOf: deferredOverflow.shuffled(using: &generator).prefix(needed))
+        }
+
+        return Array(result.prefix(limit))
     }
 }
 

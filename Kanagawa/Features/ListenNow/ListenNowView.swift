@@ -8,6 +8,7 @@ struct ListenNowView: View {
     @Environment(DJStore.self) private var djStore
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.kanagawaMetrics) private var metrics
     @AppStorage("developerModeEnabled") private var developerModeEnabled = false
 
     @Query(sort: \PlayHistoryEntity.lastPlayedAt, order: .reverse)
@@ -38,7 +39,7 @@ struct ListenNowView: View {
     }
 
     private var horizontalPad: CGFloat {
-        isDesktop ? 28 : 20
+        metrics.horizontalPadding
     }
 
     var body: some View {
@@ -138,12 +139,13 @@ struct ListenNowView: View {
                         }
                     }
                     .padding(.top, isDesktop ? 16 : 12)
-                    .padding(.bottom, isDesktop ? 110 : 100)
+                    .padding(.bottom, metrics.isWide ? 116 : 100)
                 }
             }
+            .kanagawaAdaptiveContainer()
             .stabilizeTabBottomAccessory()
             #if os(iOS)
-            .navigationTitle("Listen Now")
+            .navigationTitle(metrics.isPad ? "" : "Listen Now")
             .navigationBarTitleDisplayMode(.inline)
             #else
             .navigationTitle("")
@@ -154,7 +156,7 @@ struct ListenNowView: View {
                     ToolbarItem(placement: .platformTrailing) {
                         Button {
                             #if os(macOS)
-                            NotificationCenter.default.post(name: Notification.Name("kanagawa.openDJInspector"), object: nil)
+                            NotificationCenter.default.post(name: Notification.Name("kanagawa.toggleInspector"), object: "dj")
                             #else
                             isDJSheetPresented = true
                             #endif
@@ -220,7 +222,7 @@ struct ListenNowView: View {
         HStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(greetingTitle)
-                    .font(isDesktop ? .largeTitle.weight(.medium).pointSize(32) : .title.weight(.medium))
+                    .font(metrics.isDesktopStyle ? .largeTitle.weight(.medium).pointSize(32) : .title.weight(.medium))
             }
 
             Spacer()
@@ -290,7 +292,7 @@ struct ListenNowView: View {
     private var jumpBackInStrip: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Jump back in")
-                .font(isDesktop ? .title2.weight(.bold) : .title3.weight(.bold))
+                .font(metrics.isDesktopStyle ? .title2.weight(.bold) : .title3.weight(.bold))
                 .tracking(-0.3)
                 .padding(.horizontal, horizontalPad)
 
@@ -383,7 +385,7 @@ struct ListenNowView: View {
             Spacer(minLength: 4)
         }
         .padding(8)
-        .frame(width: 236)
+        .frame(width: metrics.jumpBackInCardWidth)
         .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 12))
     }
 
@@ -452,6 +454,6 @@ struct ListenNowView: View {
     }
 
     private var shelfSpacing: CGFloat {
-        isDesktop ? 34 : 28
+        metrics.sectionSpacing
     }
 }

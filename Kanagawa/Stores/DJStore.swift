@@ -149,7 +149,11 @@ final class DJStore {
     @ObservationIgnored private var knownTracksByID: [String: Track] = [:]
     @ObservationIgnored private var cachedMoodChips: [BrowseMoodChip] = []
     @ObservationIgnored private var cachedHomeShelves: [BrowseShelf] = []
+    @ObservationIgnored private var cachedCommuteShelves: [BrowseShelf] = []
     @ObservationIgnored private var recentThemes: [String] = []
+    @ObservationIgnored private var recentlyServedTrackIDs: [String] = []
+    @ObservationIgnored private var recentArtistWindow: [String] = []
+    @ObservationIgnored private var recentSeedKeys: [String] = []
     @ObservationIgnored private var sessionPlayedTrackIDs: [String] = []
     @ObservationIgnored private var sourceBucketIndex = 0
     @ObservationIgnored private var lastPrefetchedAnchorTrackID: String?
@@ -282,6 +286,9 @@ final class DJStore {
         let host = url.host?.lowercased() ?? ""
         let isLocalHost = host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasSuffix(".local")
         if trimmedKey.isEmpty && !isLocalHost {
+            if DJAgent.isAppleIntelligenceAvailable {
+                return nil
+            }
             return "Add an API key in DJ Settings."
         }
         return nil
@@ -293,6 +300,7 @@ final class DJStore {
 
     func startSession() async {
         cachedHomeShelves.removeAll()
+        cachedCommuteShelves.removeAll()
         await launchCuratedSet(actionLabelPrefix: "Started")
     }
 
@@ -317,6 +325,7 @@ final class DJStore {
         prefetchedIntroByFirstTrackID.removeAll()
         prefetchedInterludeByTrackID.removeAll()
         cachedHomeShelves.removeAll()
+        cachedCommuteShelves.removeAll()
         lastPrefetchedAnchorTrackID = nil
         lastInterludeAttemptTrackID = nil
         sessionPlayedTrackIDs.removeAll()
@@ -443,6 +452,7 @@ final class DJStore {
                 direction: direction,
                 recentThemes: recentThemes,
                 currentTheme: currentTheme,
+                recentArtists: overplayedRecentArtists(),
                 isContinuation: false,
                 sessionFeedback: sessionFeedback,
                 nowPlaying: playbackStore.currentTrack,
@@ -466,6 +476,7 @@ final class DJStore {
             currentTheme = plan.theme
             currentSetTrackIDs = tracks.map(\.id)
             recordTheme(plan.theme)
+            recordServedSet(tracks)
             AppLogStore.shared.log(
                 "Planned set '\(plan.theme)' (\(tracks.count) tracks): \(tracks.map { "\($0.title) — \($0.artist)" }.joined(separator: " | "))",
                 level: .info,
@@ -502,7 +513,11 @@ final class DJStore {
             }
         } catch {
             lastErrorMessage = error.localizedDescription
-            AppLogStore.shared.log("DJ set start failed: \(error.localizedDescription)", level: .warning, category: "DJ")
+            AppLogStore.shared.log(
+                "DJ set start failed (model=\(llmConfig.model), endpoint=\(effectiveLLMEndpoint)): \(error.localizedDescription)",
+                level: .warning,
+                category: "DJ"
+            )
         }
     }
 
@@ -716,6 +731,11 @@ final class DJStore {
             }
         } catch {
             lastErrorMessage = error.localizedDescription
+            AppLogStore.shared.log(
+                "DJ chat failed (model=\(llmConfig.model), endpoint=\(effectiveLLMEndpoint)): \(error.localizedDescription)",
+                level: .warning,
+                category: "DJ"
+            )
             messages.append(
                 DJChatMessage(
                     role: .assistant,
@@ -897,6 +917,7 @@ final class DJStore {
                 direction: direction,
                 recentThemes: recentThemes,
                 currentTheme: currentTheme,
+                recentArtists: overplayedRecentArtists(),
                 isContinuation: true,
                 sessionFeedback: sessionFeedback,
                 nowPlaying: currentTrack,
@@ -913,6 +934,7 @@ final class DJStore {
                 featuresByID: candidateAudioFeatures
             )
             guard let first = tracks.first else { return }
+            recordServedSet(tracks)
 
             // Never clobber user-queued tracks if the user added items while prefetching.
             guard playbackStore.queueState.upNext.isEmpty else { return }
@@ -1345,6 +1367,7 @@ final class DJStore {
         }
 
         guard let firstPage = try? await playbackStore.backend.fetchHomeFeedPage(continuation: nil) else {
+            AppLogStore.shared.log("Home feed fetch failed (FEmusic_home)", level: .warning, category: "DJ")
             return cachedHomeShelves
         }
         if !firstPage.chips.isEmpty {
@@ -1352,7 +1375,9 @@ final class DJStore {
         }
 
         var shelves = firstPage.shelves
-        if let continuation = firstPage.continuation, !continuation.isEmpty,
+        if shelves.count < 2,
+           let continuation = firstPage.continuation,
+           !continuation.isEmpty,
            let nextPage = try? await playbackStore.backend.fetchHomeFeedPage(continuation: continuation) {
             shelves.append(contentsOf: nextPage.shelves)
         }
@@ -1363,42 +1388,125 @@ final class DJStore {
         return shelves
     }
 
+    private func loadCommuteFeedShelves(forceRefresh: Bool = false) async -> [BrowseShelf] {
+        if !forceRefresh && !cachedCommuteShelves.isEmpty {
+            return cachedCommuteShelves
+        }
+        if cachedMoodChips.isEmpty {
+            _ = await loadHomeFeedShelves(forceRefresh: forceRefresh)
+        }
+        let commuteChip = cachedMoodChips.first {
+            $0.title.localizedCaseInsensitiveCompare("Commute") == .orderedSame
+        } ?? cachedMoodChips.first {
+            $0.title.localizedCaseInsensitiveContains("commute")
+        }
+        guard let params = commuteChip?.params, !params.isEmpty else {
+            AppLogStore.shared.log(
+                "Commute chip not found in Home chips (\(cachedMoodChips.map(\.title).joined(separator: ", "))); falling back to Home shelves",
+                level: .debug,
+                category: "DJ"
+            )
+            return await loadHomeFeedShelves(forceRefresh: forceRefresh)
+        }
+        guard let firstPage = try? await playbackStore.backend.fetchHomeFeedPage(params: params, continuation: nil) else {
+            AppLogStore.shared.log("Commute Home feed fetch failed (params present)", level: .warning, category: "DJ")
+            return await loadHomeFeedShelves(forceRefresh: forceRefresh)
+        }
+
+        var shelves = firstPage.shelves
+        if shelves.count < 2,
+           let continuation = firstPage.continuation,
+           !continuation.isEmpty,
+           let nextPage = try? await playbackStore.backend.fetchHomeFeedPage(params: params, continuation: continuation) {
+            shelves.append(contentsOf: nextPage.shelves)
+        }
+        if !shelves.isEmpty {
+            cachedCommuteShelves = shelves
+            AppLogStore.shared.log("Loaded Commute Home feed (\(shelves.count) shelves)", level: .debug, category: "DJ")
+            return shelves
+        }
+        return await loadHomeFeedShelves(forceRefresh: forceRefresh)
+    }
+
+    private func prioritizeSeeds<T>(_ items: [T], prefix: String, id: (T) -> String) -> [T] {
+        let cooledSet = Set(recentSeedKeys)
+        let fresh = items.filter { !cooledSet.contains("\(prefix):\(id($0))") }.shuffled()
+        let cooled = items.filter { cooledSet.contains("\(prefix):\(id($0))") }.shuffled()
+        return fresh + cooled
+    }
+
     private func gatherTwoStepCandidates(
         isContinuation: Bool = false,
         anchorTrack: Track? = nil
     ) async -> (tracks: [Track], sources: [String: String]) {
-        let history = libraryStore.recentPlayHistory(limit: 15)
-        let liked = libraryStore.savedLikedTracks(limit: 15)
+        let history = libraryStore.recentPlayHistory(limit: 40).shuffled()
+        let liked = libraryStore.savedLikedTracks(limit: 80).shuffled()
         let allowCovers = DJCuratorFilter.directionAllowsCoversOrRemixes(direction)
         let anchor = anchorTrack ?? playbackStore.currentTrack
 
         let homeShelves = await loadHomeFeedShelves()
+        let commuteShelves = direction.isEmpty ? await loadCommuteFeedShelves() : homeShelves
+        let commuteSeeds = DJCuratorFilter.extractCommuteSeeds(
+            from: commuteShelves,
+            avoidArtists: direction.avoidArtists,
+            allowCoversAndRemixes: allowCovers
+        )
         let homeSeeds = DJCuratorFilter.extractPersonalizedSeeds(
             from: homeShelves,
             avoidArtists: direction.avoidArtists,
             allowCoversAndRemixes: allowCovers
         )
 
-        guard let strategy = try? await agent.chooseSeedStrategy(
-            recentTracks: history,
-            likedTracks: liked,
-            moodChips: cachedMoodChips,
-            homePlaylists: homeSeeds.playlists,
-            homeAlbums: homeSeeds.albums,
-            hasPersonalizedHomeTracks: !homeSeeds.tracks.isEmpty,
-            direction: direction,
-            recentThemes: recentThemes,
-            currentTheme: currentTheme,
-            isContinuation: isContinuation,
-            sessionFeedback: sessionFeedback,
-            nowPlaying: anchor,
-            endpoint: effectiveLLMEndpoint,
-            model: llmConfig.model,
-            apiKey: effectiveLLMAPIKey
-        ) else {
+        var seenPlaylistIDs = Set<String>()
+        let uniqueSupermixes = commuteSeeds.supermixes.filter { seenPlaylistIDs.insert($0.id).inserted }
+        let uniqueCommutePlaylists = commuteSeeds.commutePlaylists.filter { seenPlaylistIDs.insert($0.id).inserted }
+        let uniqueTryNewPlaylists = commuteSeeds.trySomethingNewPlaylists.filter { seenPlaylistIDs.insert($0.id).inserted }
+        let uniqueHomePlaylists = homeSeeds.playlists.filter { seenPlaylistIDs.insert($0.id).inserted }
+
+        let prioritizedPlaylists =
+            prioritizeSeeds(uniqueSupermixes, prefix: "playlist", id: \.id)
+            + prioritizeSeeds(uniqueCommutePlaylists, prefix: "playlist", id: \.id)
+            + prioritizeSeeds(uniqueTryNewPlaylists, prefix: "playlist", id: \.id)
+            + prioritizeSeeds(uniqueHomePlaylists, prefix: "playlist", id: \.id)
+
+        var seenAlbumIDs = Set<String>()
+        let combinedAlbums = (commuteSeeds.albums + homeSeeds.albums).filter { seenAlbumIDs.insert($0.id).inserted }
+        let prioritizedAlbums = prioritizeSeeds(combinedAlbums, prefix: "album", id: \.id)
+
+        let overplayed = overplayedRecentArtists()
+        var chosenStrategy: DJSeedStrategy?
+        do {
+            chosenStrategy = try await agent.chooseSeedStrategy(
+                recentTracks: history,
+                likedTracks: liked,
+                moodChips: cachedMoodChips,
+                homePlaylists: prioritizedPlaylists,
+                homeAlbums: prioritizedAlbums,
+                hasPersonalizedHomeTracks: !commuteSeeds.isEmpty || !homeSeeds.tracks.isEmpty,
+                direction: direction,
+                recentThemes: recentThemes,
+                currentTheme: currentTheme,
+                recentArtists: overplayed,
+                recentSeeds: Array(recentSeedKeys.reversed()),
+                isContinuation: isContinuation,
+                sessionFeedback: sessionFeedback,
+                nowPlaying: anchor,
+                endpoint: effectiveLLMEndpoint,
+                model: llmConfig.model,
+                apiKey: effectiveLLMAPIKey
+            )
+        } catch {
+            AppLogStore.shared.log(
+                "Seed strategy LLM error (model=\(llmConfig.model)): \(error.localizedDescription)",
+                level: .warning,
+                category: "DJ"
+            )
+        }
+        guard let strategy = chosenStrategy else {
             return await gatherCandidates(bucket: nextBucketIndex())
         }
 
+        recordSeedKey(seedKey(for: strategy))
         AppLogStore.shared.log("Seed strategy: \(strategy.label)", level: .info, category: "DJ")
 
         var collected: [Track] = []
@@ -1413,43 +1521,78 @@ final class DJStore {
             }
         }
 
+        func appendTrySomethingNewSpice(maxTracks: Int) async {
+            if let playlist = prioritizeSeeds(uniqueTryNewPlaylists, prefix: "playlist", id: \.id).first,
+               let detail = try? await playbackStore.backend.fetchAlbum(browseID: playlist.id) {
+                add(Array(detail.tracks.shuffled().prefix(maxTracks)), label: "try-new:\(playlist.title)")
+            }
+            if !commuteSeeds.trySomethingNewTracks.isEmpty {
+                for item in commuteSeeds.trySomethingNewTracks.shuffled().prefix(maxTracks) {
+                    add([item.track], label: "try-new:\(item.shelfTitle)")
+                }
+            }
+        }
+
         switch strategy {
         case let .homePlaylist(browseID, label):
             if let detail = try? await playbackStore.backend.fetchAlbum(browseID: browseID) {
-                add(detail.tracks, label: "mix:\(label)")
+                add(Array(detail.tracks.shuffled().prefix(28)), label: "mix:\(label)")
+            }
+            if !isContinuation && direction.isEmpty {
+                await appendTrySomethingNewSpice(maxTracks: 10)
             }
         case let .homeAlbum(browseID, label):
             if let detail = try? await playbackStore.backend.fetchAlbum(browseID: browseID) {
-                add(detail.tracks, label: "album:\(label)")
+                add(detail.tracks.shuffled(), label: "album:\(label)")
             }
-            for item in homeSeeds.tracks.shuffled().prefix(10) {
-                add([item.track], label: "for-you:\(item.shelfTitle)")
+            if !isContinuation && direction.isEmpty && collected.count < 16 {
+                await appendTrySomethingNewSpice(maxTracks: 8)
             }
         case .personalizedHome:
-            for item in homeSeeds.tracks {
-                add([item.track], label: "for-you:\(item.shelfTitle)")
-            }
-            if collected.count < 10 {
-                if let playlist = homeSeeds.playlists.randomElement(),
+            if direction.isEmpty {
+                let mixPool = !uniqueSupermixes.isEmpty ? uniqueSupermixes : uniqueCommutePlaylists
+                if let playlist = prioritizeSeeds(mixPool, prefix: "playlist", id: \.id).first,
                    let detail = try? await playbackStore.backend.fetchAlbum(browseID: playlist.id) {
-                    add(detail.tracks, label: "mix:\(playlist.title)")
-                } else if let album = homeSeeds.albums.randomElement(),
-                          let detail = try? await playbackStore.backend.fetchAlbum(browseID: album.id) {
-                    add(detail.tracks, label: "album:\(album.title)")
+                    add(Array(detail.tracks.shuffled().prefix(24)), label: "commute:\(playlist.title)")
                 }
+                if !isContinuation {
+                    await appendTrySomethingNewSpice(maxTracks: 10)
+                }
+                if collected.count < 16 {
+                    for item in commuteSeeds.looseTracks.shuffled().prefix(10) {
+                        add([item.track], label: "commute:\(item.shelfTitle)")
+                    }
+                }
+            }
+            if collected.count < 12 {
+                for item in homeSeeds.tracks.shuffled().prefix(14) {
+                    add([item.track], label: "for-you:\(item.shelfTitle)")
+                }
+            }
+            if collected.count < 12,
+               let fallbackPlaylist = prioritizedPlaylists.first,
+               let detail = try? await playbackStore.backend.fetchAlbum(browseID: fallbackPlaylist.id) {
+                add(detail.tracks.shuffled(), label: "mix:\(fallbackPlaylist.title)")
             }
         case let .moodChip(params, label):
             if let page = try? await playbackStore.backend.fetchHomeFeedPage(params: params, continuation: nil) {
-                let moodTracks = DJCuratorFilter.extractNonExcludedTracks(
+                let moodSeeds = DJCuratorFilter.extractCommuteSeeds(
                     from: page.shelves,
                     avoidArtists: direction.avoidArtists,
                     allowCoversAndRemixes: allowCovers
                 )
-                add(moodTracks, label: "mood:\(label)")
+                for item in (moodSeeds.trySomethingNewTracks + moodSeeds.looseTracks).shuffled() {
+                    add([item.track], label: "mood:\(label)")
+                }
+                for playlist in (moodSeeds.supermixes + moodSeeds.trySomethingNewPlaylists + moodSeeds.commutePlaylists).shuffled().prefix(2) {
+                    if let detail = try? await playbackStore.backend.fetchAlbum(browseID: playlist.id) {
+                        add(Array(detail.tracks.shuffled().prefix(16)), label: "mood:\(playlist.title)")
+                    }
+                }
             }
         case let .trackRadio(trackID, label):
             if let upNext = try? await playbackStore.backend.fetchUpNext(videoID: trackID, playlistID: nil) {
-                add(upNext, label: "radio:\(label)")
+                add(upNext.shuffled(), label: "radio:\(label)")
             }
         case let .search(query, label):
             let queryAllowsCovers = allowCovers || DJCuratorFilter.isCoverOrRemixOrEdit(title: query, artist: "")
@@ -1461,9 +1604,9 @@ final class DJStore {
                 }
             }
         case let .likedRediscovery(label):
-            add(libraryStore.savedLikedTracks(limit: 30).shuffled(), label: "liked:\(label)")
+            add(Array(liked.prefix(35)), label: "liked:\(label)")
         case let .recentMix(label):
-            add(libraryStore.recentPlayHistory(limit: 25), label: "recent:\(label)")
+            add(Array(history.prefix(30)), label: "recent:\(label)")
         }
 
         if isContinuation, collected.count < 6, let anchor {
@@ -1471,19 +1614,20 @@ final class DJStore {
                 videoID: anchor.id,
                 playlistID: anchor.radioPlaylistID
             ) {
-                add(upNext, label: "radio:\(anchor.artist)")
+                add(upNext.shuffled(), label: "radio:\(anchor.artist)")
             }
         }
 
-        if collected.count < 6 {
+        if collected.count < 8 {
             let supplement = await gatherCandidates(bucket: nextBucketIndex())
             for track in supplement.tracks {
                 add([track], label: supplement.sources[track.id] ?? "pool")
             }
         }
 
-        registerTracks(collected)
-        return (collected, sources)
+        let diversified = diversifyPool(collected, sources: sources, anchor: anchor)
+        registerTracks(diversified.tracks)
+        return diversified
     }
 
     private func nextBucketIndex() -> Int {
@@ -1574,20 +1718,117 @@ final class DJStore {
         }
     }
 
-    private func recordTheme(_ theme: String) {
-        recentThemes.append(theme)
-        if recentThemes.count > 6 {
-            recentThemes.removeFirst(recentThemes.count - 6)
+    private func recordBounded(_ value: String, maxCount: Int, into array: inout [String]) {
+        guard !value.isEmpty, array.last != value else { return }
+        array.removeAll { $0 == value }
+        array.append(value)
+        if array.count > maxCount {
+            array.removeFirst(array.count - maxCount)
         }
     }
 
+    private func recordTheme(_ theme: String) {
+        recordBounded(theme, maxCount: 6, into: &recentThemes)
+    }
+
+    private func recordSeedKey(_ key: String) {
+        recordBounded(key, maxCount: 12, into: &recentSeedKeys)
+    }
+
     private func recordPlayedTrackID(_ id: String) {
-        guard !id.isEmpty, sessionPlayedTrackIDs.last != id else { return }
-        sessionPlayedTrackIDs.removeAll { $0 == id }
-        sessionPlayedTrackIDs.append(id)
-        if sessionPlayedTrackIDs.count > 40 {
-            sessionPlayedTrackIDs.removeFirst(sessionPlayedTrackIDs.count - 40)
+        recordBounded(id, maxCount: 40, into: &sessionPlayedTrackIDs)
+        recordBounded(id, maxCount: 80, into: &recentlyServedTrackIDs)
+        if let artist = knownTracksByID[id]?.artist {
+            recordArtistOccurrence(artist)
         }
+    }
+
+    private func recordServedSet(_ tracks: [Track]) {
+        for track in tracks {
+            recordBounded(track.id, maxCount: 80, into: &recentlyServedTrackIDs)
+            recordArtistOccurrence(track.artist)
+        }
+    }
+
+    private func recordArtistOccurrence(_ artist: String) {
+        let clean = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        recentArtistWindow.append(clean)
+        if recentArtistWindow.count > 28 {
+            recentArtistWindow.removeFirst(recentArtistWindow.count - 28)
+        }
+    }
+
+    private func overplayedRecentArtists() -> [String] {
+        var counts: [String: (display: String, count: Int)] = [:]
+        for artist in recentArtistWindow {
+            let key = DJCuratorFilter.normalizedArtistKey(artist)
+            guard !key.isEmpty else { continue }
+            var entry = counts[key] ?? (display: artist, count: 0)
+            entry.count += 1
+            counts[key] = entry
+        }
+        return counts.values
+            .filter { $0.count >= 2 }
+            .sorted { $0.count > $1.count }
+            .prefix(12)
+            .map(\.display)
+    }
+
+    private func seedKey(for strategy: DJSeedStrategy) -> String {
+        switch strategy {
+        case let .homePlaylist(browseID, _):
+            return "playlist:\(browseID)"
+        case let .homeAlbum(browseID, _):
+            return "album:\(browseID)"
+        case .personalizedHome:
+            return "personalized_home"
+        case let .trackRadio(trackID, _):
+            return "radio:\(trackID)"
+        case .likedRediscovery:
+            return "liked_rediscovery"
+        case .recentMix:
+            return "recent_mix"
+        case let .moodChip(params, _):
+            return "mood:\(params)"
+        case let .search(query, _):
+            return "search:\(query.lowercased())"
+        }
+    }
+
+    private func directionRequestsSpecificArtist(in tracks: [Track]) -> Bool {
+        guard !direction.isEmpty else { return false }
+        let combined = "\(direction.vibe) \(direction.notes)".lowercased()
+        let artistKeys = Set(tracks.map { DJCuratorFilter.normalizedArtistKey($0.artist) }.filter { $0.count >= 3 })
+        return artistKeys.contains { combined.contains($0) }
+    }
+
+    private func diversifyPool(
+        _ collected: [Track],
+        sources: [String: String],
+        anchor: Track? = nil
+    ) -> (tracks: [Track], sources: [String: String]) {
+        var excludingIDs = Set<String>()
+        if let anchor { excludingIDs.insert(anchor.id) }
+        if let currentID = playbackStore.currentTrack?.id { excludingIDs.insert(currentID) }
+
+        let served = Set(recentlyServedTrackIDs).union(sessionPlayedTrackIDs)
+        let recentlyPlayed = Set(libraryStore.recentPlayHistory(limit: 20).map(\.id))
+        let maxPerArtist = directionRequestsSpecificArtist(in: collected) ? 8 : 2
+
+        let diversified = DJCuratorFilter.diversifyCandidates(
+            collected,
+            recentlyServedIDs: served,
+            recentlyPlayedIDs: recentlyPlayed,
+            recentArtists: overplayedRecentArtists(),
+            excludingIDs: excludingIDs,
+            maxPerArtist: maxPerArtist,
+            limit: 60
+        )
+        let filteredSources = diversified.reduce(into: [String: String]()) { map, track in
+            map[track.id] = sources[track.id] ?? "pool"
+        }
+        return (diversified, filteredSources)
     }
 
     private func registerTracks(_ tracks: [Track]) {
@@ -1610,39 +1851,57 @@ final class DJStore {
             }
         }
 
-        let history = libraryStore.recentPlayHistory(limit: 15)
-        let liked = libraryStore.savedLikedTracks(limit: 15)
-        let homeShelves = await loadHomeFeedShelves()
-        let homeSeeds = DJCuratorFilter.extractPersonalizedSeeds(
-            from: homeShelves,
+        let history = libraryStore.recentPlayHistory(limit: 35).shuffled()
+        let liked = libraryStore.savedLikedTracks(limit: 60).shuffled()
+        let commuteShelves = direction.isEmpty ? await loadCommuteFeedShelves() : await loadHomeFeedShelves()
+        let commuteSeeds = DJCuratorFilter.extractCommuteSeeds(
+            from: commuteShelves,
             avoidArtists: direction.avoidArtists,
             allowCoversAndRemixes: allowCovers
         )
+        let supermixPlaylists = prioritizeSeeds(commuteSeeds.supermixes, prefix: "playlist", id: \.id)
+        let commuteOther = prioritizeSeeds(commuteSeeds.commutePlaylists, prefix: "playlist", id: \.id)
+        let tryNewPlaylists = prioritizeSeeds(commuteSeeds.trySomethingNewPlaylists, prefix: "playlist", id: \.id)
+        let albums = prioritizeSeeds(commuteSeeds.albums, prefix: "album", id: \.id)
 
-        if bucket == 0, let playlist = homeSeeds.playlists.randomElement(),
+        if bucket == 0, let playlist = (supermixPlaylists + commuteOther).first,
            let detail = try? await playbackStore.backend.fetchAlbum(browseID: playlist.id) {
-            add(detail.tracks, label: "mix:\(playlist.title)")
-        } else if bucket == 1, !homeSeeds.albums.isEmpty {
-            for album in homeSeeds.albums.shuffled().prefix(2) {
+            add(Array(detail.tracks.shuffled().prefix(24)), label: "commute:\(playlist.title)")
+            if let tryPlaylist = tryNewPlaylists.first,
+               let tryDetail = try? await playbackStore.backend.fetchAlbum(browseID: tryPlaylist.id) {
+                add(Array(tryDetail.tracks.shuffled().prefix(8)), label: "try-new:\(tryPlaylist.title)")
+            }
+            for item in commuteSeeds.trySomethingNewTracks.shuffled().prefix(8) {
+                add([item.track], label: "try-new:\(item.shelfTitle)")
+            }
+        } else if bucket == 1, !albums.isEmpty {
+            for album in albums.prefix(2) {
                 if let detail = try? await playbackStore.backend.fetchAlbum(browseID: album.id) {
-                    add(detail.tracks, label: "album:\(album.title)")
+                    add(detail.tracks.shuffled(), label: "album:\(album.title)")
                 }
             }
-        } else if bucket == 2, let seed = playbackStore.currentTrack ?? history.first ?? liked.first,
+        } else if bucket == 2, let seed = history.randomElement() ?? liked.randomElement() ?? playbackStore.currentTrack,
                   let upNext = try? await playbackStore.backend.fetchUpNext(videoID: seed.id, playlistID: seed.radioPlaylistID) {
-            add(upNext, label: "radio:\(seed.artist)")
+            add(upNext.shuffled(), label: "radio:\(seed.artist)")
         } else if bucket == 3 {
-            add(liked.shuffled(), label: "liked")
+            for item in commuteSeeds.trySomethingNewTracks.shuffled().prefix(10) {
+                add([item.track], label: "try-new:\(item.shelfTitle)")
+            }
+            if collected.count < 16 {
+                add(Array(liked.prefix(20)), label: "liked")
+            }
         }
 
-        for item in homeSeeds.tracks {
-            add([item.track], label: "for-you:\(item.shelfTitle)")
+        if collected.count < 12 {
+            for item in commuteSeeds.looseTracks.shuffled() {
+                add([item.track], label: "commute:\(item.shelfTitle)")
+            }
+            add(Array(history.prefix(15)), label: "recent")
+            add(Array(liked.prefix(15)), label: "liked")
         }
-
-        add(history, label: "recent")
-        add(liked, label: "liked")
-        registerTracks(collected)
-        return (collected, sources)
+        let diversified = diversifyPool(collected, sources: sources)
+        registerTracks(diversified.tracks)
+        return diversified
     }
 
     private func filterCleanMusicTracks(_ tracks: [Track], allowCoversAndRemixes: Bool? = nil) -> [Track] {
@@ -1773,19 +2032,28 @@ final class DJStore {
                 if let page, !page.chips.isEmpty {
                     cachedMoodChips = page.chips
                 }
-                let tracks = page.map {
-                    DJCuratorFilter.extractNonExcludedTracks(
+                let seeds = page.map {
+                    DJCuratorFilter.extractCommuteSeeds(
                         from: $0.shelves,
                         avoidArtists: direction.avoidArtists,
                         allowCoversAndRemixes: allowCovers
                     )
-                } ?? []
+                } ?? DJCommuteSeedPool()
+                let tracks = (seeds.trySomethingNewTracks + seeds.looseTracks).map(\.track)
+                let allPlaylists = seeds.supermixes + seeds.trySomethingNewPlaylists + seeds.commutePlaylists
                 registerTracks(tracks)
                 let chipDicts = (page?.chips ?? cachedMoodChips).prefix(10).compactMap { chip -> [String: String]? in
                     guard let params = chip.params, !params.isEmpty else { return nil }
                     return ["title": chip.title, "params": params]
                 }
-                return encodeJSON(["tracks": tracks.prefix(15).map(trackDictionary), "mood_chips": chipDicts])
+                let playlistDicts = allPlaylists.prefix(10).map { ["id": $0.id, "title": $0.title, "shelf": $0.shelfTitle] }
+                let albumDicts = seeds.albums.prefix(8).map { ["id": $0.id, "title": $0.title, "artist": $0.artist, "shelf": $0.shelfTitle] }
+                return encodeJSON([
+                    "tracks": tracks.prefix(15).map(trackDictionary),
+                    "playlists": playlistDicts,
+                    "albums": albumDicts,
+                    "mood_chips": chipDicts
+                ])
             } else {
                 let shelves = await loadHomeFeedShelves()
                 let seeds = DJCuratorFilter.extractPersonalizedSeeds(

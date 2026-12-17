@@ -10,6 +10,7 @@ struct DJView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var isEmbeddedBelowPlayer: Bool = false
+    var usesTwoColumnLandscape: Bool = false
     var scrollProgress: CGFloat = 1
     var stageCoordinateSpaceName: String? = nil
     var onMarkGeometryChange: ((DJBackdropShockwave?) -> Void)? = nil
@@ -93,34 +94,58 @@ struct DJView: View {
         let grabberRevealOpacity = Double(min(max((clampedProgress - 0.65) / 0.35, 0), 1))
         let vibeRevealOpacity = Double(min(max((clampedProgress - 0.20) / 0.45, 0), 1))
 
-        VStack(spacing: 12) {
+        VStack(spacing: usesTwoColumnLandscape ? 10 : 12) {
             if isEmbeddedBelowPlayer {
                 topPullToPlayerHandle
                     .opacity(grabberRevealOpacity)
-                sharedMiniHeader
             }
 
-            sessionMasthead
-                .opacity(isEmbeddedBelowPlayer ? vibeRevealOpacity : 1)
+            if usesTwoColumnLandscape {
+                HStack(alignment: .top, spacing: 28) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if isEmbeddedBelowPlayer {
+                            sharedMiniHeader
+                        }
 
-            historyFeed
+                        sessionMasthead
+                            .opacity(isEmbeddedBelowPlayer ? vibeRevealOpacity : 1)
 
-            if djStore.isActive && djStore.ownsUpcomingQueue {
-                upNextPreviewList
+                        if djStore.isActive && djStore.ownsUpcomingQueue {
+                            upNextPreviewList
+                        }
+
+                        Spacer(minLength: 0)
+
+                        quickSteerRow
+                    }
+                    .frame(minWidth: 260, maxWidth: 340, maxHeight: .infinity, alignment: .topLeading)
+
+                    VStack(spacing: 10) {
+                        historyFeed
+                        composerSection
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else {
+                if isEmbeddedBelowPlayer {
+                    sharedMiniHeader
+                }
+
+                sessionMasthead
+                    .opacity(isEmbeddedBelowPlayer ? vibeRevealOpacity : 1)
+
+                historyFeed
+
+                if djStore.isActive && djStore.ownsUpcomingQueue {
+                    upNextPreviewList
+                }
+
+                quickSteerRow
+
+                composerSection
             }
-
-            quickSteerRow
-
-            if let error = voiceInput.errorMessage ?? djStore.lastErrorMessage {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(.red.opacity(0.9))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            composerRow
         }
-        .padding(.bottom, 6)
+        .padding(.bottom, isEmbeddedBelowPlayer ? 0 : 6)
         .sheet(isPresented: $isFullHistoryPresented) {
             DJFullHistorySheet(
                 onUndoReceipt: { djStore.undoReceipt($0) },
@@ -557,26 +582,40 @@ struct DJView: View {
     // MARK: - Hairline Steering Strip & Composer
 
     private var quickSteerRow: some View {
-        HStack(spacing: 8) {
-            ForEach(Self.quickSteerPrompts, id: \.label) { item in
-                Button(item.label) {
-                    isReplyingHoldActive = true
-                    Task {
-                        await djStore.sendMessage(item.prompt)
-                        scheduleReturnToResting()
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(Self.quickSteerPrompts, id: \.label) { item in
+                    Button(item.label) {
+                        isReplyingHoldActive = true
+                        Task {
+                            await djStore.sendMessage(item.prompt)
+                            scheduleReturnToResting()
+                        }
                     }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(ink.opacity(0.72))
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5.5)
+                    .overlay(Capsule().stroke(ink.opacity(0.15), lineWidth: 0.75))
+                    .buttonStyle(.tactile)
+                    .disabled(djStore.isChatBusy)
                 }
-                .font(.caption.weight(.medium))
-                .foregroundStyle(ink.opacity(0.72))
-                .padding(.horizontal, 11)
-                .padding(.vertical, 5.5)
-                .overlay(Capsule().stroke(ink.opacity(0.15), lineWidth: 0.75))
-                .buttonStyle(.tactile)
-                .disabled(djStore.isChatBusy)
             }
-
-            Spacer(minLength: 0)
+            .padding(.vertical, 1)
         }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+    }
+
+    @ViewBuilder
+    private var composerSection: some View {
+        if let error = voiceInput.errorMessage ?? djStore.lastErrorMessage {
+            Text(error)
+                .font(.caption)
+                .foregroundStyle(.red.opacity(0.9))
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+
+        composerRow
     }
 
     private var composerRow: some View {

@@ -1,3 +1,6 @@
+#if os(iOS) && canImport(BackgroundTasks)
+import BackgroundTasks
+#endif
 import KanagawaAudio
 import KanagawaCore
 import SwiftData
@@ -5,6 +8,9 @@ import SwiftUI
 
 @main
 struct KanagawaApp: App {
+    #if os(iOS) && canImport(BackgroundTasks)
+    private static var didRegisterBackgroundAudioAnalysisTask = false
+    #endif
     private let sharedModelContainer: ModelContainer
     @State private var playbackStore: PlaybackStore
     @State private var libraryStore: LibraryStore
@@ -12,6 +18,10 @@ struct KanagawaApp: App {
     @State private var scrobbleStore: ScrobbleStore
     @State private var lyricsTranslationStore: LyricsTranslationStore
     @State private var djStore: DJStore
+    @AppStorage("developerModeEnabled") private var developerModeEnabled = false
+    #if compiler(>=6.4)
+    private let nowPlayingSessionBridgeStorage: AnyObject?
+    #endif
 
     init() {
         AppLogStore.shared.installSwiftyTubeBridge()
@@ -91,12 +101,43 @@ struct KanagawaApp: App {
             downloads.localPlaybackDescriptor(for: trackID)
         }
 
+        KanagawaIntentRouter.shared.configure(playbackStore: playback, djStore: dj)
+
+        #if compiler(>=6.4) && canImport(NowPlaying)
+        if #available(iOS 27.0, macOS 27.0, *) {
+            let session27 = NowPlayingSession27Bridge()
+            session27.attach(playbackStore: playback, libraryStore: library)
+            playback.onNowPlayingUpdated = { [weak session27] track, position, duration, isPlaying, subtitle, repeatMode in
+                session27?.update(
+                    track: track,
+                    position: position,
+                    duration: duration,
+                    isPlaying: isPlaying,
+                    subtitleOverride: subtitle,
+                    repeatMode: repeatMode
+                )
+            }
+            self.nowPlayingSessionBridgeStorage = session27
+        } else {
+            self.nowPlayingSessionBridgeStorage = nil
+        }
+        #elseif compiler(>=6.4)
+        self.nowPlayingSessionBridgeStorage = nil
+        #endif
+
         _playbackStore = State(initialValue: playback)
         _libraryStore = State(initialValue: library)
         _downloadStore = State(initialValue: downloads)
         _scrobbleStore = State(initialValue: scrobble)
         _lyricsTranslationStore = State(initialValue: translation)
         _djStore = State(initialValue: dj)
+
+        #if os(iOS) && canImport(BackgroundTasks)
+        Self.registerBackgroundAudioAnalysisTaskIfNeeded(
+            downloadStore: downloads,
+            playbackStore: playback
+        )
+        #endif
     }
 
     var body: some Scene {
@@ -157,20 +198,120 @@ struct KanagawaApp: App {
                 }
                 .keyboardShortcut(.downArrow, modifiers: .command)
 
+                Button(playbackStore.volume <= 0.01 ? "Unmute" : "Mute") {
+                    playbackStore.toggleMute()
+                }
+                .keyboardShortcut("m", modifiers: [.command, .option])
+
+                Divider()
+
+                Button("Shuffle Up Next") {
+                    playbackStore.shuffleUpNext()
+                }
+                .keyboardShortcut("s", modifiers: [.command, .option])
+                .disabled(playbackStore.queueState.upNext.isEmpty)
+
+                Button("Cycle Repeat Mode") {
+                    playbackStore.cycleRepeatMode()
+                }
+                .keyboardShortcut("r", modifiers: [.command, .option])
+
+                if let track = playbackStore.currentTrack {
+                    let isLiked = libraryStore.isTrackSaved(track.id)
+                    Button(isLiked ? "Remove from Library" : "Like Song") {
+                        libraryStore.toggleSaveTrack(track)
+                    }
+                    .keyboardShortcut("l", modifiers: [.command, .option])
+                }
+            }
+
+            CommandMenu("Navigate") {
+                Button("Listen Now") {
+                    NotificationCenter.default.post(name: Notification.Name("kanagawa.navigateDestination"), object: "listenNow")
+                }
+                .keyboardShortcut("1", modifiers: .command)
+
+                Button("Explore") {
+                    NotificationCenter.default.post(name: Notification.Name("kanagawa.navigateDestination"), object: "explore")
+                }
+                .keyboardShortcut("2", modifiers: .command)
+
+                Button("Recently Added") {
+                    NotificationCenter.default.post(name: Notification.Name("kanagawa.navigateDestination"), object: "recentlyAdded")
+                }
+                .keyboardShortcut("3", modifiers: .command)
+
                 Button("Jump to Search") {
                     NotificationCenter.default.post(name: Notification.Name("kanagawa.focusSearch"), object: nil)
                 }
                 .keyboardShortcut("l", modifiers: .command)
+
+                Button("Search") {
+                    NotificationCenter.default.post(name: Notification.Name("kanagawa.focusSearch"), object: nil)
+                }
+                .keyboardShortcut("f", modifiers: .command)
+
+                Divider()
+
+                Button("Toggle Lyrics") {
+                    NotificationCenter.default.post(name: Notification.Name("kanagawa.toggleInspector"), object: "lyrics")
+                }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+
+                Button("Toggle Playing Next") {
+                    NotificationCenter.default.post(name: Notification.Name("kanagawa.toggleInspector"), object: "queue")
+                }
+                .keyboardShortcut("u", modifiers: [.command, .shift])
+
+                if developerModeEnabled {
+                    Button("Toggle Kanagawa DJ") {
+                        NotificationCenter.default.post(name: Notification.Name("kanagawa.toggleInspector"), object: "dj")
+                    }
+                    .keyboardShortcut("j", modifiers: [.command, .shift])
+                }
             }
         }
         #endif
         .modelContainer(sharedModelContainer)
 
         #if os(macOS)
+        Settings {
+            SettingsView(showsDoneButton: false)
+                .environment(playbackStore)
+                .environment(libraryStore)
+                .environment(downloadStore)
+                .environment(scrobbleStore)
+                .environment(lyricsTranslationStore)
+                .environment(djStore)
+        }
+        .modelContainer(sharedModelContainer)
+
         MenuBarExtra("Kanagawa", systemImage: playbackStore.isPlaying ? "waveform" : "music.note") {
             MacMenuBarPlayerView(playbackStore: playbackStore, libraryStore: libraryStore)
         }
         .menuBarExtraStyle(.window)
         #endif
     }
+
+    #if os(iOS) && canImport(BackgroundTasks)
+    private static func registerBackgroundAudioAnalysisTaskIfNeeded(
+        downloadStore: DownloadStore,
+        playbackStore: PlaybackStore
+    ) {
+        guard !didRegisterBackgroundAudioAnalysisTask else { return }
+        didRegisterBackgroundAudioAnalysisTask = true
+        BGTaskScheduler.shared.register(
+            forTaskWithIdentifier: DownloadStore.backgroundAudioAnalysisTaskID,
+            using: nil
+        ) { task in
+            let analysisTask = Task { @MainActor in
+                await downloadStore.runBackgroundAudioAnalysis(using: playbackStore)
+                task.setTaskCompleted(success: !Task.isCancelled)
+            }
+            task.expirationHandler = {
+                analysisTask.cancel()
+            }
+        }
+    }
+    #endif
 }

@@ -151,3 +151,25 @@ private func makeTrack(_ id: String) -> Track {
     #expect(!queue.upNext[0].isDJOwned)
     #expect(queue.upNext[1].isDJOwned)
 }
+
+@Test func moveItemsByIDReordersQueueAndPreservesCurrentIndex() {
+    let a = makeTrack("a")
+    let b = makeTrack("b")
+    let c = makeTrack("c")
+    let d = makeTrack("d")
+
+    var queue = QueueState()
+    queue.replaceQueue(with: [a, b, c, d], startingAt: 1) // current = b
+    let itemA = queue.items[0].id
+    let itemC = queue.items[2].id
+    let itemD = queue.items[3].id
+
+    queue.moveItems(withIDs: [itemD], beforeTargetID: itemC)
+    #expect(queue.items.map(\.track.id) == ["a", "b", "d", "c"])
+    #expect(queue.currentTrack?.id == "b")
+
+    queue.moveItems(withIDs: [itemA], beforeTargetID: nil)
+    #expect(queue.items.map(\.track.id) == ["b", "d", "c", "a"])
+    #expect(queue.currentTrack?.id == "b")
+    #expect(queue.currentIndex == 0)
+}

@@ -5,41 +5,26 @@ import SwiftUI
 struct BrowseShelfView: View {
     @Environment(PlaybackStore.self) private var playbackStore
     @Environment(LibraryStore.self) private var libraryStore
+    @Environment(\.kanagawaMetrics) private var metrics
 
     let shelf: BrowseShelf
 
     @State private var hoveredQuickPickID: String?
 
     private var horizontalPad: CGFloat {
-        #if os(macOS)
-        28
-        #else
-        20
-        #endif
+        metrics.horizontalPadding
     }
 
     private var cardSpacing: CGFloat {
-        #if os(macOS)
-        18
-        #else
-        14
-        #endif
+        metrics.shelfSpacing
     }
 
     private var squareSize: CGFloat {
-        #if os(macOS)
-        176
-        #else
-        152
-        #endif
+        metrics.squareCardSize
     }
 
     private var circleSize: CGFloat {
-        #if os(macOS)
-        156
-        #else
-        140
-        #endif
+        metrics.circleCardSize
     }
 
     var body: some View {
@@ -47,21 +32,13 @@ struct BrowseShelfView: View {
             HStack(alignment: .center, spacing: 8) {
                 if quickPickTracks != nil {
                     Image(systemName: "dot.radiowaves.left.and.right")
-                        #if os(macOS)
-                        .font(.title3.weight(.semibold))
-                        #else
-                        .font(.headline.weight(.semibold))
-                        #endif
+                        .font(metrics.isDesktopStyle ? .title3.weight(.semibold) : .headline.weight(.semibold))
                         .foregroundStyle(.primary)
                 }
 
                 Text(shelf.title)
-                    #if os(macOS)
-                    .font(.title2.weight(.bold))
-                    .tracking(-0.4)
-                    #else
-                    .font(.title3.weight(.bold))
-                    #endif
+                    .font(metrics.isDesktopStyle ? .title2.weight(.bold) : .title3.weight(.bold))
+                    .tracking(metrics.isDesktopStyle ? -0.4 : 0)
             }
             .padding(.horizontal, horizontalPad)
 
@@ -111,13 +88,8 @@ struct BrowseShelfView: View {
     }
 
     private func quickPicksGrid(tracks: [Track]) -> some View {
-        #if os(macOS)
-        let rowCount = 4
-        let tileWidth: CGFloat = 310
-        #else
-        let rowCount = 3
-        let tileWidth: CGFloat = 280
-        #endif
+        let rowCount = metrics.quickPicksRowCount
+        let tileWidth = metrics.quickPicksTileWidth
         let rows = Array(repeating: GridItem(.fixed(60), spacing: 8), count: rowCount)
 
         return ScrollView(.horizontal, showsIndicators: false) {
@@ -361,18 +333,22 @@ extension View {
         navigationDestination(for: AlbumSummary.self) { album in
             AlbumDetailView(summary: album)
                 .stabilizeTabBottomAccessory()
+                .kanagawaCrossFadeTransition()
         }
         .navigationDestination(for: PlaylistSummary.self) { playlist in
             AlbumDetailView(playlist: playlist)
                 .stabilizeTabBottomAccessory()
+                .kanagawaCrossFadeTransition()
         }
         .navigationDestination(for: ArtistSummary.self) { artist in
             ArtistDetailView(summary: artist)
                 .stabilizeTabBottomAccessory()
+                .kanagawaCrossFadeTransition()
         }
         .navigationDestination(for: DiscographyRoute.self) { route in
             DiscographyGridView(route: route)
                 .stabilizeTabBottomAccessory()
+                .kanagawaCrossFadeTransition()
         }
     }
 }

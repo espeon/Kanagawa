@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationModels)
+import FoundationModels
+#endif
 
 public enum DJAgentError: Error, LocalizedError, Sendable, Equatable {
     case invalidEndpoint
@@ -108,14 +111,26 @@ public struct DJAgent: Sendable {
         return String(format: "%d:%02d", minutes, seconds)
     }
 
-    public static func sanitizeIntroScript(_ raw: String, maxLength: Int = 320) -> String {
-        let collapsed = raw
-            .replacingOccurrences(of: "\r\n", with: " ")
-            .replacingOccurrences(of: "\n", with: " ")
-            .replacingOccurrences(of: "\r", with: " ")
+    static let voiceWritingRules = """
+    - Voice style: Talk like a sharp, laid-back human radio host. Keep copy short, specific, and grounded in the actual artist, guitar or synth texture, or tempo shift.
+    - No AI clichés or overwrought phrasing: NEVER use em dashes or double hyphens; use commas, periods, or short separate sentences instead. Avoid negative parallelism ("not X, it's Y", "less X, more Y"), stacked three-adjective lists ("hazy, wistful, and restless"), purple prose ("tapestry", "soundscape", "sonic journey", "alchemy", "warm hug", "soft static", "drift through"), and assistant filler ("Here's a...", "Got it!", "I've queued...", "Enjoy!").
+    """
+
+    public static func deClaudeText(_ raw: String) -> String {
+        var text = stripLeakedToolMarkup(from: raw)
+        text = text.replacingOccurrences(of: " — ", with: ", ")
+        text = text.replacingOccurrences(of: "—", with: ", ")
+        text = text.replacingOccurrences(of: " – ", with: ", ")
+        text = text.replacingOccurrences(of: " -- ", with: ", ")
+        text = text.replacingOccurrences(of: " ,", with: ",")
+        return text
             .split(whereSeparator: \.isWhitespace)
             .joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public static func sanitizeIntroScript(_ raw: String, maxLength: Int = 320) -> String {
+        let collapsed = deClaudeText(raw)
 
         guard collapsed.count > maxLength, maxLength > 20 else {
             return collapsed
@@ -135,8 +150,23 @@ public struct DJAgent: Sendable {
         return String(prefix) + "…"
     }
 
+    private static func stripReasoningBlocks(from content: String) -> String {
+        let patterns = [
+            #"<think>[\s\S]*?(?:</think>|$)"#,
+            #"<thought>[\s\S]*?(?:</thought>|$)"#,
+            #"<reasoning>[\s\S]*?(?:</reasoning>|$)"#
+        ]
+        var result = content
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+            let range = NSRange(location: 0, length: (result as NSString).length)
+            result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: "")
+        }
+        return result
+    }
+
     private static func parseJSONObject(from content: String) -> [String: Any]? {
-        var cleaned = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        var cleaned = stripReasoningBlocks(from: content).trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.hasPrefix("```") {
             if let firstNewline = cleaned.firstIndex(of: "\n") {
                 cleaned = String(cleaned[cleaned.index(after: firstNewline)...])
@@ -249,6 +279,8 @@ public struct DJAgent: Sendable {
         direction: DJDirection,
         recentThemes: [String],
         currentTheme: String = "",
+        recentArtists: [String] = [],
+        recentSeeds: [String] = [],
         isContinuation: Bool = false,
         sessionFeedback: DJSessionFeedback = DJSessionFeedback(),
         nowPlaying: Track?,
@@ -275,7 +307,7 @@ public struct DJAgent: Sendable {
                 return "- params=\(params) | \(chip.title)"
             }.prefix(12).joined(separator: "\n")
         } else {
-            "(omitted — stick to personalized For You seeds)"
+            "(omitted, stick to personalized For You seeds)"
         }
 
         var context: [String] = []
@@ -305,6 +337,12 @@ public struct DJAgent: Sendable {
         if let feedbackSummary = sessionFeedback.promptSummary() {
             context.append(feedbackSummary)
         }
+        if !recentArtists.isEmpty {
+            context.append("Recently overplayed artists to rotate away from unless user requested them: \(recentArtists.prefix(12).joined(separator: ", "))")
+        }
+        if !recentSeeds.isEmpty {
+            context.append("Recently used seed angles/mixes (prefer a different mix, album, or track radio): \(recentSeeds.prefix(8).joined(separator: ", "))")
+        }
 
         let systemPrompt = """
         You are Kanagawa DJ choosing the musical angle for the next 5-12 track set.
@@ -321,7 +359,7 @@ public struct DJAgent: Sendable {
         Rules:
         - When continuing an active set (Current set theme is present and no overriding Active user direction), choose ONE of two natural radio moves: (a) continue the current theme/vibe (for example "track_radio" from Now playing, or a closely matching For You mix/album), OR (b) pivot gently to an adjacent mood/genre that shares energy, instrumentation, or vibe with the current set (e.g. metal -> hard rock/post-metal, indie rock -> dream pop).
         - Avoid jarring genre whiplash (e.g. metal -> upbeat pop/Christmas) unless explicitly requested in Active user direction.
-        - If Active user direction is empty and not continuing an active set, prioritize the listener's personalized seeds ("home_playlist" such as Supermix / Discover Mix / Your daily discover, "home_album" from Albums For You, "personalized_home", "track_radio" from Recent/Liked, "liked_rediscovery", "recent_mix"). Do NOT use "search" or "mood_chip" without an explicit user direction, and never pick generic mainstream/chart/global/holiday music.
+        - If Active user direction is empty and not continuing an active set, prioritize Supermixes and personalized Commute / For You mixes ("home_playlist" such as Supermix / My Mixes / Discover Mix / Commute playlists, or "personalized_home" for a Supermix + Try Something New blend, plus "home_album", "track_radio" from Recent/Liked, "liked_rediscovery", "recent_mix"). Rotate away from Recently used seed angles/mixes and Recently overplayed artists instead of repeating the exact same set. Do NOT use "search" or "mood_chip" without an explicit user direction, and never pick generic mainstream/chart/global/holiday music.
         - Honor active user direction first (use "search" or "mood_chip" when the user explicitly asked for a specific genre/era/artist/mood).
         - Only use exact browse_id from For You lists, exact params from Mood Chips, or exact track_id from Recent/Liked/Now Playing.
         - Steer away from the style, energy, or artists of quick-skipped or disliked tracks in this session, and lean toward the feel of tracks liked in this session.
@@ -347,6 +385,20 @@ public struct DJAgent: Sendable {
         \(likedLines.isEmpty ? "(none)" : likedLines)
         """
 
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, macOS 26.0, visionOS 26.0, *),
+           Self.usesAppleIntelligence(endpoint: endpoint, apiKey: apiKey) {
+            return try await Self.recommendSeedStrategyWithAppleIntelligence(
+                instructions: systemPrompt,
+                prompt: userPrompt,
+                validChipParams: validChipParams,
+                validTrackIDs: validTrackIDs,
+                validPlaylistIDs: validPlaylistIDs,
+                validAlbumIDs: validAlbumIDs
+            )
+        }
+        #endif
+
         let payload: [String: Any] = [
             "model": model.trimmingCharacters(in: .whitespacesAndNewlines),
             "temperature": 0.7,
@@ -356,10 +408,21 @@ public struct DJAgent: Sendable {
             ]
         ]
 
-        let root = try await sendChatCompletion(payload: payload, endpoint: endpoint, model: model, apiKey: apiKey)
+        let root = try await sendChatCompletion(
+            payload: payload,
+            endpoint: endpoint,
+            model: model,
+            apiKey: apiKey,
+            operation: "chooseSeedStrategy"
+        )
         guard let choices = root["choices"] as? [[String: Any]],
               let message = choices.first?["message"] as? [String: Any],
               let content = message["content"] as? String else {
+            AppLogStore.shared.log(
+                "LLM chooseSeedStrategy returned missing message content (finish_reason=\(((root["choices"] as? [[String: Any]])?.first?["finish_reason"] as? String) ?? "unknown"))",
+                level: .warning,
+                category: "DJ"
+            )
             return nil
         }
         return Self.parseSeedStrategyResponse(
@@ -378,6 +441,7 @@ public struct DJAgent: Sendable {
         direction: DJDirection,
         recentThemes: [String],
         currentTheme: String = "",
+        recentArtists: [String] = [],
         isContinuation: Bool = false,
         sessionFeedback: DJSessionFeedback = DJSessionFeedback(),
         nowPlaying: Track?,
@@ -389,8 +453,24 @@ public struct DJAgent: Sendable {
             throw DJAgentError.noValidTracksSelected
         }
 
-        let validIDs = Set(candidates.map(\.id))
-        let candidateLines = candidates.prefix(40).map { track -> String in
+        let useAppleIntelligence: Bool
+        let candidateLimit: Int
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, macOS 26.0, visionOS 26.0, *),
+           Self.usesAppleIntelligence(endpoint: endpoint, apiKey: apiKey) {
+            useAppleIntelligence = true
+            candidateLimit = Self.isAppleIntelligenceUsingOnDeviceOnly ? 18 : 40
+        } else {
+            useAppleIntelligence = false
+            candidateLimit = 40
+        }
+        #else
+        useAppleIntelligence = false
+        candidateLimit = 40
+        #endif
+
+        let validIDs = Set(candidates.prefix(candidateLimit).map(\.id))
+        let candidateLines = candidates.prefix(candidateLimit).map { track -> String in
             let source = candidateSources[track.id] ?? "pool"
             let albumPart = track.album.map { " | album: \($0)" } ?? ""
             let durationPart = Self.formatTrackDuration(track.duration).map { " | duration: \($0)" } ?? ""
@@ -428,7 +508,7 @@ public struct DJAgent: Sendable {
                 contextLines.append("Current set theme: \(currentTheme)")
             }
             contextLines.append(
-                "Transition mode: seamless continuation from the current set — either stay in the current theme/vibe or shift gently to a closely related adjacent style (no abrupt genre whiplash like metal to pop/holiday)."
+                "Transition mode: seamless continuation from the current set, either staying in the current theme/vibe or shifting gently to a closely related adjacent style (no abrupt genre whiplash like metal to pop/holiday)."
             )
             if !recentThemes.isEmpty {
                 contextLines.append("Recent set themes: \(recentThemes.joined(separator: "; "))")
@@ -439,10 +519,13 @@ public struct DJAgent: Sendable {
         if let feedbackSummary = sessionFeedback.promptSummary() {
             contextLines.append(feedbackSummary)
         }
+        if !recentArtists.isEmpty {
+            contextLines.append("Recently rotated artists (prioritize fresh artists first unless user requested them): \(recentArtists.prefix(12).joined(separator: ", "))")
+        }
 
         let systemPrompt = """
         You are Kanagawa DJ, a music curator and radio host.
-        Pick a cohesive set of 5 to 12 tracks from the provided candidate list (choose the set length that fits the vibe and track durations — e.g. 5-7 for longer tracks or quick vibe shifts, 8-12 for shorter tracks or deeper stretches) and write a short, natural 1-2 sentence DJ intro script.
+        Pick a cohesive set of 5 to 12 tracks from the provided candidate list (choose the set length that fits the vibe and track durations, e.g. 5-7 for longer tracks or quick vibe shifts, 8-12 for shorter tracks or deeper stretches) and write a short, natural 1-2 sentence DJ intro script.
         Return ONLY raw valid JSON (no markdown fences, no commentary) matching:
         {"theme": "...", "track_ids": ["id1", "id2", "id3", "id4", "id5"], "intro_script": "..."}
 
@@ -453,10 +536,11 @@ public struct DJAgent: Sendable {
         - Check track durations: avoid marathon tracks (over ~12-15 minutes, such as 30-60 minute ambient pieces, full-album uploads, or long DJ mixes) unless the user explicitly asks for long-form tracks.
         - When Transition mode is continuation, keep the set either on the current theme/vibe or a smooth adjacent pivot (never jarring genre whiplash like metal -> pop/holiday) unless Active user direction explicitly asks for a sudden change.
         - Stay grounded in the listener's demonstrated taste (their personalized For You mixes, Albums for You, Daily Discover, recent plays, and liked songs). Never pick generic global chart hits, seasonal/holiday novelty tracks, or mainstream filler that doesn't fit the rest of the listener's personalized candidates unless explicitly requested.
-        - Aim for artist variety (generally at most 1-2 tracks by the same artist, or up to 3 in a 10-12 track set) while keeping a cohesive vibe.
+        - Aim for strong artist variety across the set: pick distinct artists first (at most 1-2 tracks per artist), sprinkle in 1-3 fresh discovery picks when `source: try-new:...` candidates fit the vibe, and avoid repeating Recently rotated artists when strong alternatives exist unless the user specifically asked for them.
         - Shape a natural energy arc across the set (ease in, build, peak, and breathe) instead of jumping erratically between mellow and intense tracks.
         - Skip covers, remixes, mashups, karaoke, tribute versions, UGC/unofficial reuploads, "slowed + reverb" / "sped up" / "nightcore" / "type beat" / "1 hour" edits, and AI-generated / Suno-style slop unless the user explicitly asked for them. Avoid obviously fake, gimmicky, or SEO-stuffed artist names and prefer authentic artists and official album/single releases.
         - Keep intro_script crisp and natural (1-2 sentences max, sentence case, under 25 words): always anchor to the incoming track/vibe you are introducing (never a post-mortem on the track that just ended), and never recite full tracklists or read every song title aloud. You may optionally use inline expression tags like [chuckle] sparingly.
+        \(Self.voiceWritingRules)
         """
 
         let userPrompt = """
@@ -465,6 +549,16 @@ public struct DJAgent: Sendable {
         Candidates:
         \(candidateLines)
         """
+
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, macOS 26.0, visionOS 26.0, *), useAppleIntelligence {
+            return try await Self.planSetWithAppleIntelligence(
+                instructions: systemPrompt,
+                prompt: userPrompt,
+                validIDs: validIDs
+            )
+        }
+        #endif
 
         let payload: [String: Any] = [
             "model": model.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -475,10 +569,21 @@ public struct DJAgent: Sendable {
             ]
         ]
 
-        let root = try await sendChatCompletion(payload: payload, endpoint: endpoint, model: model, apiKey: apiKey)
+        let root = try await sendChatCompletion(
+            payload: payload,
+            endpoint: endpoint,
+            model: model,
+            apiKey: apiKey,
+            operation: "planSet"
+        )
         guard let choices = root["choices"] as? [[String: Any]],
               let message = choices.first?["message"] as? [String: Any],
               let content = message["content"] as? String else {
+            AppLogStore.shared.log(
+                "LLM planSet returned missing message content (finish_reason=\(((root["choices"] as? [[String: Any]])?.first?["finish_reason"] as? String) ?? "unknown"))",
+                level: .warning,
+                category: "DJ"
+            )
             throw DJAgentError.invalidResponse
         }
         return try Self.parseSetPlanResponse(content, validIDs: validIDs)
@@ -512,23 +617,46 @@ public struct DJAgent: Sendable {
         let systemPrompt = """
         You are Kanagawa DJ doing an optional mid-set radio break between songs.
         Decide based on the music and set vibe whether speaking actually improves the moment:
-        - If the flow works better uninterrupted — e.g. ambient, instrumental, focus/study, hypnotic/deep runs, smooth club flow, or nothing fresh/meaningful to add — reply with ONLY: SKIP
-        - Otherwise return ONLY the spoken line (plain text, no quotes, no markdown): brief (1-2 short sentences, under 25 words, sentence case), always anchored to the incoming track/vibe being introduced (never a post-mortem on the track that just ended). Do not sound robotic or repetitive.
+        - If the flow works better uninterrupted (for example ambient, instrumental, focus/study, deep club flow, or nothing meaningful to add), reply with ONLY: SKIP
+        - Otherwise return ONLY the spoken line (plain text, no quotes, no markdown): brief (1-2 short sentences, under 25 words, sentence case), anchored to the incoming track/vibe being introduced (never a post-mortem on the track that just ended).
+        \(Self.voiceWritingRules)
         """
+
+        let userPrompt = context.joined(separator: "\n")
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, macOS 26.0, visionOS 26.0, *),
+           Self.usesAppleIntelligence(endpoint: endpoint, apiKey: apiKey) {
+            return try await Self.planInterludeWithAppleIntelligence(
+                instructions: systemPrompt,
+                prompt: userPrompt
+            )
+        }
+        #endif
 
         let payload: [String: Any] = [
             "model": model.trimmingCharacters(in: .whitespacesAndNewlines),
             "temperature": 0.8,
             "messages": [
                 ["role": "system", "content": systemPrompt],
-                ["role": "user", "content": context.joined(separator: "\n")]
+                ["role": "user", "content": userPrompt]
             ]
         ]
 
-        let root = try await sendChatCompletion(payload: payload, endpoint: endpoint, model: model, apiKey: apiKey)
+        let root = try await sendChatCompletion(
+            payload: payload,
+            endpoint: endpoint,
+            model: model,
+            apiKey: apiKey,
+            operation: "planInterlude"
+        )
         guard let choices = root["choices"] as? [[String: Any]],
               let message = choices.first?["message"] as? [String: Any],
               let content = message["content"] as? String else {
+            AppLogStore.shared.log(
+                "LLM planInterlude returned missing message content (finish_reason=\(((root["choices"] as? [[String: Any]])?.first?["finish_reason"] as? String) ?? "unknown"))",
+                level: .warning,
+                category: "DJ"
+            )
             throw DJAgentError.invalidResponse
         }
         return Self.parseInterludeResponse(content) ?? ""
@@ -554,7 +682,7 @@ public struct DJAgent: Sendable {
         endpoint: String,
         model: String,
         apiKey: String,
-        executeTool: @Sendable (String, DJToolArguments) async -> String
+        executeTool: @escaping @Sendable (String, DJToolArguments) async -> String
     ) async throws -> (reply: String, actions: [String]) {
         let systemPrompt = """
         You are Kanagawa DJ, an interactive music DJ and curator controlling the user's playback queue.
@@ -567,11 +695,24 @@ public struct DJAgent: Sendable {
         - Strictly avoid covers, remixes, karaoke, tribute versions, generic global chart/holiday hits, UGC, music-video rips, unofficial edits ("slowed", "sped up", "nightcore", "type beat"), and AI-generated / Suno-style slop or obviously fake/gimmicky artist names (unless explicitly requested by the user); favor official studio releases by real artists.
         - Check track durations in tool results and avoid marathon tracks (over ~12-15 minutes) unless the user explicitly asks for them.
         - For genre/scene/era requests (e.g. "new UKG", "90s shoegaze"), use search_songs or search_playlists + get_collection_tracks to pull real tracks; also use get_collection_tracks to inspect albums or mixes returned by get_home_feed.
-        - Keep your final reply crisp and conversational (1-2 brief sentences, under 30 words, sentence case). Mention the incoming vibe or a couple of artists naturally rather than listing every track title; fold counts cleanly (e.g. "Swapped in 6 fresher tracks").
+        - Keep your final reply crisp and conversational (1-2 brief sentences, under 30 words, sentence case). Mention the incoming vibe or a couple of artists naturally rather than listing every track title; fold counts cleanly (e.g. "Swapped in 6 fresher tracks.").
+        \(Self.voiceWritingRules)
 
         Live Playback State:
         \(liveStateSummary)
         """
+
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, macOS 26.0, visionOS 26.0, *),
+           Self.usesAppleIntelligence(endpoint: endpoint, apiKey: apiKey) {
+            return try await Self.chatWithAppleIntelligence(
+                instructions: systemPrompt,
+                history: history,
+                userMessage: userMessage,
+                executeTool: executeTool
+            )
+        }
+        #endif
 
         var messages: [[String: Any]] = [
             ["role": "system", "content": systemPrompt]
@@ -611,9 +752,20 @@ public struct DJAgent: Sendable {
                 payload["tool_choice"] = "auto"
             }
 
-            let root = try await sendChatCompletion(payload: payload, endpoint: endpoint, model: model, apiKey: apiKey)
+            let root = try await sendChatCompletion(
+                payload: payload,
+                endpoint: endpoint,
+                model: model,
+                apiKey: apiKey,
+                operation: "chat_round_\(round)"
+            )
             guard let choices = root["choices"] as? [[String: Any]],
                   let message = choices.first?["message"] as? [String: Any] else {
+                AppLogStore.shared.log(
+                    "LLM chat_round_\(round) returned invalid choices/message structure",
+                    level: .warning,
+                    category: "DJ"
+                )
                 throw DJAgentError.invalidResponse
             }
 
@@ -691,7 +843,7 @@ public struct DJAgent: Sendable {
                 continue
             }
 
-            let reply = Self.stripLeakedToolMarkup(from: rawContent)
+            let reply = Self.deClaudeText(rawContent)
             if reply.isEmpty {
                 if !collectedActions.isEmpty {
                     return (reply: collectedActions.joined(separator: " · "), actions: collectedActions)
@@ -702,7 +854,7 @@ public struct DJAgent: Sendable {
                     category: "DJ"
                 )
                 return (
-                    reply: "I couldn't complete that request — try rephrasing or naming an artist/genre.",
+                    reply: "Could not complete that request. Try rephrasing or naming an artist or genre.",
                     actions: collectedActions
                 )
             }
@@ -720,6 +872,9 @@ public struct DJAgent: Sendable {
     ]
 
     private static let leakedMarkupRemovalPatterns: [String] = [
+        #"<think>[\s\S]*?(?:</think>|$)"#,
+        #"<thought>[\s\S]*?(?:</thought>|$)"#,
+        #"<reasoning>[\s\S]*?(?:</reasoning>|$)"#,
         #"<\|message_model\|>[^<]*<\|content_invoke_tool_json\|>[\s\S]*?(?:<\|end_message\|>|$)"#,
         #"<\|content_invoke_tool_json\|>[\s\S]*?(?:<\|end_message\|>|$)"#,
         #"<tool_call>[\s\S]*?</tool_call>"#,
@@ -838,7 +993,7 @@ public struct DJAgent: Sendable {
     }
 
     private static func parseJSONValue(from raw: String) -> Any? {
-        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var cleaned = stripReasoningBlocks(from: raw).trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.hasPrefix("```") {
             if let firstNewline = cleaned.firstIndex(of: "\n") {
                 cleaned = String(cleaned[cleaned.index(after: firstNewline)...])
@@ -888,6 +1043,10 @@ public struct DJAgent: Sendable {
         return result.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    static func actionSummaryForTool(_ name: String, result: String) -> String? {
+        actionSummary(forTool: name, result: result)
+    }
+
     private static func actionSummary(forTool name: String, result: String) -> String? {
         guard let data = result.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -902,13 +1061,16 @@ public struct DJAgent: Sendable {
         payload: [String: Any],
         endpoint: String,
         model: String,
-        apiKey: String
+        apiKey: String,
+        operation: String = "chatCompletion"
     ) async throws -> [String: Any] {
         let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedModel.isEmpty else {
+            AppLogStore.shared.log("LLM \(operation) aborted: missing model", level: .warning, category: "DJ")
             throw DJAgentError.missingModel
         }
         guard let url = OpenAICompatibleLyricsTranslator.normalizedChatCompletionsURL(from: endpoint) else {
+            AppLogStore.shared.log("LLM \(operation) aborted: invalid endpoint '\(endpoint)'", level: .warning, category: "DJ")
             throw DJAgentError.invalidEndpoint
         }
 
@@ -916,6 +1078,7 @@ public struct DJAgent: Sendable {
         let host = url.host?.lowercased() ?? ""
         let isLocalHost = host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasSuffix(".local")
         if trimmedKey.isEmpty && !isLocalHost {
+            AppLogStore.shared.log("LLM \(operation) aborted: missing API key for \(host)", level: .warning, category: "DJ")
             throw DJAgentError.missingAPIKey
         }
 
@@ -928,24 +1091,102 @@ public struct DJAgent: Sendable {
         if !trimmedKey.isEmpty {
             request.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
         }
-        request.timeoutInterval = 45
+        request.timeoutInterval = 120
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
-        let (data, response) = try await session.data(for: request)
+        let startedAt = Date()
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            let elapsed = String(format: "%.1f", Date().timeIntervalSince(startedAt))
+            AppLogStore.shared.log(
+                "LLM \(operation) failed after \(elapsed)s (model=\(trimmedModel), host=\(host)): \(error.localizedDescription)",
+                level: .warning,
+                category: "DJ"
+            )
+            throw error
+        }
+
+        let elapsed = String(format: "%.1f", Date().timeIntervalSince(startedAt))
         guard let http = response as? HTTPURLResponse else {
+            AppLogStore.shared.log(
+                "LLM \(operation) failed after \(elapsed)s (model=\(trimmedModel), host=\(host)): non-HTTP response",
+                level: .warning,
+                category: "DJ"
+            )
             throw DJAgentError.invalidResponse
         }
         if http.statusCode == 401 || http.statusCode == 403 {
+            AppLogStore.shared.log(
+                "LLM \(operation) HTTP \(http.statusCode) unauthorized after \(elapsed)s (model=\(trimmedModel), host=\(host))",
+                level: .warning,
+                category: "DJ"
+            )
             throw DJAgentError.unauthorized
         }
         guard (200...299).contains(http.statusCode) else {
-            let detail = String(data: data, encoding: .utf8)
+            let detail = String(data: data, encoding: .utf8) ?? ""
+            AppLogStore.shared.log(
+                "LLM \(operation) HTTP \(http.statusCode) after \(elapsed)s (model=\(trimmedModel), host=\(host)): \(detail.prefix(300))",
+                level: .warning,
+                category: "DJ"
+            )
             throw DJAgentError.httpStatus(http.statusCode, detail)
         }
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            let raw = String(data: data, encoding: .utf8) ?? "<binary \(data.count) bytes>"
+            AppLogStore.shared.log(
+                "LLM \(operation) returned non-JSON after \(elapsed)s (model=\(trimmedModel)): \(raw.prefix(240))",
+                level: .warning,
+                category: "DJ"
+            )
             throw DJAgentError.invalidResponse
         }
+        if let errorObj = root["error"] as? [String: Any],
+           let errMessage = errorObj["message"] as? String {
+            AppLogStore.shared.log(
+                "LLM \(operation) API error after \(elapsed)s (model=\(trimmedModel)): \(errMessage)",
+                level: .warning,
+                category: "DJ"
+            )
+        } else {
+            AppLogStore.shared.log(
+                "LLM \(operation) succeeded in \(elapsed)s (model=\(trimmedModel), bytes=\(data.count))",
+                level: .debug,
+                category: "DJ"
+            )
+        }
         return root
+    }
+
+    public static var isAppleIntelligenceAvailable: Bool {
+        #if canImport(FoundationModels)
+        #if compiler(>=6.4) && !os(tvOS) && !os(watchOS)
+        if #available(iOS 27.0, macOS 27.0, visionOS 27.0, *) {
+            if PrivateCloudComputeLanguageModel().isAvailable ||
+               SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations).isAvailable {
+                return true
+            }
+        }
+        #endif
+        if #available(iOS 26.0, macOS 26.0, visionOS 26.0, *) {
+            return SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations).isAvailable
+        }
+        #endif
+        return false
+    }
+
+    static func usesAppleIntelligence(endpoint: String, apiKey: String) -> Bool {
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedKey.isEmpty, isAppleIntelligenceAvailable else { return false }
+        if let url = OpenAICompatibleLyricsTranslator.normalizedChatCompletionsURL(from: endpoint),
+           let host = url.host?.lowercased(),
+           host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasSuffix(".local") {
+            return false
+        }
+        return true
     }
 
     private static func makeToolSchemas() -> [[String: Any]] {

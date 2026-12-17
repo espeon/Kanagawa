@@ -10,6 +10,7 @@ enum AppTab: Hashable {
     case explore
     case library
     case search
+    case libraryCategory(CollectionCategory)
 }
 
 struct RootTabView: View {
@@ -19,6 +20,7 @@ struct RootTabView: View {
     @State private var explorePath = NavigationPath()
     @State private var libraryPath = NavigationPath()
     @State private var searchPath = NavigationPath()
+    @State private var libraryCategoryPaths: [CollectionCategory: NavigationPath] = [:]
     @State private var resolveNavigationTask: Task<Void, Never>?
     @Namespace private var nowPlayingNamespace
     #if os(iOS)
@@ -28,25 +30,20 @@ struct RootTabView: View {
     var body: some View {
         #if os(iOS)
         @Bindable var store = playbackStore
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
 
-        TabView(selection: $selectedTab) {
-            Tab("Listen Now", systemImage: "play.circle", value: .listenNow) {
-                ListenNowView(navigationPath: $listenNowPath)
-            }
-
-            Tab("Explore", systemImage: "square.grid.2x2", value: .explore) {
-                ExploreView(navigationPath: $explorePath)
-            }
-
-            Tab("Library", systemImage: "music.note.list", value: .library) {
-                LibraryView(navigationPath: $libraryPath)
-            }
-
-            Tab(value: .search, role: .search) {
-                SearchView(navigationPath: $searchPath)
+        Group {
+            if isPad {
+                iosTabView(isPad: true)
+                    .tabViewStyle(.sidebarAdaptable)
+            } else {
+                // Keep iPhone Duo on bottom tabs even when unfolded (.regular horizontalSizeClass).
+                iosTabView(isPad: false)
+                    .tabViewStyle(.tabBarOnly)
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
+        .tabViewSearchActivation(.searchTabSelection)
         .tabViewBottomAccessory(isEnabled: playbackStore.currentTrack != nil) {
             MiniPlayerView(namespace: nowPlayingNamespace)
                 .background {
@@ -67,6 +64,47 @@ struct RootTabView: View {
     }
 
     #if os(iOS)
+    private func iosTabView(isPad: Bool) -> some View {
+        TabView(selection: $selectedTab) {
+            Tab("Listen Now", systemImage: "play.circle", value: .listenNow) {
+                ListenNowView(navigationPath: $listenNowPath)
+            }
+
+            Tab("Explore", systemImage: "square.grid.2x2", value: .explore) {
+                ExploreView(navigationPath: $explorePath)
+            }
+
+            Tab("Library", systemImage: "music.note.list", value: .library) {
+                LibraryView(navigationPath: $libraryPath)
+            }
+
+            if isPad {
+                TabSection("Library") {
+                    ForEach(CollectionCategory.allCases) { category in
+                        Tab(category.title, systemImage: category.systemImage, value: AppTab.libraryCategory(category)) {
+                            NavigationStack(path: pathBinding(for: category)) {
+                                CollectionDetailListView(category: category)
+                                    .withBrowseDestinations()
+                            }
+                        }
+                    }
+                }
+                .tabPlacement(.sidebarOnly)
+            }
+
+            Tab(value: .search, role: .search) {
+                SearchView(navigationPath: $searchPath)
+            }
+        }
+    }
+
+    private func pathBinding(for category: CollectionCategory) -> Binding<NavigationPath> {
+        Binding(
+            get: { libraryCategoryPaths[category] ?? NavigationPath() },
+            set: { libraryCategoryPaths[category] = $0 }
+        )
+    }
+
     private func pushToActiveTab<Value: Hashable>(_ value: Value) {
         playbackStore.isNowPlayingPresented = false
         switch selectedTab {
@@ -74,67 +112,28 @@ struct RootTabView: View {
         case .explore: explorePath.append(value)
         case .library: libraryPath.append(value)
         case .search: searchPath.append(value)
+        case let .libraryCategory(category):
+            var path = libraryCategoryPaths[category] ?? NavigationPath()
+            path.append(value)
+            libraryCategoryPaths[category] = path
         }
     }
 
     private func openArtist(for track: Track) {
         resolveNavigationTask?.cancel()
-        if let id = track.artistID, !id.isEmpty {
-            pushToActiveTab(ArtistSummary(id: id, name: track.artist))
-            return
-        }
-        guard !track.artist.isEmpty, track.artist != "Unknown Artist" else { return }
-
-        let artistName = track.artist
         resolveNavigationTask = Task {
-            let results = try? await playbackStore.backend.search(
-                query: artistName,
-                scope: .artists,
-                audioTracksOnly: false
-            )
-            guard !Task.isCancelled else { return }
-            let artists = (results ?? []).compactMap { item -> ArtistSummary? in
-                if case let .artist(summary) = item { return summary }
-                return nil
-            }
-            if let match = artists.first(where: { $0.name.caseInsensitiveCompare(artistName) == .orderedSame })
-                ?? artists.first {
-                pushToActiveTab(match)
-            }
+            guard let summary = await playbackStore.resolveArtistSummary(for: track),
+                  !Task.isCancelled else { return }
+            pushToActiveTab(summary)
         }
     }
 
     private func openAlbum(for track: Track) {
         resolveNavigationTask?.cancel()
-        if let id = track.albumID, !id.isEmpty {
-            pushToActiveTab(
-                AlbumSummary(
-                    id: id,
-                    title: track.album ?? track.title,
-                    artist: track.artist,
-                    artworkURL: track.artworkURL
-                )
-            )
-            return
-        }
-        guard let album = track.album, !album.isEmpty else { return }
-
-        let artistName = track.artist
         resolveNavigationTask = Task {
-            let results = try? await playbackStore.backend.search(
-                query: "\(album) \(artistName)",
-                scope: .albums,
-                audioTracksOnly: false
-            )
-            guard !Task.isCancelled else { return }
-            let albums = (results ?? []).compactMap { item -> AlbumSummary? in
-                if case let .album(summary) = item { return summary }
-                return nil
-            }
-            if let match = albums.first(where: { $0.title.caseInsensitiveCompare(album) == .orderedSame })
-                ?? albums.first {
-                pushToActiveTab(match)
-            }
+            guard let summary = await playbackStore.resolveAlbumSummary(for: track),
+                  !Task.isCancelled else { return }
+            pushToActiveTab(summary)
         }
     }
     #endif
@@ -176,6 +175,7 @@ private struct StabilizeTabBottomAccessoryModifier: ViewModifier {
     @State private var exactBaselineBySize: [String: CGFloat] = [:]
     @State private var estimatedBaselineBySize: [String: CGFloat] = [:]
     @State private var isKeyboardVisible = false
+    @State private var isAwaitingAccessoryTeardown = false
 
     private var sizeKey: String {
         let v = verticalSizeClass == .compact ? "C" : "R"
@@ -187,8 +187,8 @@ private struct StabilizeTabBottomAccessoryModifier: ViewModifier {
         let isActive = playbackStore.currentTrack != nil
         let isInline = accessoryMetrics?.isInline ?? false
         let baseline = exactBaselineBySize[sizeKey] ?? estimatedBaselineBySize[sizeKey]
-        let maxAccessoryInset = max((accessoryMetrics?.measuredHeight ?? 56) + 16, 72)
-        let rawDelta: CGFloat = (isActive && !isKeyboardVisible)
+        let maxAccessoryInset = max((accessoryMetrics?.measuredHeight ?? 56) + 44, 100)
+        let rawDelta: CGFloat = !isKeyboardVisible
             ? max(0, outerBottom - (baseline ?? outerBottom))
             : 0
         let delta = min(rawDelta, maxAccessoryInset)
@@ -196,6 +196,13 @@ private struct StabilizeTabBottomAccessoryModifier: ViewModifier {
         content
             .padding(.bottom, -delta)
             .animation(nil, value: delta)
+            .onChange(of: isActive && !isInline, initial: true) { oldValue, newValue in
+                if oldValue && !newValue && exactBaselineBySize[sizeKey] != nil {
+                    isAwaitingAccessoryTeardown = true
+                } else if newValue {
+                    isAwaitingAccessoryTeardown = false
+                }
+            }
             .onGeometryChange(for: CGFloat.self) { proxy in
                 proxy.safeAreaInsets.bottom
             } action: { _, newBottom in
@@ -203,8 +210,14 @@ private struct StabilizeTabBottomAccessoryModifier: ViewModifier {
                 guard !isKeyboardVisible else { return }
                 let expectsExpandedAccessory = isActive && !isInline
                 if !expectsExpandedAccessory {
-                    // Guard against transient keyboard-dismissal frames inflating the tab baseline.
-                    if newBottom <= 125 {
+                    guard newBottom <= 125 else { return }
+                    if isAwaitingAccessoryTeardown, let existing = exactBaselineBySize[sizeKey] {
+                        // During UIKit's accessory dismiss animation, keep the resting baseline fixed until insets settle back.
+                        if newBottom <= existing + 2 {
+                            exactBaselineBySize[sizeKey] = newBottom
+                            isAwaitingAccessoryTeardown = false
+                        }
+                    } else {
                         exactBaselineBySize[sizeKey] = newBottom
                     }
                 } else if exactBaselineBySize[sizeKey] == nil {

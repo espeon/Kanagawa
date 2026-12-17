@@ -49,7 +49,7 @@ struct MacMenuBarPlayerView: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(isDisliked ? Color.accentColor : Color.secondary)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.tactile)
                         .help(isDisliked ? "Remove Dislike" : "Dislike")
 
                         Button {
@@ -59,7 +59,7 @@ struct MacMenuBarPlayerView: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(isLiked ? Color.accentColor : Color.secondary)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.tactile)
                         .help(isLiked ? "Remove from Library" : "Like")
                     }
                 }
@@ -72,7 +72,7 @@ struct MacMenuBarPlayerView: View {
                     Image(systemName: "backward.fill")
                         .font(.title3)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.tactile)
                 .disabled(currentTrack == nil)
 
                 Button {
@@ -82,7 +82,7 @@ struct MacMenuBarPlayerView: View {
                         .font(.title2.weight(.bold))
                         .frame(width: 28, height: 28)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.tactile)
                 .disabled(currentTrack == nil)
 
                 Button {
@@ -91,19 +91,15 @@ struct MacMenuBarPlayerView: View {
                     Image(systemName: "forward.fill")
                         .font(.title3)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.tactile)
                 .disabled(currentTrack == nil)
             }
 
-            HStack(spacing: 8) {
-                Image(systemName: "speaker.fill")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Slider(value: $playbackStore.volume, in: 0...1)
-                Image(systemName: "speaker.wave.3.fill")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
+            MacVolumeControlRow(
+                playbackStore: playbackStore,
+                showsPercentage: false,
+                sliderWidth: nil
+            )
 
             Divider()
 

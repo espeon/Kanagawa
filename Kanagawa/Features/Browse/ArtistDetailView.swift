@@ -14,7 +14,15 @@ struct ArtistDetailView: View {
     @State private var errorMessage: String?
     @State private var isBioPresented = false
     @State private var showsNavTitle = false
-    @State private var containerWidth: CGFloat = 700
+    @State private var containerSize: CGSize = KanagawaAdaptiveMetrics.defaultForCurrentPlatform.containerSize
+
+    private var containerWidth: CGFloat {
+        max(containerSize.width, 320)
+    }
+
+    private var metrics: KanagawaAdaptiveMetrics {
+        KanagawaAdaptiveMetrics(containerSize: containerSize)
+    }
 
     var body: some View {
         let name = detail?.name ?? summary.name
@@ -48,23 +56,23 @@ struct ArtistDetailView: View {
                             .padding(.horizontal, 20)
                     }
 
-                    #if os(macOS)
-                    if (albums.first ?? singles.first) != nil || !songs.isEmpty {
-                        desktopOverviewSection(
-                            latestRelease: albums.first ?? singles.first,
-                            songs: songs
-                        )
-                    }
-                    #else
-                    if let latestRelease = albums.first ?? singles.first {
-                        featuredReleaseCard(latestRelease)
-                            .padding(.horizontal, 20)
-                    }
+                    if metrics.isWide && containerWidth >= 560 {
+                        if (albums.first ?? singles.first) != nil || !songs.isEmpty {
+                            overviewSection(
+                                latestRelease: albums.first ?? singles.first,
+                                songs: songs
+                            )
+                        }
+                    } else {
+                        if let latestRelease = albums.first ?? singles.first {
+                            featuredReleaseCard(latestRelease)
+                                .padding(.horizontal, metrics.horizontalPadding)
+                        }
 
-                    if !songs.isEmpty {
-                        topSongsSection(songs: songs)
+                        if !songs.isEmpty {
+                            topSongsSection(songs: songs)
+                        }
                     }
-                    #endif
 
                     if !albums.isEmpty {
                         discographySection(
@@ -104,20 +112,24 @@ struct ArtistDetailView: View {
                         )
                     }
                 }
-                .padding(.bottom, 108)
+                .padding(.bottom, metrics.isWide ? 116 : 108)
             }
             .ignoresSafeArea(edges: .top)
-            .onGeometryChange(for: CGFloat.self) { geometry in
-                geometry.size.width
-            } action: { _, width in
-                containerWidth = width
+            .onGeometryChange(for: CGSize.self) { geometry in
+                geometry.size
+            } action: { _, size in
+                guard size.width > 0, size.height > 0 else { return }
+                if abs(containerSize.width - size.width) > 1 || abs(containerSize.height - size.height) > 1 {
+                    containerSize = size
+                }
             }
             .onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.contentOffset.y > 300
+                geometry.contentOffset.y > (metrics.formFactor == .duoLandscape ? 180 : 300)
             } action: { _, passed in
                 showsNavTitle = passed
             }
         }
+        .environment(\.kanagawaMetrics, metrics)
         .preferredColorScheme(.dark)
         .navigationTitle(showsNavTitle ? name : "")
         #if os(macOS)
@@ -126,6 +138,7 @@ struct ArtistDetailView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
+        #endif
         .toolbar {
             ToolbarItemGroup(placement: .platformTrailing) {
                 let isSaved = libraryStore.isArtistSaved(summary.id)
@@ -146,7 +159,6 @@ struct ArtistDetailView: View {
                 MusicShareLink(artist: artistSummary)
             }
         }
-        #endif
         .sheet(isPresented: $isBioPresented) {
             NavigationStack {
                 ScrollView {
@@ -172,169 +184,174 @@ struct ArtistDetailView: View {
     }
 
     private func heroHeader(name: String, artworkURL: URL?, songs: [Track], hasBio: Bool) -> some View {
-        #if os(macOS)
-        ZStack(alignment: .bottomLeading) {
-            Color.clear
-                .frame(height: 360)
-                .overlay {
-                    AsyncImage(url: artworkURL) { phase in
-                        if let image = phase.image {
-                            image
-                                .resizable()
-                                .scaledToFill()
-                        } else {
-                            Color.white.opacity(0.1)
-                        }
-                    }
-                }
-                .clipped()
-                .mask(
-                LinearGradient(
-                    stops: [
-                        .init(color: .black, location: 0),
-                        .init(color: .black, location: 0.56),
-                        .init(color: .clear, location: 1.0)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
+        let usesWideEditorialHero = metrics.formFactor == .desktop || (metrics.isPad && containerWidth >= 600)
+        let centeredHeroHeight: CGFloat = metrics.formFactor == .duoLandscape ? 245 : 380
 
-            HStack(spacing: 14) {
-                Button("Play Top Songs", systemImage: "play.fill") {
-                    guard !songs.isEmpty else { return }
-                    playbackStore.play(track: songs[0], fromQueue: songs, startingAt: 0)
-                }
-                .labelStyle(.iconOnly)
-                .font(.title3.weight(.bold))
-                .foregroundStyle(.white)
-                .frame(width: 44, height: 44)
-                .background(Color.accentColor, in: .circle)
-                .buttonStyle(.tactile)
-                .disabled(songs.isEmpty)
-
-                Text(name)
-                    .font(.system(size: 38, weight: .bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-
-                let isArtistSaved = libraryStore.isArtistSaved(summary.id)
-                let artistSummary = ArtistSummary(
-                    id: summary.id,
-                    name: name,
-                    subtitle: summary.subtitle,
-                    artworkURL: artworkURL
-                )
-                Button(
-                    isArtistSaved ? "Remove Artist from Library" : "Like Artist",
-                    systemImage: isArtistSaved ? "heart.fill" : "heart"
-                ) {
-                    libraryStore.toggleSaveArtist(artistSummary, channelID: detail?.effectiveChannelID)
-                }
-                .labelStyle(.iconOnly)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(isArtistSaved ? Color.accentColor : .white.opacity(0.85))
-                .frame(width: 30, height: 30)
-                .glassEffect(.regular.interactive(), in: .circle)
-                .buttonStyle(.tactile)
-                .help(isArtistSaved ? "Remove Artist from Library" : "Like Artist")
-
-                if hasBio {
-                    Button("Artist Info", systemImage: "info") {
-                        isBioPresented = true
-                    }
-                    .labelStyle(.iconOnly)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .frame(width: 30, height: 30)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                    .buttonStyle(.tactile)
-                }
-
-                Spacer()
-            }
-            .padding(.horizontal, 28)
-            .padding(.bottom, 18)
-        }
-        #else
-        VStack(spacing: 16) {
-            ZStack(alignment: .bottom) {
-                Color.clear
-                    .frame(height: 380)
-                    .overlay {
-                        AsyncImage(url: artworkURL) { phase in
-                            if let image = phase.image {
-                                image
-                                    .resizable()
-                                    .scaledToFill()
-                            } else {
-                                Color.white.opacity(0.1)
+        return Group {
+            if usesWideEditorialHero {
+                ZStack(alignment: .bottomLeading) {
+                    Color.clear
+                        .frame(height: metrics.formFactor == .desktop ? 360 : 340)
+                        .overlay {
+                            AsyncImage(url: artworkURL) { phase in
+                                if let image = phase.image {
+                                    image
+                                        .resizable()
+                                        .scaledToFill()
+                                } else {
+                                    Color.white.opacity(0.1)
+                                }
                             }
                         }
-                    }
-                    .clipped()
-                    .mask(
-                    LinearGradient(
-                        stops: [
-                            .init(color: .black, location: 0),
-                            .init(color: .black, location: 0.62),
-                            .init(color: .clear, location: 1.0)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
+                        .clipped()
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .black, location: 0),
+                                    .init(color: .black, location: 0.56),
+                                    .init(color: .clear, location: 1.0)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
 
-                Text(name)
-                    .font(.system(size: 34, weight: .bold))
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 4)
-            }
+                    HStack(spacing: 14) {
+                        Button("Play Top Songs", systemImage: "play.fill") {
+                            guard !songs.isEmpty else { return }
+                            playbackStore.play(track: songs[0], fromQueue: songs, startingAt: 0)
+                        }
+                        .labelStyle(.iconOnly)
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(Color.accentColor, in: .circle)
+                        .buttonStyle(.tactile)
+                        .disabled(songs.isEmpty)
 
-            GlassEffectContainer(spacing: 24) {
-                HStack(spacing: 24) {
-                    Button("Artist Info", systemImage: "info") {
-                        isBioPresented = true
-                    }
-                    .labelStyle(.iconOnly)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.white.opacity(hasBio ? 0.92 : 0.42))
-                    .frame(width: 46, height: 46)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                    .buttonStyle(.tactile)
-                    .disabled(!hasBio)
+                        Text(name)
+                            .font(.system(size: 38, weight: .bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
 
-                    Button("Play Top Songs", systemImage: "play.fill") {
-                        guard !songs.isEmpty else { return }
-                        playbackStore.play(track: songs[0], fromQueue: songs, startingAt: 0)
-                    }
-                    .labelStyle(.iconOnly)
-                    .font(.title2.weight(.bold))
-                    .foregroundStyle(.black)
-                    .frame(width: 60, height: 60)
-                    .background(.white, in: .circle)
-                    .buttonStyle(.tactile)
-                    .disabled(songs.isEmpty)
+                        let isArtistSaved = libraryStore.isArtistSaved(summary.id)
+                        let artistSummary = ArtistSummary(
+                            id: summary.id,
+                            name: name,
+                            subtitle: summary.subtitle,
+                            artworkURL: artworkURL
+                        )
+                        Button(
+                            isArtistSaved ? "Remove Artist from Library" : "Like Artist",
+                            systemImage: isArtistSaved ? "heart.fill" : "heart"
+                        ) {
+                            libraryStore.toggleSaveArtist(artistSummary, channelID: detail?.effectiveChannelID)
+                        }
+                        .labelStyle(.iconOnly)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(isArtistSaved ? Color.accentColor : .white.opacity(0.85))
+                        .frame(width: 30, height: 30)
+                        .glassEffect(.regular.interactive(), in: .circle)
+                        .buttonStyle(.tactile)
+                        .help(isArtistSaved ? "Remove Artist from Library" : "Like Artist")
 
-                    Button("Shuffle Top Songs", systemImage: "shuffle") {
-                        guard !songs.isEmpty else { return }
-                        let shuffled = songs.shuffled()
-                        playbackStore.play(track: shuffled[0], fromQueue: shuffled, startingAt: 0)
+                        if hasBio {
+                            Button("Artist Info", systemImage: "info") {
+                                isBioPresented = true
+                            }
+                            .labelStyle(.iconOnly)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .frame(width: 30, height: 30)
+                            .glassEffect(.regular.interactive(), in: .circle)
+                            .buttonStyle(.tactile)
+                        }
+
+                        Spacer()
                     }
-                    .labelStyle(.iconOnly)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 46, height: 46)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                    .buttonStyle(.tactile)
-                    .disabled(songs.isEmpty)
+                    .padding(.horizontal, metrics.horizontalPadding)
+                    .padding(.bottom, 18)
                 }
+            } else {
+                VStack(spacing: metrics.formFactor == .duoLandscape ? 12 : 16) {
+                    ZStack(alignment: .bottom) {
+                        Color.clear
+                            .frame(height: centeredHeroHeight)
+                            .overlay {
+                                AsyncImage(url: artworkURL) { phase in
+                                    if let image = phase.image {
+                                        image
+                                            .resizable()
+                                            .scaledToFill()
+                                    } else {
+                                        Color.white.opacity(0.1)
+                                    }
+                                }
+                            }
+                            .clipped()
+                            .mask(
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: .black, location: 0),
+                                        .init(color: .black, location: 0.62),
+                                        .init(color: .clear, location: 1.0)
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+
+                        Text(name)
+                            .font(.system(size: metrics.formFactor == .duoLandscape ? 28 : 34, weight: .bold))
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                            .padding(.bottom, 4)
+                    }
+
+                    GlassEffectContainer(spacing: 24) {
+                        HStack(spacing: 24) {
+                            Button("Artist Info", systemImage: "info") {
+                                isBioPresented = true
+                            }
+                            .labelStyle(.iconOnly)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.white.opacity(hasBio ? 0.92 : 0.42))
+                            .frame(width: 46, height: 46)
+                            .glassEffect(.regular.interactive(), in: .circle)
+                            .buttonStyle(.tactile)
+                            .disabled(!hasBio)
+
+                            Button("Play Top Songs", systemImage: "play.fill") {
+                                guard !songs.isEmpty else { return }
+                                playbackStore.play(track: songs[0], fromQueue: songs, startingAt: 0)
+                            }
+                            .labelStyle(.iconOnly)
+                            .font(.title2.weight(.bold))
+                            .foregroundStyle(.black)
+                            .frame(width: 60, height: 60)
+                            .background(.white, in: .circle)
+                            .buttonStyle(.tactile)
+                            .disabled(songs.isEmpty)
+
+                            Button("Shuffle Top Songs", systemImage: "shuffle") {
+                                guard !songs.isEmpty else { return }
+                                let shuffled = songs.shuffled()
+                                playbackStore.play(track: shuffled[0], fromQueue: shuffled, startingAt: 0)
+                            }
+                            .labelStyle(.iconOnly)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 46, height: 46)
+                            .glassEffect(.regular.interactive(), in: .circle)
+                            .buttonStyle(.tactile)
+                            .disabled(songs.isEmpty)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
             }
         }
-        .frame(maxWidth: .infinity)
-        #endif
     }
 
     private func featuredReleaseCard(_ album: AlbumSummary) -> some View {
@@ -467,38 +484,37 @@ struct ArtistDetailView: View {
         }
     }
 
-    #if os(macOS)
     @ViewBuilder
-    private func desktopOverviewSection(latestRelease: AlbumSummary?, songs: [Track]) -> some View {
+    private func overviewSection(latestRelease: AlbumSummary?, songs: [Track]) -> some View {
         let isSideBySide = containerWidth >= 680
 
         if isSideBySide {
             HStack(alignment: .top, spacing: 28) {
                 if let latestRelease {
-                    desktopLatestReleaseColumn(latestRelease)
+                    latestReleaseColumn(latestRelease)
                         .frame(width: min(290, containerWidth * 0.36), alignment: .leading)
                 }
 
                 if !songs.isEmpty {
-                    desktopTopSongsColumn(songs: songs, columns: 2)
+                    topSongsColumn(songs: songs, columns: 2)
                 }
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, metrics.horizontalPadding)
         } else {
             VStack(alignment: .leading, spacing: 22) {
                 if let latestRelease {
-                    desktopLatestReleaseColumn(latestRelease)
+                    latestReleaseColumn(latestRelease)
                 }
 
                 if !songs.isEmpty {
-                    desktopTopSongsColumn(songs: songs, columns: containerWidth >= 520 ? 2 : 1)
+                    topSongsColumn(songs: songs, columns: containerWidth >= 520 ? 2 : 1)
                 }
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, metrics.horizontalPadding)
         }
     }
 
-    private func desktopLatestReleaseColumn(_ latestRelease: AlbumSummary) -> some View {
+    private func latestReleaseColumn(_ latestRelease: AlbumSummary) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Latest Release")
                 .font(.title3.weight(.bold))
@@ -537,7 +553,7 @@ struct ArtistDetailView: View {
         }
     }
 
-    private func desktopTopSongsColumn(songs: [Track], columns: Int) -> some View {
+    private func topSongsColumn(songs: [Track], columns: Int) -> some View {
         let visibleSongs = Array(songs.prefix(6))
         let gridColumns = Array(
             repeating: GridItem(.flexible(), spacing: 18),
@@ -605,7 +621,6 @@ struct ArtistDetailView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
-    #endif
 
     private func trackMenu(track: Track) -> some View {
         Menu {
@@ -635,23 +650,25 @@ struct ArtistDetailView: View {
             params: link?.params,
             initialItems: albums
         )
+        let pad = metrics.horizontalPadding
+        let cardSide = metrics.squareCardSize
 
         return VStack(alignment: .leading, spacing: 12) {
             NavigationLink(value: route) {
                 HStack(spacing: 4) {
                     Text(title)
-                        .font(.title3.weight(.bold))
+                        .font(metrics.isDesktopStyle ? .title2.weight(.bold) : .title3.weight(.bold))
                         .foregroundStyle(.white)
                     Image(systemName: "chevron.right")
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white.opacity(0.65))
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, pad)
             }
             .buttonStyle(.plain)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 14) {
+                LazyHStack(alignment: .top, spacing: metrics.shelfSpacing) {
                     ForEach(albums) { album in
                         NavigationLink(value: album) {
                             VStack(alignment: .leading, spacing: 6) {
@@ -662,7 +679,7 @@ struct ArtistDetailView: View {
                                         Color.secondary.opacity(0.2)
                                     }
                                 }
-                                .frame(width: 152, height: 152)
+                                .frame(width: cardSide, height: cardSide)
                                 .clipShape(.rect(cornerRadius: 10))
                                 .glassEffect(.clear, in: .rect(cornerRadius: 10))
 
@@ -676,7 +693,7 @@ struct ArtistDetailView: View {
                                     .foregroundStyle(.white.opacity(0.66))
                                     .lineLimit(1)
                             }
-                            .frame(width: 152, alignment: .leading)
+                            .frame(width: cardSide, alignment: .leading)
                         }
                         .buttonStyle(.tactile)
                         .draggable(MusicDragItem.album(album))
@@ -685,7 +702,7 @@ struct ArtistDetailView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, pad)
             }
         }
     }

@@ -33,7 +33,16 @@ struct DJPlayerTakeoverOverlay: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let markSize = min(max(proxy.size.width * 0.23, 58), 86)
+            let coverWidth = proxy.size.width
+            let isLargeCover = coverWidth >= 400
+            let isXLArtwork = coverWidth >= 480
+            let markSize = min(max(coverWidth * 0.23, 58), 96)
+            let headlineFont: Font = isXLArtwork
+                ? .title3.weight(.medium)
+                : (isLargeCover ? .body.weight(.medium) : .subheadline.weight(.medium))
+            let chipFont: Font = isLargeCover ? .subheadline.weight(.semibold) : .caption.weight(.semibold)
+            let micSide: CGFloat = isLargeCover ? 34 : 28
+            let contentPadding: CGFloat = isXLArtwork ? 24 : (isLargeCover ? 20 : 16)
 
             ZStack(alignment: .bottomLeading) {
                 // Progressive lower-thirds scrim keeps upper cover vivid & refracting while anchoring lower text.
@@ -91,31 +100,31 @@ struct DJPlayerTakeoverOverlay: View {
                 )
 
                 // Lower-thirds editorial copy & compact steering strip.
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: isLargeCover ? 14 : 10) {
                     Text(takeover.line)
-                        .font(.subheadline.weight(.medium))
+                        .font(headlineFont)
                         .foregroundStyle(ink.opacity(0.96))
                         .multilineTextAlignment(.leading)
-                        .lineSpacing(2.5)
+                        .lineSpacing(isLargeCover ? 3.5 : 2.5)
                         .lineLimit(3)
                         .shadow(color: .black.opacity(0.35), radius: 6, y: 1)
                         .fixedSize(horizontal: false, vertical: true)
                         .allowsHitTesting(false)
 
-                    HStack(spacing: 12) {
+                    HStack(spacing: isLargeCover ? 14 : 12) {
                         Button {
                             djStore.dismissTakeover(byUser: false)
                             onOpenReplyPage(false)
                         } label: {
-                            HStack(spacing: 4) {
+                            HStack(spacing: 5) {
                                 Image(systemName: "arrow.up")
-                                    .font(.caption2.weight(.semibold))
+                                    .font(isLargeCover ? .caption.weight(.semibold) : .caption2.weight(.semibold))
                                 Text("Reply")
                             }
-                            .font(.caption.weight(.semibold))
+                            .font(chipFont)
                             .foregroundStyle(ink.opacity(0.94))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
+                            .padding(.horizontal, isLargeCover ? 14 : 12)
+                            .padding(.vertical, isLargeCover ? 7 : 6)
                             .background(ink.opacity(0.14), in: .capsule)
                             .overlay(Capsule().stroke(ink.opacity(isPulsingFirstRun ? 0.52 : 0.20), lineWidth: 0.75))
                             .scaleEffect(isPulsingFirstRun ? 1.05 : 1.0)
@@ -127,9 +136,9 @@ struct DJPlayerTakeoverOverlay: View {
                             onOpenReplyPage(true)
                         } label: {
                             Image(systemName: "mic.fill")
-                                .font(.caption.weight(.semibold))
+                                .font(chipFont)
                                 .foregroundStyle(ink.opacity(0.86))
-                                .frame(width: 28, height: 28)
+                                .frame(width: micSide, height: micSide)
                                 .overlay(Circle().stroke(ink.opacity(0.20), lineWidth: 0.75))
                         }
                         .buttonStyle(.tactile)
@@ -139,13 +148,13 @@ struct DJPlayerTakeoverOverlay: View {
                             djStore.dismissTakeover(byUser: false)
                             onQuickSteer("Queue more tracks similar to what is playing right now.")
                         }
-                        .font(.caption.weight(.medium))
+                        .font(isLargeCover ? .subheadline.weight(.medium) : .caption.weight(.medium))
                         .foregroundStyle(ink.opacity(0.76))
                         .buttonStyle(.tactile)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 16)
+                .padding(.horizontal, contentPadding)
+                .padding(.bottom, contentPadding)
                 .offset(y: isEntered ? 0 : 12)
                 .opacity(isEntered ? 1.0 : 0.0)
             }

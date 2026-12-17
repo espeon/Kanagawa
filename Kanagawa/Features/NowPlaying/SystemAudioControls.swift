@@ -228,7 +228,11 @@ public struct AirPlayRouteButton: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var route = Self.currentRoute()
 
-    public init() {}
+    private let showsRouteName: Bool
+
+    public init(showsRouteName: Bool = true) {
+        self.showsRouteName = showsRouteName
+    }
 
     private var ink: Color {
         colorScheme == .light ? .black : .white
@@ -247,7 +251,7 @@ public struct AirPlayRouteButton: View {
             }
             .frame(width: 38, height: 38)
 
-            if let name = route.name, !name.isEmpty {
+            if showsRouteName, let name = route.name, !name.isEmpty {
                 Text(name)
                     .font(.caption2)
                     .foregroundStyle(ink.opacity(0.74))
