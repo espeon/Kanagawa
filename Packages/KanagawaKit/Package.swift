@@ -22,7 +22,8 @@ let package = Package(
         )
     ],
     dependencies: [
-        .package(url: "https://github.com/izumoe/SwiftyTube.git", from: "0.2.2")
+        .package(url: "https://github.com/izumoe/SwiftyTube.git", from: "0.2.2"),
+        .package(path: "../ExecuTorchMinimal")
     ],
     targets: [
         .binaryTarget(
@@ -33,6 +34,9 @@ let package = Package(
             name: "KanagawaCore",
             dependencies: [
                 .product(name: "SwiftyTube", package: "SwiftyTube"),
+                .product(name: "executorch", package: "ExecuTorchMinimal"),
+                .product(name: "backend_mlx", package: "ExecuTorchMinimal"),
+                .product(name: "backend_coreml", package: "ExecuTorchMinimal"),
                 "PocketTTSFFI"
             ]
         ),

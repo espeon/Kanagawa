@@ -332,6 +332,8 @@ struct SettingsView: View {
                 voiceLabel = "Inworld"
             case .pocketTTS:
                 voiceLabel = "Pocket TTS"
+            case .reverbTTS:
+                voiceLabel = "Reverb-TTS"
             }
         }
         return "\(modelName) • \(voiceLabel)"

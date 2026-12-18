@@ -327,4 +327,22 @@ final class KanagawaTests: XCTestCase {
         XCTAssertTrue(tabletop.isTabletop)
         XCTAssertEqual(tabletop, .tabletop(angleDegrees: 105))
     }
+
+    @MainActor
+    func testDJReferenceAudioPathSurvivesContainerRotation() throws {
+        let fm = FileManager.default
+        let djDir = DJStore.djSupportDirectoryURL()
+        try fm.createDirectory(at: djDir, withIntermediateDirectories: true)
+
+        let fileName = "test-ref-\(UUID().uuidString).wav"
+        let realURL = djDir.appendingPathComponent(fileName)
+        try Data("RIFF".utf8).write(to: realURL, options: .atomic)
+        defer { try? fm.removeItem(at: realURL) }
+
+        XCTAssertEqual(DJStore.resolveReferenceAudioPath(fileName), realURL.path)
+
+        let staleAbsolute = "/var/mobile/Containers/Data/Application/OLD-UUID-1234/Library/Application Support/Kanagawa/DJ/\(fileName)"
+        XCTAssertEqual(DJStore.resolveReferenceAudioPath(staleAbsolute), realURL.path)
+        XCTAssertNil(DJStore.resolveReferenceAudioPath("missing-\(UUID().uuidString).wav"))
+    }
 }

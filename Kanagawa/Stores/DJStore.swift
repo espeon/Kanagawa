@@ -92,6 +92,7 @@ final class DJStore {
 
     var llmAPIKey: String {
         didSet {
+            guard !isHydratingTokens else { return }
             let value = llmAPIKey
             Task { [tokenStore] in try? await tokenStore.saveLLMAPIKey(value) }
         }
@@ -99,6 +100,7 @@ final class DJStore {
 
     var openRouterVoiceAPIKey: String {
         didSet {
+            guard !isHydratingTokens else { return }
             let value = openRouterVoiceAPIKey
             Task { [tokenStore] in try? await tokenStore.saveOpenRouterVoiceAPIKey(value) }
         }
@@ -106,6 +108,7 @@ final class DJStore {
 
     var fishAudioAPIKey: String {
         didSet {
+            guard !isHydratingTokens else { return }
             let value = fishAudioAPIKey
             Task { [tokenStore] in try? await tokenStore.saveFishAudioAPIKey(value) }
         }
@@ -113,6 +116,7 @@ final class DJStore {
 
     var gradiumAPIKey: String {
         didSet {
+            guard !isHydratingTokens else { return }
             let value = gradiumAPIKey
             Task { [tokenStore] in try? await tokenStore.saveGradiumAPIKey(value) }
         }
@@ -120,6 +124,7 @@ final class DJStore {
 
     var inworldAPIKey: String {
         didSet {
+            guard !isHydratingTokens else { return }
             let value = inworldAPIKey
             Task { [tokenStore] in try? await tokenStore.saveInworldAPIKey(value) }
         }
@@ -127,6 +132,7 @@ final class DJStore {
 
     var huggingFaceToken: String {
         didSet {
+            guard !isHydratingTokens else { return }
             let value = huggingFaceToken
             Task { [tokenStore] in try? await tokenStore.saveHuggingFaceToken(value) }
         }
@@ -170,6 +176,18 @@ final class DJStore {
     private(set) var isDownloadingPocketTTSModel = false
     private(set) var pocketTTSDownloadProgress: Double = 0
     private(set) var pocketTTSDownloadLabel = ""
+    private(set) var reverbTTSModelInstalled = ReverbTTSModelManager.isInstalled()
+    private(set) var installedReverbTTSVariant: ReverbModelVariant? = ReverbTTSModelManager.installedVariant()
+    private(set) var reverbTTSModelBytes: Int64 = ReverbTTSModelManager.installedByteCount()
+    private(set) var isDownloadingReverbTTSModel = false
+    private(set) var reverbTTSDownloadProgress: Double = 0
+    private(set) var reverbTTSDownloadLabel = ""
+    private(set) var reverbTTSEncoderInstalled = ReverbTTSModelManager.isEncoderInstalled()
+    private(set) var reverbTTSCustomVoiceReady = ReverbTTSModelManager.hasCustomVoice()
+    private(set) var isDownloadingReverbTTSEncoder = false
+    private(set) var isEncodingReverbTTSVoice = false
+    private(set) var reverbTTSEncoderDownloadProgress: Double = 0
+    private(set) var reverbTTSEncoderDownloadLabel = ""
     private(set) var currentTheme = ""
     private(set) var currentSetTrackIDs: [String] = []
     private(set) var direction = DJDirection()
@@ -211,6 +229,7 @@ final class DJStore {
     @ObservationIgnored private var lastUserSteeringAt: Date?
     @ObservationIgnored private var pendingTakeover: DJPlayerTakeover?
     @ObservationIgnored private var deferredTrackIntro: (text: String, themeTag: String, isSegment: Bool)?
+    @ObservationIgnored private var isHydratingTokens = false
 
     var ownsUpcomingQueue: Bool {
         playbackStore.queueState.ownsAllUpcoming
@@ -267,23 +286,38 @@ final class DJStore {
         self.agent = agent
         self.tokenStore = tokenStore
 
-        if let data = UserDefaults.standard.data(forKey: Self.llmConfigDefaultsKey),
-           let decoded = try? JSONDecoder().decode(DJLLMConfig.self, from: data) {
-            self.llmConfig = decoded
+        if let data = UserDefaults.standard.data(forKey: Self.llmConfigDefaultsKey) {
+            do {
+                self.llmConfig = try JSONDecoder().decode(DJLLMConfig.self, from: data)
+            } catch {
+                AppLogStore.shared.log("Failed to decode DJLLMConfig, resetting: \(error.localizedDescription)", level: .warning, category: "DJ")
+                self.llmConfig = DJLLMConfig()
+            }
         } else {
             self.llmConfig = DJLLMConfig()
         }
 
-        if let data = UserDefaults.standard.data(forKey: Self.voiceConfigDefaultsKey),
-           let decoded = try? JSONDecoder().decode(DJVoiceConfig.self, from: data) {
-            self.voiceConfig = decoded
+        if let data = UserDefaults.standard.data(forKey: Self.voiceConfigDefaultsKey) {
+            do {
+                var decoded = try JSONDecoder().decode(DJVoiceConfig.self, from: data)
+                decoded.referenceAudioPath = Self.normalizedStoredReferenceAudioPath(decoded.referenceAudioPath)
+                decoded.pocketTTSReferenceAudioPath = Self.normalizedStoredReferenceAudioPath(decoded.pocketTTSReferenceAudioPath)
+                self.voiceConfig = decoded
+            } catch {
+                AppLogStore.shared.log("Failed to decode DJVoiceConfig, resetting: \(error.localizedDescription)", level: .warning, category: "DJ")
+                self.voiceConfig = DJVoiceConfig()
+            }
         } else {
             self.voiceConfig = DJVoiceConfig()
         }
 
-        if let data = UserDefaults.standard.data(forKey: Self.curationConfigDefaultsKey),
-           let decoded = try? JSONDecoder().decode(DJCurationConfig.self, from: data) {
-            self.curationConfig = decoded
+        if let data = UserDefaults.standard.data(forKey: Self.curationConfigDefaultsKey) {
+            do {
+                self.curationConfig = try JSONDecoder().decode(DJCurationConfig.self, from: data)
+            } catch {
+                AppLogStore.shared.log("Failed to decode DJCurationConfig, resetting: \(error.localizedDescription)", level: .warning, category: "DJ")
+                self.curationConfig = DJCurationConfig()
+            }
         } else {
             self.curationConfig = DJCurationConfig()
         }
@@ -297,12 +331,20 @@ final class DJStore {
 
         Task { [weak self] in
             guard let self else { return }
-            self.llmAPIKey = await self.tokenStore.loadLLMAPIKey() ?? ""
-            self.openRouterVoiceAPIKey = await self.tokenStore.loadOpenRouterVoiceAPIKey() ?? ""
-            self.fishAudioAPIKey = await self.tokenStore.loadFishAudioAPIKey() ?? ""
-            self.gradiumAPIKey = await self.tokenStore.loadGradiumAPIKey() ?? ""
-            self.inworldAPIKey = await self.tokenStore.loadInworldAPIKey() ?? ""
-            self.huggingFaceToken = await self.tokenStore.loadHuggingFaceToken() ?? ""
+            let loadedLLM = await self.tokenStore.loadLLMAPIKey() ?? ""
+            let loadedORVoice = await self.tokenStore.loadOpenRouterVoiceAPIKey() ?? ""
+            let loadedFish = await self.tokenStore.loadFishAudioAPIKey() ?? ""
+            let loadedGradium = await self.tokenStore.loadGradiumAPIKey() ?? ""
+            let loadedInworld = await self.tokenStore.loadInworldAPIKey() ?? ""
+            let loadedHF = await self.tokenStore.loadHuggingFaceToken() ?? ""
+            self.isHydratingTokens = true
+            defer { self.isHydratingTokens = false }
+            if self.llmAPIKey.isEmpty { self.llmAPIKey = loadedLLM }
+            if self.openRouterVoiceAPIKey.isEmpty { self.openRouterVoiceAPIKey = loadedORVoice }
+            if self.fishAudioAPIKey.isEmpty { self.fishAudioAPIKey = loadedFish }
+            if self.gradiumAPIKey.isEmpty { self.gradiumAPIKey = loadedGradium }
+            if self.inworldAPIKey.isEmpty { self.inworldAPIKey = loadedInworld }
+            if self.huggingFaceToken.isEmpty { self.huggingFaceToken = loadedHF }
         }
     }
 
@@ -942,6 +984,40 @@ final class DJStore {
         }
     }
 
+    static func djSupportDirectoryURL() -> URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return appSupport.appendingPathComponent("Kanagawa/DJ", isDirectory: true)
+    }
+
+    static func resolveReferenceAudioPath(_ stored: String?) -> String? {
+        guard let stored = stored?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !stored.isEmpty else {
+            return nil
+        }
+        if stored.hasPrefix("/"), FileManager.default.fileExists(atPath: stored) {
+            return stored
+        }
+        let fileName = URL(fileURLWithPath: stored).lastPathComponent
+        guard !fileName.isEmpty else { return nil }
+        let candidate = djSupportDirectoryURL().appendingPathComponent(fileName).path
+        return FileManager.default.fileExists(atPath: candidate) ? candidate : nil
+    }
+
+    private static func normalizedStoredReferenceAudioPath(_ stored: String?) -> String? {
+        guard let stored = stored?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !stored.isEmpty else {
+            return nil
+        }
+        guard stored.hasPrefix("/") else { return stored }
+        // Migrate legacy sandbox absolute paths stored under Kanagawa/DJ to bare filenames
+        // so iOS container UUID rotation on updates does not orphan the clip.
+        if stored.contains("/Kanagawa/DJ/") {
+            return URL(fileURLWithPath: stored).lastPathComponent
+        }
+        return stored
+    }
+
     func importReferenceAudio(from sourceURL: URL) throws -> String {
         let didStartAccessing = sourceURL.startAccessingSecurityScopedResource()
         defer {
@@ -950,9 +1026,7 @@ final class DJStore {
             }
         }
 
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        let folder = appSupport.appendingPathComponent("Kanagawa/DJ", isDirectory: true)
+        let folder = Self.djSupportDirectoryURL()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 
         let ext = sourceURL.pathExtension.isEmpty ? "wav" : sourceURL.pathExtension
@@ -961,12 +1035,12 @@ final class DJStore {
             try FileManager.default.removeItem(at: destination)
         }
         try FileManager.default.copyItem(at: sourceURL, to: destination)
-        voiceConfig.referenceAudioPath = destination.path
+        voiceConfig.referenceAudioPath = destination.lastPathComponent
         return destination.path
     }
 
     func clearReferenceAudio() {
-        if let existing = voiceConfig.referenceAudioPath {
+        if let existing = Self.resolveReferenceAudioPath(voiceConfig.referenceAudioPath) {
             try? FileManager.default.removeItem(atPath: existing)
         }
         voiceConfig.referenceAudioPath = nil
@@ -1181,7 +1255,7 @@ final class DJStore {
             return FishAudioNativeVoiceProvider(
                 apiKey: fishAudioAPIKey,
                 referenceID: voiceConfig.fishReferenceID,
-                referenceAudioPath: voiceConfig.referenceAudioPath,
+                referenceAudioPath: Self.resolveReferenceAudioPath(voiceConfig.referenceAudioPath),
                 referenceTranscript: voiceConfig.referenceTranscript
             )
         case .gradium:
@@ -1200,7 +1274,13 @@ final class DJStore {
             return PocketTTSVoiceProvider(
                 voiceIndex: voiceConfig.pocketTTSVoiceIndex,
                 useReferenceAudio: voiceConfig.pocketTTSUseReferenceAudio,
-                referenceAudioPath: voiceConfig.pocketTTSReferenceAudioPath
+                referenceAudioPath: Self.resolveReferenceAudioPath(voiceConfig.pocketTTSReferenceAudioPath)
+            )
+        case .reverbTTS:
+            return ReverbTTSVoiceProvider(
+                voiceID: voiceConfig.reverbTTSVoiceID,
+                useCustomVoice: voiceConfig.reverbTTSUseCustomVoice,
+                speed: voiceConfig.reverbTTSSpeed
             )
         }
     }
@@ -1282,7 +1362,111 @@ final class DJStore {
         refreshPocketTTSModelStatus()
     }
 
-    func importPocketTTSReferenceAudio(from sourceURL: URL) throws -> String {
+    func refreshReverbTTSModelStatus() {
+        reverbTTSModelInstalled = ReverbTTSModelManager.isInstalled()
+        installedReverbTTSVariant = ReverbTTSModelManager.installedVariant()
+        reverbTTSModelBytes = ReverbTTSModelManager.installedByteCount()
+        reverbTTSEncoderInstalled = ReverbTTSModelManager.isEncoderInstalled()
+        reverbTTSCustomVoiceReady = ReverbTTSModelManager.hasCustomVoice()
+    }
+
+    func downloadReverbTTSModel() async -> Result<Void, Error> {
+        guard !isDownloadingReverbTTSModel else { return .success(()) }
+        isDownloadingReverbTTSModel = true
+        reverbTTSDownloadProgress = 0
+        reverbTTSDownloadLabel = "Starting…"
+        defer {
+            isDownloadingReverbTTSModel = false
+            refreshReverbTTSModelStatus()
+        }
+
+        do {
+            await ReverbTTSRuntimeCache.shared.unload()
+            try await ReverbTTSModelManager.downloadModel(
+                variant: voiceConfig.reverbTTSModelVariant
+            ) { [weak self] progress, label in
+                Task { @MainActor in
+                    self?.reverbTTSDownloadProgress = progress
+                    self?.reverbTTSDownloadLabel = label
+                }
+            }
+            return .success(())
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func deleteReverbTTSModel() async {
+        await ReverbTTSRuntimeCache.shared.unload()
+        try? ReverbTTSModelManager.deleteModel()
+        voiceConfig.reverbTTSUseCustomVoice = false
+        refreshReverbTTSModelStatus()
+    }
+
+    func downloadReverbTTSEncoder() async -> Result<Void, Error> {
+        guard !isDownloadingReverbTTSEncoder else { return .success(()) }
+        isDownloadingReverbTTSEncoder = true
+        reverbTTSEncoderDownloadProgress = 0
+        reverbTTSEncoderDownloadLabel = "Starting…"
+        defer {
+            isDownloadingReverbTTSEncoder = false
+            refreshReverbTTSModelStatus()
+        }
+
+        do {
+            await ReverbTTSRuntimeCache.shared.unloadEncoder()
+            try await ReverbTTSModelManager.downloadEncoder { [weak self] progress, label in
+                Task { @MainActor in
+                    self?.reverbTTSEncoderDownloadProgress = progress
+                    self?.reverbTTSEncoderDownloadLabel = label
+                }
+            }
+            return .success(())
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func deleteReverbTTSEncoder() async {
+        await ReverbTTSRuntimeCache.shared.unloadEncoder()
+        try? ReverbTTSModelManager.deleteEncoder()
+        refreshReverbTTSModelStatus()
+    }
+
+    func importAndEncodeReverbTTSVoice(from sourceURL: URL) async -> Result<ReverbVoice, Error> {
+        let transcript = voiceConfig.reverbTTSCustomTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !transcript.isEmpty else {
+            return .failure(ReverbTTSError.missingTranscript)
+        }
+        let language = voiceConfig.reverbTTSCustomLanguage
+        isEncodingReverbTTSVoice = true
+        defer {
+            isEncodingReverbTTSVoice = false
+            refreshReverbTTSModelStatus()
+        }
+
+        do {
+            let samples = try Self.resampleToMono24kHz(from: sourceURL)
+            let voice = try await ReverbTTSRuntimeCache.shared.encodeAndSaveCustomVoice(
+                samples: samples,
+                transcript: transcript,
+                language: language
+            )
+            voiceConfig.reverbTTSUseCustomVoice = true
+            return .success(voice)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func clearReverbTTSCustomVoice() async {
+        await ReverbTTSRuntimeCache.shared.invalidateCustomVoice()
+        try? ReverbTTSModelManager.deleteCustomVoice()
+        voiceConfig.reverbTTSUseCustomVoice = false
+        refreshReverbTTSModelStatus()
+    }
+
+    private static func resampleToMono24kHz(from sourceURL: URL) throws -> [Float] {
         let didStartAccessing = sourceURL.startAccessingSecurityScopedResource()
         defer {
             if didStartAccessing {
@@ -1336,23 +1520,25 @@ final class DJStore {
             throw DJVoiceError.unreadableReferenceAudio
         }
 
-        let samples = Array(UnsafeBufferPointer(start: channelData, count: Int(outputBuffer.frameLength)))
+        return Array(UnsafeBufferPointer(start: channelData, count: Int(outputBuffer.frameLength)))
+    }
+
+    func importPocketTTSReferenceAudio(from sourceURL: URL) throws -> String {
+        let samples = try Self.resampleToMono24kHz(from: sourceURL)
         let wavData = PCMToWAVEncoder.encode(samples: samples, sampleRate: 24_000, channels: 1)
 
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        let folder = appSupport.appendingPathComponent("Kanagawa/DJ", isDirectory: true)
+        let folder = Self.djSupportDirectoryURL()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 
         let destination = folder.appendingPathComponent("pocket-reference.wav")
         try wavData.write(to: destination, options: .atomic)
-        voiceConfig.pocketTTSReferenceAudioPath = destination.path
+        voiceConfig.pocketTTSReferenceAudioPath = destination.lastPathComponent
         voiceConfig.pocketTTSUseReferenceAudio = true
         return destination.path
     }
 
     func clearPocketTTSReferenceAudio() {
-        if let existing = voiceConfig.pocketTTSReferenceAudioPath {
+        if let existing = Self.resolveReferenceAudioPath(voiceConfig.pocketTTSReferenceAudioPath) {
             try? FileManager.default.removeItem(atPath: existing)
         }
         voiceConfig.pocketTTSReferenceAudioPath = nil
