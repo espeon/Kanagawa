@@ -336,9 +336,11 @@ public enum DJTransitionPlanner {
             let echoOutGain: Float = plan.preserveOutgoingFadeOut
                 ? outgoingGain
                 : (1.0 - smoothstep((p - 0.18) / 0.26)) * wetTrim
+            let echoInStart: Float = plan.vocalClashDetected ? 0.30 : 0.12
+            let echoInSpan: Float = plan.vocalClashDetected ? 0.45 : 0.52
             let echoInGain: Float = plan.preserveIncomingFadeIn
                 ? incomingGain
-                : smoothstep((p - 0.12) / 0.52)
+                : smoothstep((p - echoInStart) / echoInSpan)
             let outHPF = logLerp(25, isWild ? 1_100 : 850, t: smoothstep((p - 0.12) / 0.55))
             return DJTransitionMixFrame(
                 outgoingGain: echoOutGain,
@@ -712,7 +714,7 @@ public enum DJTransitionPlanner {
                         }
                     }
                 }
-                let oneSidedVocals = outgoingVocalPresence < 0.42 || incoming.introVocalPresence < 0.42
+                let bothSidesCleanOfHeavyVocals = outgoingVocalPresence < 0.42 && incoming.introVocalPresence < 0.42
                 let teaseDeltaLimit = a >= 0.95 ? 0.08 : 0.05
                 let useBasslineTease = harmonicallyCompatible
                     && (a >= 0.95 || keyBendCents == 0)
@@ -724,7 +726,7 @@ public enum DJTransitionPlanner {
                     && outgoing.beatConfidence >= 0.45
                     && incoming.beatConfidence >= 0.45
                     && incoming.energy >= 0.55
-                    && oneSidedVocals
+                    && bothSidesCleanOfHeavyVocals
                 let useWildLoopRoll = a >= 0.95
                     && allowCreativeEffects
                     && !harmonicallyCompatible
@@ -827,11 +829,17 @@ public enum DJTransitionPlanner {
                     )
 
                 case .basslineTeaseBlend:
-                    let teaseBars: Double = (a >= 0.95 && barPeriod * 12.0 <= 24.0)
-                        ? 12.0
-                        : ((a >= 0.88 && barPeriod * 10.0 <= 22.0) ? 10.0 : 8.0)
+                    let hasLongMixIn = incomingStart >= 8.0
+                    let teaseBars: Double = if hasLongMixIn && a >= 0.95 && barPeriod * 12.0 <= 24.0 {
+                        12.0
+                    } else if hasLongMixIn && a >= 0.88 && barPeriod * 10.0 <= 22.0 {
+                        10.0
+                    } else {
+                        8.0
+                    }
+                    let upperCap: TimeInterval = hasLongMixIn ? (a >= 0.95 ? 24.0 : 22.0) : 15.5
                     let rawTease = a > 0.75
-                        ? min(max(barPeriod * teaseBars, 14.0), a >= 0.95 ? 24.0 : 22.0)
+                        ? min(max(barPeriod * teaseBars, 12.0), upperCap)
                         : min(max(baseCrossfadeDuration * 1.5, 12.0), 15.0)
                     let duration = effectiveDuration(rawTease, preserveIn: keepInFade)
                     let reason = "BPM \(Int(outgoing.bpm.rounded()))->\(Int(incoming.bpm.rounded())) (\(deltaPct)%), keys \(outKeyLabel)->\(inKeyLabel)\(keyBendNote), \(alignLabel)\(phaseLockNote) -> bassline tease\(introNote(incomingStart))\(fadeInNote(keepInFade))"
@@ -854,10 +862,14 @@ public enum DJTransitionPlanner {
 
                 case .harmonicBeatBlend:
                     let baseDur: TimeInterval
+                    let immediateExposedIncomingVocals = incoming.introVocalPresence >= 0.65 && incomingStart < 1.0
                     if vocalClash {
                         baseDur = min(baseCrossfadeDuration, 4.0)
                     } else if isDriftingBand {
                         baseDur = min(baseCrossfadeDuration, 5.5)
+                    } else if immediateExposedIncomingVocals {
+                        // Cold-open lead vocals at mixIn=0 shouldn't override an iconic outro for 15-22s; lock a tight 4-bar blend.
+                        baseDur = min(max(barPeriod * 4.0, 5.5), 8.5)
                     } else if allowCreativeEffects {
                         // Quantize blend length to even bars (4, 6, 8) so p=0.50 snap bass swap lands on beat 1.
                         let upperCap = a >= 0.95 ? 22.0 : (a > 0.75 ? 18.0 : 12.0)
@@ -1132,9 +1144,15 @@ public enum DJTransitionPlanner {
                         )
                     }
 
-                    let rawEchoDur = a >= 0.95
-                        ? min(max(baseCrossfadeDuration, 5.5), 6.5)
-                        : (a >= 0.85 ? min(max(baseCrossfadeDuration, 5.0), 6.0) : min(max(baseCrossfadeDuration, 4.8), 5.6))
+                    let rawEchoDur: TimeInterval = if vocalClash {
+                        min(max(baseCrossfadeDuration * 0.65, 3.8), 4.5)
+                    } else if a >= 0.95 {
+                        min(max(baseCrossfadeDuration, 5.5), 6.5)
+                    } else if a >= 0.85 {
+                        min(max(baseCrossfadeDuration, 5.0), 6.0)
+                    } else {
+                        min(max(baseCrossfadeDuration, 4.8), 5.6)
+                    }
                     let trimmedEchoDur = (outgoingOutroKind == .quiet && !effectiveFadeOut) ? min(rawEchoDur, 2.0) : rawEchoDur
                     let duration = effectiveDuration(trimmedEchoDur, preserveIn: keepInFade)
                     let eighthNote = (60.0 / outgoing.bpm) * 0.5

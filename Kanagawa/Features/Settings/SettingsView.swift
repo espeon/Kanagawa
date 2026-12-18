@@ -202,6 +202,12 @@ struct SettingsView: View {
                             } label: {
                                 Label("Design Storybook", systemImage: "paintpalette")
                             }
+
+                            NavigationLink {
+                                DJLabView()
+                            } label: {
+                                Label("DJ Picker Lab", systemImage: "dial.medium")
+                            }
                         }
 
                         if scrubberEasterEggUnlocked {

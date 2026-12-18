@@ -1200,8 +1200,6 @@ public actor AudioPipeline {
                         || previewPlan.mode == .loopRollDrop
                         || previewPlan.mode == .dubDropCut
                         || previewPlan.mode == .smashCutOnTheOne
-                    let isExpressiveThrowMode = (previewPlan.mode == .echoOut && mixAggression >= 0.65)
-                        || ((previewPlan.mode == .basslineTeaseBlend || previewPlan.mode == .tempoCutBlend) && mixAggression >= 0.85)
                     let maxSmashEarly: TimeInterval = isWildStyle ? 11.0 : 8.5
                     if crossfadeMode == .auto,
                        let outMix = outFeatures?.mixOutSeconds,
@@ -1234,11 +1232,11 @@ public actor AudioPipeline {
                               allowIntroSkip,
                               currentDuration >= 65.0,
                               !isEndingQuietOrFading,
-                              isPunchyCutMode || isExpressiveThrowMode {
-                        // Only fire deliberate cuts/throws early once tail vocals subside inside the closing window; never chop active vocals at T-8.5s.
+                              isPunchyCutMode {
+                        // Only fire punchy cuts near the actual closing runway once tail vocals subside; never chop active vocal phrases at T-10.5s.
                         let isShortSmash = previewPlan.mode == .smashCutOnTheOne
-                        let windowEarly: TimeInterval = isShortSmash ? 8.5 : (isPunchyCutMode ? 12.0 : 10.5)
-                        let vocalLimit: Double = isShortSmash ? 0.30 : (isPunchyCutMode ? 0.38 : 0.42)
+                        let windowEarly: TimeInterval = min(max(previewPlan.durationSeconds + 2.0, 4.5), isShortSmash ? 6.5 : 7.5)
+                        let vocalLimit: Double = isShortSmash ? 0.30 : 0.38
                         if currentPosition >= currentDuration - windowEarly, outgoingTailVocalPresence < vocalLimit {
                             targetFadeStart = min(defaultFadeStart, currentPosition + preloadLead)
                             outroTriggerLabel = "deliberate-\(previewPlan.mode.rawValue)"
@@ -1338,6 +1336,7 @@ public actor AudioPipeline {
                 || hasNaturalFadeOut
             let liveBeatLock = activeBeatPhaseTracker.estimatedBeatLock(bpm: outgoingFeatures?.bpm ?? 0)
             let liveBeatOffset = liveBeatLock?.offset
+            let planOutVocal = outgoingTailVocalPresence
             let plan = DJTransitionPlanner.plan(
                 outgoing: outgoingFeatures,
                 incoming: incomingFeatures,
@@ -1346,7 +1345,7 @@ public actor AudioPipeline {
                 allowIntroSkip: allowIntroSkip,
                 allowCreativeEffects: allowIntroSkip,
                 crossfadeMode: crossfadeMode,
-                outgoingVocalPresence: outgoingTailVocalPresence,
+                outgoingVocalPresence: planOutVocal,
                 outgoingHasNaturalFadeOut: hasNaturalFadeOut,
                 outgoingOutroKind: effectiveOutroKind,
                 outgoingIsQuietOrFading: isEndingQuietOrFading,
@@ -1472,8 +1471,11 @@ public actor AudioPipeline {
             } else {
                 nil
             }
+            let loopExtenderThreshold: TimeInterval = (plan.mode == .harmonicBeatBlend || plan.mode == .basslineTeaseBlend)
+                ? 3.5
+                : min(plan.durationSeconds * 0.60, 4.5)
             let armedLoopBuffer: AVAudioPCMBuffer? = if stutterRollBuffer == nil,
-                                                         remainingBeforeStart < plan.durationSeconds - 0.35,
+                                                         remainingBeforeStart < loopExtenderThreshold,
                                                          allowIntroSkip,
                                                          stableLoopTempo,
                                                          plan.mode != .submergeDrop,
@@ -1580,7 +1582,6 @@ public actor AudioPipeline {
             hasStartedPlayback = true
             pendingSeekTarget = 0
             remainingCodecDelaySamples = 0
-            let preResetOutVocal = outgoingTailVocalPresence
             activeOutroDetector = OutroSilenceDetector()
             activeBeatPhaseTracker.reset()
             activeLoopRecorder.reset()
@@ -1614,7 +1615,7 @@ public actor AudioPipeline {
             let pitchTag = abs(activePlan.incomingInitialPitchCents) >= 1.0 ? " inPitch=\(Int(activePlan.incomingInitialPitchCents.rounded()))c" : ""
             let holdTag = promotedIntroHoldOffset > 0.05 ? " introHold=+\(String(format: "%.1f", promotedIntroHoldOffset))s" : ""
             AppLogStore.shared.log(
-                "Transition \(activePlan.mode.rawValue) [\(fromTrackID) -> \(nextStream.trackID)] dur=\(String(format: "%.1f", rampDuration))s outRate=\(String(format: "%.3f", activePlan.outgoingTargetRate)) inRate=\(String(format: "%.3f", activePlan.incomingInitialRate))\(pitchTag) align=\(String(format: "%.2f", activePlan.beatAlignmentDelaySeconds))s mixIn=\(String(format: "%.1f", promotedStartPTS))s clash=\(activePlan.vocalClashDetected) (outVoc=\(String(format: "%.2f", preResetOutVocal))) echo=\(String(format: "%.2f", activePlan.echoDelayTimeSeconds))s\(loopTag)\(holdTag) | \(activePlan.reason) | out=(\(Self.describeFeatures(outgoingFeatures))) -> in=(\(Self.describeFeatures(incomingFeatures)))",
+                "Transition \(activePlan.mode.rawValue) [\(fromTrackID) -> \(nextStream.trackID)] dur=\(String(format: "%.1f", rampDuration))s outRate=\(String(format: "%.3f", activePlan.outgoingTargetRate)) inRate=\(String(format: "%.3f", activePlan.incomingInitialRate))\(pitchTag) align=\(String(format: "%.2f", activePlan.beatAlignmentDelaySeconds))s mixIn=\(String(format: "%.1f", promotedStartPTS))s clash=\(activePlan.vocalClashDetected) (outVoc=\(String(format: "%.2f", planOutVocal))) echo=\(String(format: "%.2f", activePlan.echoDelayTimeSeconds))s\(loopTag)\(holdTag) | \(activePlan.reason) | out=(\(Self.describeFeatures(outgoingFeatures))) -> in=(\(Self.describeFeatures(incomingFeatures)))",
                 level: .info,
                 category: "Mix"
             )

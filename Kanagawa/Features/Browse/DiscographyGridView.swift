@@ -116,17 +116,9 @@ struct DiscographyGridView: View {
     private func albumGridCard(_ album: AlbumSummary) -> some View {
         NavigationLink(value: album) {
             VStack(alignment: .leading, spacing: 6) {
-                AsyncImage(url: album.artworkURL) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    } else {
-                        Color.secondary.opacity(0.2)
-                    }
-                }
-                .aspectRatio(1, contentMode: .fit)
-                .clipShape(.rect(cornerRadius: 10))
-                .glassEffect(.clear, in: .rect(cornerRadius: 10))
-                .macHoverCard()
+                ArtworkTileView(url: album.artworkURL, cornerRadius: 10)
+                    .glassEffect(.clear, in: .rect(cornerRadius: 10))
+                    .macHoverCard()
 
                 Text(album.title)
                     .font(.subheadline.weight(.medium))

@@ -644,6 +644,10 @@ public actor SwiftyTubeAdapter: MusicBackend {
         }
         guard let card = cardShelves.first else { return nil }
 
+        if let headerItem = parseCardShelfHeaderItem(card) {
+            return headerItem
+        }
+
         for entry in (card["contents"] as? [[String: Any]]) ?? [] {
             if let renderer = entry["musicResponsiveListItemRenderer"] as? [String: Any],
                let item = parseTopSearchItem(renderer) {
@@ -662,6 +666,104 @@ public actor SwiftyTubeAdapter: MusicBackend {
                 return item
             }
         }
+        return nil
+    }
+
+    private static func parseCardShelfHeaderItem(_ card: [String: Any]) -> BrowseItem? {
+        guard let onTap = card["onTap"] as? [String: Any],
+              let title = runsText(card["title"] as? [String: Any])?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              !title.isEmpty else {
+            return nil
+        }
+
+        let subtitleRunDicts = (card["subtitle"] as? [String: Any])?["runs"] as? [[String: Any]] ?? []
+        let subtitleRuns = runsArray(card["subtitle"] as? [String: Any])
+        let subtitleParts = cleanSubtitleParts(subtitleRuns)
+        let artworkURL = ArtworkURLs.artwork(
+            extractThumbnailURL(from: card),
+            at: ArtworkURLs.cardPx
+        ).flatMap(URL.init(string:))
+
+        if let watch = onTap["watchEndpoint"] as? [String: Any],
+           let videoID = watch["videoId"] as? String,
+           !videoID.isEmpty {
+            let musicVideoType = extractMusicVideoType(fromNavigationEndpoint: onTap)
+            if musicVideoType == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE" {
+                return nil
+            }
+            let headerSubtitle = ((card["header"] as? [String: Any])?["musicCardShelfHeaderBasicRenderer"] as? [String: Any])?["subtitle"] as? [String: Any]
+            let meta = extractTrackSubtitleMetadata(from: [
+                subtitleRunDicts,
+                (card["strapline"] as? [String: Any])?["runs"] as? [[String: Any]] ?? [],
+                (card["shortBylineText"] as? [String: Any])?["runs"] as? [[String: Any]] ?? [],
+                (card["longBylineText"] as? [String: Any])?["runs"] as? [[String: Any]] ?? [],
+                headerSubtitle?["runs"] as? [[String: Any]] ?? []
+            ])
+            let artistParts = meta.artist.map { [$0] } ?? []
+            let album = meta.album
+            let duration = meta.duration
+            let subtitleRunDicts = ((card["subtitle"] as? [String: Any])?["runs"] as? [[String: Any]]) ?? []
+            let ids = extractBrowseIDs(from: subtitleRunDicts)
+            return .song(
+                Track(
+                    id: videoID,
+                    title: title,
+                    artist: artistParts.isEmpty ? "Unknown Artist" : artistParts.joined(separator: ", "),
+                    album: album,
+                    duration: duration,
+                    artworkURL: artworkURL ?? URL(string: ArtworkURLs.fallback(for: videoID)),
+                    artistID: ids.artistID,
+                    albumID: ids.albumID,
+                    radioPlaylistID: extractRadioPlaylistID(from: watch),
+                    isAudioTrack: classifyAudioTrack(musicVideoType: musicVideoType),
+                    contentKind: classifyContentKind(musicVideoType: musicVideoType)
+                )
+            )
+        }
+
+        if let browse = onTap["browseEndpoint"] as? [String: Any],
+           let browseID = browse["browseId"] as? String,
+           !browseID.isEmpty {
+            let pageType = ((browse["browseEndpointContextSupportedConfigs"] as? [String: Any])?["browseEndpointContextMusicConfig"] as? [String: Any])?["pageType"] as? String
+            if pageType == "MUSIC_PAGE_TYPE_ARTIST"
+                || pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL"
+                || browseID.hasPrefix("UC")
+                || browseID.hasPrefix("MPLA") {
+                return .artist(
+                    ArtistSummary(
+                        id: browseID,
+                        name: title,
+                        subtitle: subtitleParts.joined(separator: " • "),
+                        artworkURL: artworkURL
+                    )
+                )
+            }
+            if pageType == "MUSIC_PAGE_TYPE_PLAYLIST" || browseID.hasPrefix("VL") {
+                return .playlist(
+                    PlaylistSummary(
+                        id: browseID,
+                        title: title,
+                        author: subtitleParts.first(where: { $0.caseInsensitiveCompare("Playlist") != .orderedSame }),
+                        artworkURL: artworkURL
+                    )
+                )
+            }
+            let artist = subtitleParts.first(where: {
+                !["album", "ep", "single"].contains($0.lowercased())
+            }) ?? subtitleParts.first ?? "Unknown Artist"
+            let year = subtitleParts.last(where: { $0.count == 4 && Int($0) != nil })
+            return .album(
+                AlbumSummary(
+                    id: browseID,
+                    title: title,
+                    artist: artist,
+                    year: year,
+                    artworkURL: artworkURL
+                )
+            )
+        }
+
         return nil
     }
 
@@ -1668,15 +1770,15 @@ public actor SwiftyTubeAdapter: MusicBackend {
 
         let columns = (renderer["flexColumns"] as? [[String: Any]]) ?? []
         let title = extractColumnText(at: 0, in: columns) ?? "Unknown Title"
-        let columnSubtitleRuns = extractColumnRuns(at: 1, in: columns)
-        let subtitleRuns = cleanSubtitleParts(columnSubtitleRuns).contains(where: { !isNonAlbumMetadata($0) })
-            ? columnSubtitleRuns
-            : runsArray(renderer["subtitle"] as? [String: Any])
         var browseIDs: (artistID: String?, albumID: String?) = (nil, nil)
         var explicitAlbum: String?
+        var runSources: [[[String: Any]]] = []
         if columns.count > 1 {
             for index in 1..<columns.count {
                 let colRuns = extractColumnRunDictionaries(at: index, in: columns)
+                if !colRuns.isEmpty {
+                    runSources.append(colRuns)
+                }
                 if browseIDs.artistID == nil || browseIDs.albumID == nil {
                     let colBrowseIDs = extractBrowseIDs(from: colRuns)
                     browseIDs = (
@@ -1689,25 +1791,26 @@ public actor SwiftyTubeAdapter: MusicBackend {
                 }
             }
         }
-
-        var artistParts: [String] = []
-        var album: String?
-        var duration: TimeInterval?
-
-        for part in cleanSubtitleParts(subtitleRuns) {
-            if let parsedDuration = parseDuration(part) {
-                duration = parsedDuration
-                continue
-            }
-            guard !isNonAlbumMetadata(part) else { continue }
-            if artistParts.isEmpty {
-                artistParts.append(part)
-            } else if album == nil {
-                album = part
+        let fallbackRunKeys = ["subtitle", "shortBylineText", "longBylineText"]
+        for key in fallbackRunKeys {
+            if let dict = renderer[key] as? [String: Any],
+               let runs = dict["runs"] as? [[String: Any]],
+               !runs.isEmpty {
+                runSources.append(runs)
+                if browseIDs.artistID == nil || browseIDs.albumID == nil {
+                    let extraIDs = extractBrowseIDs(from: runs)
+                    browseIDs = (
+                        artistID: browseIDs.artistID ?? extraIDs.artistID,
+                        albumID: browseIDs.albumID ?? extraIDs.albumID
+                    )
+                }
             }
         }
 
-        let artist = artistParts.isEmpty ? "Unknown Artist" : artistParts.joined(separator: ", ")
+        let meta = extractTrackSubtitleMetadata(from: runSources)
+        let album = meta.album
+        let duration = meta.duration
+        let artist = meta.artist ?? "Unknown Artist"
         let artworkURL: URL?
         if let rawThumb = extractThumbnailURL(from: renderer),
            let upgraded = ArtworkURLs.artwork(rawThumb, at: ArtworkURLs.cardPx),
@@ -1999,6 +2102,183 @@ public actor SwiftyTubeAdapter: MusicBackend {
             return TimeInterval(components[0] * 60 + components[1])
         }
         return TimeInterval(components[0] * 3600 + components[1] * 60 + components[2])
+    }
+
+    private enum RunEntityKind {
+        case none
+        case artist
+        case album
+    }
+
+    private static func runEntityKind(for run: [String: Any]) -> RunEntityKind {
+        guard let nav = run["navigationEndpoint"] as? [String: Any],
+              let browse = nav["browseEndpoint"] as? [String: Any],
+              let browseID = browse["browseId"] as? String else {
+            return .none
+        }
+        let pageType = ((browse["browseEndpointContextSupportedConfigs"] as? [String: Any])?["browseEndpointContextMusicConfig"] as? [String: Any])?["pageType"] as? String
+        if pageType == "MUSIC_PAGE_TYPE_ARTIST" || pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL" || browseID.hasPrefix("UC") {
+            return .artist
+        }
+        if pageType == "MUSIC_PAGE_TYPE_ALBUM" || browseID.hasPrefix("MPREb_") {
+            return .album
+        }
+        return .none
+    }
+
+    private static func isTrackSubtitleNoise(_ text: String) -> Bool {
+        let lower = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if isNonAlbumMetadata(text) {
+            return true
+        }
+        return ["song", "video", "album", "single", "ep", "playlist", "artist", "music video", "podcast", "episode"].contains(lower)
+    }
+
+    private static func formattedArtistConnector(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+        if trimmed == "," {
+            return ", "
+        }
+        if ["&", "and", "feat.", "feat", "ft.", "ft", "featuring", "with", "x", "/"].contains(lower) {
+            return " \(trimmed) "
+        }
+        return nil
+    }
+
+    private static func isFourDigitYear(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count == 4, let year = Int(trimmed) else { return false }
+        return (1900...2099).contains(year)
+    }
+
+    /// Extracts artist credit, album name, and duration across ordered YouTube Music run arrays,
+    /// preserving multi-artist connectors (`&`, `,`, `feat.`) and falling back across later columns/byline fields.
+    private static func extractTrackSubtitleMetadata(
+        from runSources: [[[String: Any]]]
+    ) -> (artist: String?, album: String?, duration: TimeInterval?) {
+        var resolvedArtist: String?
+        var resolvedAlbum: String?
+        var resolvedDuration: TimeInterval?
+        var fallbackYearArtist: String?
+
+        for runs in runSources where !runs.isEmpty {
+            let hasBullet = runs.contains { run in
+                guard let text = run["text"] as? String else { return false }
+                return text.contains("•") || text.contains("·")
+            }
+
+            if hasBullet {
+                struct BulletSegment {
+                    var text: String = ""
+                    var kind: RunEntityKind = .none
+                }
+                var segments: [BulletSegment] = []
+                var current = BulletSegment()
+
+                func flushSegment() {
+                    let trimmed = current.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        segments.append(BulletSegment(text: trimmed, kind: current.kind))
+                    }
+                    current = BulletSegment()
+                }
+
+                for run in runs {
+                    guard let text = run["text"] as? String, !text.isEmpty else { continue }
+                    let kind = runEntityKind(for: run)
+                    let parts = text
+                        .replacingOccurrences(of: "·", with: "•")
+                        .split(separator: "•", omittingEmptySubsequences: false)
+                    for (idx, piece) in parts.enumerated() {
+                        if idx > 0 {
+                            flushSegment()
+                        }
+                        let chunk = String(piece)
+                        if !chunk.isEmpty {
+                            current.text += chunk
+                            if current.kind == .none && kind != .none {
+                                current.kind = kind
+                            }
+                        }
+                    }
+                }
+                flushSegment()
+
+                for segment in segments {
+                    if let parsedDuration = parseDuration(segment.text) {
+                        if resolvedDuration == nil { resolvedDuration = parsedDuration }
+                        continue
+                    }
+                    guard !isTrackSubtitleNoise(segment.text) else { continue }
+
+                    if segment.kind == .album {
+                        if resolvedAlbum == nil { resolvedAlbum = segment.text }
+                    } else if segment.kind == .artist {
+                        if resolvedArtist == nil { resolvedArtist = segment.text }
+                    } else if isFourDigitYear(segment.text) {
+                        if fallbackYearArtist == nil { fallbackYearArtist = segment.text }
+                    } else if resolvedArtist == nil {
+                        resolvedArtist = segment.text
+                    } else if resolvedAlbum == nil {
+                        resolvedAlbum = segment.text
+                    }
+                }
+            } else {
+                var artistText: String?
+                var pendingConnector: String?
+
+                for run in runs {
+                    guard let rawText = run["text"] as? String else { continue }
+                    let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { continue }
+
+                    if let parsedDuration = parseDuration(trimmed) {
+                        if resolvedDuration == nil { resolvedDuration = parsedDuration }
+                        pendingConnector = nil
+                        continue
+                    }
+                    guard !isTrackSubtitleNoise(trimmed) else {
+                        pendingConnector = nil
+                        continue
+                    }
+
+                    let kind = runEntityKind(for: run)
+                    if kind == .album {
+                        pendingConnector = nil
+                        if resolvedAlbum == nil { resolvedAlbum = trimmed }
+                        continue
+                    }
+
+                    if let connector = formattedArtistConnector(trimmed), artistText != nil {
+                        pendingConnector = connector
+                        continue
+                    }
+
+                    if artistText == nil {
+                        if isFourDigitYear(trimmed) && kind == .none {
+                            if fallbackYearArtist == nil { fallbackYearArtist = trimmed }
+                        } else {
+                            artistText = trimmed
+                        }
+                    } else if let connector = pendingConnector {
+                        artistText = (artistText ?? "") + connector + trimmed
+                        pendingConnector = nil
+                    } else if kind == .artist {
+                        artistText = (artistText ?? "") + ", " + trimmed
+                    } else if resolvedAlbum == nil && !isFourDigitYear(trimmed) {
+                        resolvedAlbum = trimmed
+                    }
+                }
+
+                if resolvedArtist == nil, let artistText {
+                    resolvedArtist = artistText
+                }
+            }
+        }
+
+        return (resolvedArtist ?? fallbackYearArtist, resolvedAlbum, resolvedDuration)
     }
 }
 

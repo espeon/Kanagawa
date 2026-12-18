@@ -340,7 +340,7 @@ final class AudioEngineController: @unchecked Sendable {
                     self.voiceGeneration = generation
                     self.voiceContinuation = continuation
                     self.voiceLevelHandler = onLevel
-                    self.deckMixer.outputVolume = duckMusic ? 0.2 : 1.0
+                    self.deckMixer.outputVolume = duckMusic ? 0.18 : 1.0
 
                     self.voiceNode.scheduleBuffer(
                         pcmBuffer,
@@ -530,8 +530,8 @@ final class AudioEngineController: @unchecked Sendable {
 
     static func normalizeVoicePCMBuffer(
         _ buffer: AVAudioPCMBuffer,
-        targetRMSDb: Float = -13.5,
-        maxBoostDb: Float = 18.0
+        targetRMSDb: Float = -12.5,
+        maxBoostDb: Float = 22.0
     ) {
         let frameCount = Int(buffer.frameLength)
         let channelCount = Int(buffer.format.channelCount)
@@ -539,6 +539,8 @@ final class AudioEngineController: @unchecked Sendable {
             return
         }
 
+        var voicedSumSquares: Double = 0
+        var voicedCount = 0
         var activeSumSquares: Double = 0
         var activeCount = 0
         var totalSumSquares: Double = 0
@@ -550,16 +552,25 @@ final class AudioEngineController: @unchecked Sendable {
                 let s = samples[i]
                 let sq = Double(s * s)
                 totalSumSquares += sq
-                if abs(s) > 0.003 {
+                let mag = abs(s)
+                if mag > 0.012 {
+                    voicedSumSquares += sq
+                    voicedCount += 1
+                }
+                if mag > 0.003 {
                     activeSumSquares += sq
                     activeCount += 1
                 }
             }
         }
 
-        let rms = activeCount > 0
-            ? sqrt(activeSumSquares / Double(activeCount))
-            : sqrt(totalSumSquares / Double(max(totalCount, 1)))
+        let rms: Double = if voicedCount > max(totalCount / 20, 1) {
+            sqrt(voicedSumSquares / Double(voicedCount))
+        } else if activeCount > 0 {
+            sqrt(activeSumSquares / Double(activeCount))
+        } else {
+            sqrt(totalSumSquares / Double(max(totalCount, 1)))
+        }
         guard rms > 1e-6 else { return }
 
         let currentDb = 20.0 * Float(log10(rms))
@@ -709,11 +720,11 @@ final class AudioEngineController: @unchecked Sendable {
             band.bypass = false
         }
 
-        AudioUnitSetParameter(voiceCompressorNode.audioUnit, kDynamicsProcessorParam_Threshold, kAudioUnitScope_Global, 0, -18.0, 0)
-        AudioUnitSetParameter(voiceCompressorNode.audioUnit, kDynamicsProcessorParam_HeadRoom, kAudioUnitScope_Global, 0, 6.0, 0)
-        AudioUnitSetParameter(voiceCompressorNode.audioUnit, kDynamicsProcessorParam_AttackTime, kAudioUnitScope_Global, 0, 0.008, 0)
-        AudioUnitSetParameter(voiceCompressorNode.audioUnit, kDynamicsProcessorParam_ReleaseTime, kAudioUnitScope_Global, 0, 0.12, 0)
-        AudioUnitSetParameter(voiceCompressorNode.audioUnit, kDynamicsProcessorParam_OverallGain, kAudioUnitScope_Global, 0, 3.5, 0)
+        AudioUnitSetParameter(voiceCompressorNode.audioUnit, kDynamicsProcessorParam_Threshold, kAudioUnitScope_Global, 0, -15.0, 0)
+        AudioUnitSetParameter(voiceCompressorNode.audioUnit, kDynamicsProcessorParam_HeadRoom, kAudioUnitScope_Global, 0, 8.0, 0)
+        AudioUnitSetParameter(voiceCompressorNode.audioUnit, kDynamicsProcessorParam_AttackTime, kAudioUnitScope_Global, 0, 0.005, 0)
+        AudioUnitSetParameter(voiceCompressorNode.audioUnit, kDynamicsProcessorParam_ReleaseTime, kAudioUnitScope_Global, 0, 0.14, 0)
+        AudioUnitSetParameter(voiceCompressorNode.audioUnit, kDynamicsProcessorParam_OverallGain, kAudioUnitScope_Global, 0, 4.5, 0)
 
         AudioUnitSetParameter(limiterNode.audioUnit, kDynamicsProcessorParam_Threshold, kAudioUnitScope_Global, 0, -1.0, 0)
         AudioUnitSetParameter(limiterNode.audioUnit, kDynamicsProcessorParam_HeadRoom, kAudioUnitScope_Global, 0, 0.5, 0)

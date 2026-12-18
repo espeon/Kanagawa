@@ -26,6 +26,72 @@ public struct DJLLMConfig: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+public enum DJFeedSourceMode: String, CaseIterable, Codable, Identifiable, Sendable {
+    case auto
+    case homeOnly
+    case commuteOnly
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .auto:
+            "Auto (Commute + Home)"
+        case .homeOnly:
+            "Home (.personalized) Only"
+        case .commuteOnly:
+            "Commute Only"
+        }
+    }
+}
+
+public struct DJCurationConfig: Codable, Equatable, Hashable, Sendable {
+    public var feedSourceMode: DJFeedSourceMode
+    public var personalizedTracksTarget: Int
+    public var tryNewMaxTracks: Int
+    public var radioSeedCount: Int
+    public var radioTracksPerSeed: Int
+    public var maxPerArtist: Int
+    public var maxPerAlbum: Int
+    public var candidateLimit: Int
+    public var includeLooseCommuteTracks: Bool
+
+    public init(
+        feedSourceMode: DJFeedSourceMode = .auto,
+        personalizedTracksTarget: Int = 18,
+        tryNewMaxTracks: Int = 4,
+        radioSeedCount: Int = 1,
+        radioTracksPerSeed: Int = 14,
+        maxPerArtist: Int = 2,
+        maxPerAlbum: Int = 1,
+        candidateLimit: Int = 60,
+        includeLooseCommuteTracks: Bool = true
+    ) {
+        self.feedSourceMode = feedSourceMode
+        self.personalizedTracksTarget = personalizedTracksTarget
+        self.tryNewMaxTracks = tryNewMaxTracks
+        self.radioSeedCount = radioSeedCount
+        self.radioTracksPerSeed = radioTracksPerSeed
+        self.maxPerArtist = maxPerArtist
+        self.maxPerAlbum = maxPerAlbum
+        self.candidateLimit = candidateLimit
+        self.includeLooseCommuteTracks = includeLooseCommuteTracks
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.feedSourceMode = try container.decodeIfPresent(DJFeedSourceMode.self, forKey: .feedSourceMode) ?? .auto
+        self.personalizedTracksTarget = try container.decodeIfPresent(Int.self, forKey: .personalizedTracksTarget) ?? 18
+        self.tryNewMaxTracks = try container.decodeIfPresent(Int.self, forKey: .tryNewMaxTracks) ?? 4
+        self.radioSeedCount = try container.decodeIfPresent(Int.self, forKey: .radioSeedCount) ?? 1
+        self.radioTracksPerSeed = try container.decodeIfPresent(Int.self, forKey: .radioTracksPerSeed) ?? 14
+        self.maxPerArtist = try container.decodeIfPresent(Int.self, forKey: .maxPerArtist) ?? 2
+        self.maxPerAlbum = try container.decodeIfPresent(Int.self, forKey: .maxPerAlbum) ?? 1
+        self.candidateLimit = try container.decodeIfPresent(Int.self, forKey: .candidateLimit) ?? 60
+        self.includeLooseCommuteTracks = try container.decodeIfPresent(Bool.self, forKey: .includeLooseCommuteTracks) ?? true
+    }
+}
+
 public enum DJVoiceProviderKind: String, CaseIterable, Codable, Identifiable, Sendable {
     case none
     case openRouter
@@ -818,8 +884,18 @@ public enum DJCuratorFilter {
         return base.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Spreads candidate tracks across artists, filters/deprioritizes recently served tracks and artists,
-    /// and enforces a per-artist cap before appending overflow tracks only if needed to avoid starvation.
+    public static func normalizedAlbumKey(for track: Track) -> String? {
+        if let albumID = track.albumID?.trimmingCharacters(in: .whitespacesAndNewlines), !albumID.isEmpty {
+            return "id:\(albumID.lowercased())"
+        }
+        if let album = track.album?.trimmingCharacters(in: .whitespacesAndNewlines), !album.isEmpty {
+            return "title:\(album.lowercased())"
+        }
+        return nil
+    }
+
+    /// Spreads candidate tracks across artists and albums, filters/deprioritizes recently served tracks and artists,
+    /// and enforces per-artist/per-album caps before appending overflow tracks only if needed to avoid starvation.
     public static func diversifyCandidates(
         _ tracks: [Track],
         recentlyServedIDs: Set<String> = [],
@@ -827,6 +903,7 @@ public enum DJCuratorFilter {
         recentArtists: [String] = [],
         excludingIDs: Set<String> = [],
         maxPerArtist: Int = 2,
+        maxPerAlbum: Int? = nil,
         minimumBeforeOverflow: Int = 10,
         limit: Int = 60
     ) -> [Track] {
@@ -838,6 +915,7 @@ public enum DJCuratorFilter {
             recentArtists: recentArtists,
             excludingIDs: excludingIDs,
             maxPerArtist: maxPerArtist,
+            maxPerAlbum: maxPerAlbum,
             minimumBeforeOverflow: minimumBeforeOverflow,
             limit: limit,
             using: &rng
@@ -851,6 +929,7 @@ public enum DJCuratorFilter {
         recentArtists: [String] = [],
         excludingIDs: Set<String> = [],
         maxPerArtist: Int = 2,
+        maxPerAlbum: Int? = nil,
         minimumBeforeOverflow: Int = 10,
         limit: Int = 60,
         using generator: inout R
@@ -889,7 +968,9 @@ public enum DJCuratorFilter {
         }
 
         let effectiveCap = max(1, maxPerArtist)
+        let effectiveAlbumCap = maxPerAlbum.map { max(1, $0) }
         var artistCounts: [String: Int] = [:]
+        var albumCounts: [String: Int] = [:]
         var result: [Track] = []
         var deferredOverflow: [Track] = []
 
@@ -908,10 +989,37 @@ public enum DJCuratorFilter {
                     guard result.count < limit else { break }
                     guard var bucket = buckets[key], !bucket.isEmpty else { continue }
                     let currentCount = artistCounts[key, default: 0]
-                    if currentCount < effectiveCap {
-                        let nextTrack = bucket.removeFirst()
+                    guard currentCount < effectiveCap else {
+                        deferredOverflow.append(contentsOf: bucket)
+                        buckets[key] = nil
+                        continue
+                    }
+
+                    // Pick the first track in this artist bucket that still fits the album cap.
+                    var chosenIndex: Int?
+                    if let effectiveAlbumCap {
+                        for idx in bucket.indices {
+                            if let albKey = normalizedAlbumKey(for: bucket[idx]) {
+                                if albumCounts[albKey, default: 0] < effectiveAlbumCap {
+                                    chosenIndex = idx
+                                    break
+                                }
+                            } else {
+                                chosenIndex = idx
+                                break
+                            }
+                        }
+                    } else {
+                        chosenIndex = 0
+                    }
+
+                    if let idx = chosenIndex {
+                        let nextTrack = bucket.remove(at: idx)
                         result.append(nextTrack)
                         artistCounts[key] = currentCount + 1
+                        if let albKey = normalizedAlbumKey(for: nextTrack) {
+                            albumCounts[albKey, default: 0] += 1
+                        }
                         buckets[key] = bucket
                         if !bucket.isEmpty && artistCounts[key, default: 0] < effectiveCap {
                             nextRoundKeys.append(key)
@@ -942,6 +1050,62 @@ public enum DJCuratorFilter {
         }
 
         return Array(result.prefix(limit))
+    }
+
+    /// Selects up to `limit` distinct-artist radio seed tracks, prioritizing fresh (uncooled) artists
+    /// and excluding disallowed, already-served, or previously cooled track IDs.
+    public static func selectRadioSeeds(
+        from candidates: [Track],
+        excludingIDs: Set<String> = [],
+        recentArtists: [String] = [],
+        avoidArtists: [String] = [],
+        allowCoversAndRemixes: Bool = false,
+        limit: Int = 2
+    ) -> [Track] {
+        guard limit > 0 else { return [] }
+        let cooledArtists = Set(
+            recentArtists
+                .map { normalizedArtistKey($0) }
+                .filter { !$0.isEmpty }
+        )
+
+        var seenTrackIDs = Set<String>()
+        var freshByArtist: [Track] = []
+        var cooledByArtist: [Track] = []
+        var seenFreshArtists = Set<String>()
+        var seenCooledArtists = Set<String>()
+
+        for track in candidates {
+            guard !excludingIDs.contains(track.id),
+                  seenTrackIDs.insert(track.id).inserted,
+                  isAllowedTrack(track, avoidArtists: avoidArtists, allowCoversAndRemixes: allowCoversAndRemixes) else {
+                continue
+            }
+            let artistKey = normalizedArtistKey(track.artist)
+            let isCooled = !artistKey.isEmpty && cooledArtists.contains(artistKey)
+            if isCooled {
+                if artistKey.isEmpty || seenCooledArtists.insert(artistKey).inserted {
+                    cooledByArtist.append(track)
+                }
+            } else {
+                if artistKey.isEmpty || seenFreshArtists.insert(artistKey).inserted {
+                    freshByArtist.append(track)
+                }
+            }
+        }
+
+        var selected: [Track] = Array(freshByArtist.prefix(limit))
+        if selected.count < limit {
+            var pickedArtists = Set(selected.map { normalizedArtistKey($0.artist) }.filter { !$0.isEmpty })
+            for candidate in cooledByArtist {
+                guard selected.count < limit else { break }
+                let key = normalizedArtistKey(candidate.artist)
+                if key.isEmpty || pickedArtists.insert(key).inserted {
+                    selected.append(candidate)
+                }
+            }
+        }
+        return selected
     }
 }
 
@@ -1099,6 +1263,52 @@ public struct DJSessionFeedback: Equatable, Sendable {
         if !dislikedTracks.isEmpty {
             let summary = dislikedTracks.suffix(6).map { "\($0.title) — \($0.artist)" }.joined(separator: "; ")
             lines.append("Session dislikes (avoid): \(summary)")
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+public struct DJTasteProfile: Equatable, Sendable {
+    public var topPlayedArtists: [String]
+    public var savedArtists: [String]
+    public var likedTracks: [Track]
+    public var topPlayedTracks: [Track]
+
+    public init(
+        topPlayedArtists: [String] = [],
+        savedArtists: [String] = [],
+        likedTracks: [Track] = [],
+        topPlayedTracks: [Track] = []
+    ) {
+        self.topPlayedArtists = topPlayedArtists
+        self.savedArtists = savedArtists
+        self.likedTracks = likedTracks
+        self.topPlayedTracks = topPlayedTracks
+    }
+
+    public var isEmpty: Bool {
+        topPlayedArtists.isEmpty
+            && savedArtists.isEmpty
+            && likedTracks.isEmpty
+            && topPlayedTracks.isEmpty
+    }
+
+    public func promptSummary() -> String? {
+        guard !isEmpty else { return nil }
+        var lines: [String] = []
+        if !topPlayedArtists.isEmpty {
+            lines.append("Most-played artists (real listening history): \(topPlayedArtists.prefix(12).joined(separator: ", "))")
+        }
+        if !savedArtists.isEmpty {
+            lines.append("Saved library artists: \(savedArtists.prefix(12).joined(separator: ", "))")
+        }
+        if !likedTracks.isEmpty {
+            let summary = likedTracks.prefix(8).map { "\($0.title) — \($0.artist)" }.joined(separator: "; ")
+            lines.append("Liked songs anchor: \(summary)")
+        }
+        if !topPlayedTracks.isEmpty {
+            let summary = topPlayedTracks.prefix(8).map { "\($0.title) — \($0.artist)" }.joined(separator: "; ")
+            lines.append("Frequently played songs: \(summary)")
         }
         return lines.joined(separator: "\n")
     }

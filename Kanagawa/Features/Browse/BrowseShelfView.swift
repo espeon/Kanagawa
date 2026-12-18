@@ -102,15 +102,7 @@ struct BrowseShelfView: View {
                     } label: {
                         HStack(spacing: 12) {
                             ZStack {
-                                AsyncImage(url: track.artworkURL) { phase in
-                                    if let image = phase.image {
-                                        image.resizable().scaledToFill()
-                                    } else {
-                                        Color.secondary.opacity(0.2)
-                                    }
-                                }
-                                .frame(width: 48, height: 48)
-                                .clipShape(.rect(cornerRadius: 7))
+                                ArtworkTileView(url: track.artworkURL, cornerRadius: 7)
 
                                 if isHovered {
                                     Color.black.opacity(0.45)
@@ -274,16 +266,10 @@ struct BrowseShelfView: View {
     @ViewBuilder
     private func artworkImage(url: URL?, isCircle: Bool) -> some View {
         let size: CGFloat = isCircle ? circleSize : squareSize
-        AsyncImage(url: url) { phase in
-            if let image = phase.image {
-                image.resizable().scaledToFill()
-            } else {
-                Color.secondary.opacity(0.2)
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(isCircle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 10)))
-        .glassEffect(.clear, in: isCircle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 10)))
+        let shape = isCircle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 10))
+        ArtworkTileView(url: url, cornerRadius: 10, isCircle: isCircle)
+            .frame(width: size, height: size)
+            .glassEffect(.clear, in: shape)
     }
 }
 

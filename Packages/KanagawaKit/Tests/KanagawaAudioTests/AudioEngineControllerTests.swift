@@ -111,3 +111,39 @@ import Testing
     #expect((envelope.last ?? 0) > 0.65)
     #expect(envelope.allSatisfy { $0 >= 0 && $0 <= 1 })
 }
+
+@Test func voiceNormalizationLiftsUltraQuietPausingTTSSpeechToBroadcastLevel() throws {
+    let format = try #require(
+        AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: false)
+    )
+    let frameCount: AVAudioFrameCount = 9600
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount))
+    buffer.frameLength = frameCount
+
+    // First half simulates low breath/pause noise floor; second half simulates ~ -35 dBFS neural TTS.
+    for ch in 0..<2 {
+        let ptr = try #require(buffer.floatChannelData?[ch])
+        for i in 0..<4800 {
+            ptr[i] = 0.004 * sin(2 * Float.pi * 120 * Float(i) / 48_000)
+        }
+        for i in 4800..<9600 {
+            ptr[i] = 0.025 * sin(2 * Float.pi * 240 * Float(i) / 48_000)
+        }
+    }
+
+    AudioEngineController.normalizeVoicePCMBuffer(buffer)
+
+    let ptr = try #require(buffer.floatChannelData?[0])
+    var speechSumSq: Double = 0
+    var maxAbs: Float = 0
+    for i in 4800..<9600 {
+        let s = ptr[i]
+        speechSumSq += Double(s * s)
+        maxAbs = max(maxAbs, abs(s))
+    }
+    let speechRMSDb = 20.0 * Float(log10(sqrt(speechSumSq / 4800.0)))
+    #expect(speechRMSDb > -16.5)
+    #expect(speechRMSDb < -10.5)
+    #expect(maxAbs <= 0.98)
+}
+

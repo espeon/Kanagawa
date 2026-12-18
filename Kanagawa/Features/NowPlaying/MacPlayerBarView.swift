@@ -191,12 +191,8 @@ struct MacPlayerBarView: View {
                         playbackStore.isNowPlayingPresented = true
                     } label: {
                         ZStack {
-                            AsyncImage(url: track.artworkURL) { phase in
-                                if let image = phase.image {
-                                    image.resizable().scaledToFill()
-                                } else {
-                                    Color.secondary.opacity(0.25)
-                                }
+                            ArtworkTileView(url: track.artworkURL, cornerRadius: 7) {
+                                Color.secondary.opacity(0.25)
                             }
 
                             if isHoveringArtwork {

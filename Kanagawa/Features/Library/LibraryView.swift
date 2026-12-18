@@ -400,18 +400,11 @@ struct LibraryView: View {
     }
 
     private func libraryAddedCard(artworkURL: URL?, title: String, subtitle: String, isSong: Bool = false, isCircle: Bool = false) -> some View {
-        VStack(alignment: isCircle ? .center : .leading, spacing: 7) {
-            AsyncImage(url: artworkURL) { phase in
-                if let image = phase.image {
-                    image.resizable().scaledToFill()
-                } else {
-                    Color.secondary.opacity(0.2)
-                }
-            }
-            .aspectRatio(1, contentMode: .fit)
-            .clipShape(isCircle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 10)))
-            .glassEffect(.clear, in: isCircle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 10)))
-            .macHoverCard(showsPlayBadge: isSong, isCircle: isCircle)
+        let shape = isCircle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 10))
+        return VStack(alignment: isCircle ? .center : .leading, spacing: 7) {
+            ArtworkTileView(url: artworkURL, cornerRadius: 10, isCircle: isCircle)
+                .glassEffect(.clear, in: shape)
+                .macHoverCard(showsPlayBadge: isSong, isCircle: isCircle)
 
             Text(title)
                 .font(.subheadline.weight(.medium))
@@ -450,17 +443,10 @@ struct LibraryView: View {
                                 playbackStore.play(track: track, fromQueue: tracks, startingAt: index)
                             } label: {
                                 VStack(alignment: .leading, spacing: 7) {
-                                    AsyncImage(url: track.artworkURL) { phase in
-                                        if let image = phase.image {
-                                            image.resizable().scaledToFill()
-                                        } else {
-                                            Color.secondary.opacity(0.2)
-                                        }
-                                    }
-                                    .frame(width: cardSide, height: cardSide)
-                                    .clipShape(.rect(cornerRadius: 10))
-                                    .glassEffect(.clear, in: .rect(cornerRadius: 10))
-                                    .macHoverCard(showsPlayBadge: true)
+                                    ArtworkTileView(url: track.artworkURL, cornerRadius: 10)
+                                        .frame(width: cardSide, height: cardSide)
+                                        .glassEffect(.clear, in: .rect(cornerRadius: 10))
+                                        .macHoverCard(showsPlayBadge: true)
 
                                     Text(track.title)
                                         .font(.subheadline.weight(.semibold))
@@ -744,18 +730,11 @@ struct CollectionDetailListView: View {
     }
 
     private func collectionCard(artworkURL: URL?, title: String, subtitle: String, isCircle: Bool = false) -> some View {
-        VStack(alignment: isCircle ? .center : .leading, spacing: 7) {
-            AsyncImage(url: artworkURL) { phase in
-                if let image = phase.image {
-                    image.resizable().scaledToFill()
-                } else {
-                    Color.secondary.opacity(0.2)
-                }
-            }
-            .aspectRatio(1, contentMode: .fit)
-            .clipShape(isCircle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 10)))
-            .glassEffect(.clear, in: isCircle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 10)))
-            .macHoverCard(isCircle: isCircle)
+        let shape = isCircle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 10))
+        return VStack(alignment: isCircle ? .center : .leading, spacing: 7) {
+            ArtworkTileView(url: artworkURL, cornerRadius: 10, isCircle: isCircle)
+                .glassEffect(.clear, in: shape)
+                .macHoverCard(isCircle: isCircle)
 
             Text(title)
                 .font(.subheadline.weight(.medium))

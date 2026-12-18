@@ -738,4 +738,100 @@ private struct DeterministicTestRNG: RandomNumberGenerator {
     #expect(pool.albums.map(\.id) == ["alb1"])
 }
 
+@Test func djCuratorDiversifyCandidatesCapsSameAlbumCollabVariants() {
+    let albumTracks = [
+        Track(id: "a1", title: "Track 1", artist: "Artist A", album: "Shared LP", albumID: "MPREb_shared"),
+        Track(id: "a2", title: "Track 2", artist: "Artist A & Guest B", album: "Shared LP", albumID: "MPREb_shared"),
+        Track(id: "a3", title: "Track 3", artist: "Guest C", album: "Shared LP", albumID: "MPREb_shared"),
+        Track(id: "a4", title: "Track 4", artist: "Artist A", album: "Shared LP", albumID: "MPREb_shared")
+    ]
+    let mixTracks = (1...8).map { idx in
+        Track(
+            id: "m\(idx)",
+            title: "Mix \(idx)",
+            artist: "Mix Artist \(idx)",
+            album: "Album \(idx)",
+            albumID: "MPREb_mix_\(idx)"
+        )
+    }
+
+    var rng = DeterministicTestRNG()
+    let diversified = DJCuratorFilter.diversifyCandidates(
+        albumTracks + mixTracks,
+        maxPerArtist: 2,
+        maxPerAlbum: 1,
+        minimumBeforeOverflow: 8,
+        limit: 20,
+        using: &rng
+    )
+
+    let sharedAlbumCount = diversified.filter { $0.albumID == "MPREb_shared" }.count
+    #expect(sharedAlbumCount == 1)
+    #expect(diversified.count == 9)
+}
+
+@Test func djCuratorSelectRadioSeedsPrioritizesFreshDistinctArtists() {
+    let candidates = [
+        Track(id: "s1", title: "Overplayed Song", artist: "Bruno Major"),
+        Track(id: "s2", title: "Fresh 1A", artist: "Lamp"),
+        Track(id: "s3", title: "Fresh 1B", artist: "Lamp"),
+        Track(id: "s4", title: "Excluded Seed", artist: "Alvvays"),
+        Track(id: "s5", title: "Fresh 2", artist: "Men I Trust"),
+        Track(id: "s6", title: "Avoided Song", artist: "Blocked Band")
+    ]
+
+    let seeds = DJCuratorFilter.selectRadioSeeds(
+        from: candidates,
+        excludingIDs: ["s4"],
+        recentArtists: ["Bruno Major"],
+        avoidArtists: ["Blocked Band"],
+        allowCoversAndRemixes: false,
+        limit: 2
+    )
+
+    #expect(seeds.map(\.id) == ["s2", "s5"])
+}
+
+@Test func djTasteProfileFormatsRealListeningHistoryCleanly() {
+    let empty = DJTasteProfile()
+    #expect(empty.isEmpty)
+    #expect(empty.promptSummary() == nil)
+
+    let profile = DJTasteProfile(
+        topPlayedArtists: ["Lamp", "Ichiko Aoba"],
+        savedArtists: ["Mid-Air Thief"],
+        likedTracks: [Track(id: "l1", title: "Hatachi no Koi", artist: "Lamp")],
+        topPlayedTracks: [Track(id: "p1", title: "These Chains", artist: "Mid-Air Thief")]
+    )
+    #expect(!profile.isEmpty)
+    let summary = profile.promptSummary() ?? ""
+    #expect(summary.contains("Most-played artists"))
+    #expect(summary.contains("Lamp, Ichiko Aoba"))
+    #expect(summary.contains("Saved library artists: Mid-Air Thief"))
+    #expect(summary.contains("Hatachi no Koi — Lamp"))
+    #expect(summary.contains("These Chains — Mid-Air Thief"))
+}
+
+@Test func djCurationConfigDefaultsAndDecodesPartialJSON() throws {
+    let defaults = DJCurationConfig()
+    #expect(defaults.feedSourceMode == .auto)
+    #expect(defaults.personalizedTracksTarget == 18)
+    #expect(defaults.tryNewMaxTracks == 4)
+    #expect(defaults.radioSeedCount == 1)
+    #expect(defaults.radioTracksPerSeed == 14)
+    #expect(defaults.maxPerArtist == 2)
+    #expect(defaults.maxPerAlbum == 1)
+    #expect(defaults.candidateLimit == 60)
+    #expect(defaults.includeLooseCommuteTracks == true)
+
+    let partial = #"{"feedSourceMode":"homeOnly","tryNewMaxTracks":0}"#
+    let decoded = try JSONDecoder().decode(DJCurationConfig.self, from: Data(partial.utf8))
+    #expect(decoded.feedSourceMode == .homeOnly)
+    #expect(decoded.tryNewMaxTracks == 0)
+    #expect(decoded.personalizedTracksTarget == 18)
+    #expect(decoded.candidateLimit == 60)
+}
+
+
+
 

@@ -2485,3 +2485,92 @@ import Testing
     )
     #expect(clearedNeural.tempoDriftBPM == 0.0)
 }
+
+@Test func coldExposedIncomingVocalsSkipLongBasslineTeaseForTightHarmonicBlend() {
+    let fSharpMaj = MusicalKey(pitchClass: 6, isMinor: false) // 2B
+    let iconicOutro = TrackAudioFeatures(
+        trackID: "out_ywiygi",
+        bpm: 129.0,
+        beatConfidence: 0.95,
+        beatOffsetSeconds: 0.0,
+        key: fSharpMaj,
+        leadingSilenceSeconds: 0.0,
+        mixInSeconds: 0.0,
+        energy: 0.81,
+        downbeatOffsetSeconds: 0.0,
+        introVocalPresence: 0.05
+    )
+    let coldVocalOpener = TrackAudioFeatures(
+        trackID: "in_vocal_opener",
+        bpm: 125.0,
+        beatConfidence: 0.94,
+        beatOffsetSeconds: 0.0,
+        key: fSharpMaj,
+        leadingSilenceSeconds: 0.0,
+        mixInSeconds: 0.0,
+        energy: 0.60,
+        downbeatOffsetSeconds: 0.0,
+        introVocalPresence: 1.00
+    )
+
+    let plan = DJTransitionPlanner.plan(
+        outgoing: iconicOutro,
+        incoming: coldVocalOpener,
+        outgoingPosition: 185.0,
+        baseCrossfadeDuration: 8.0,
+        allowIntroSkip: true,
+        allowCreativeEffects: true,
+        outgoingVocalPresence: 0.08,
+        aggression: DJMixStyle.wild.aggression
+    )
+    #expect(plan.mode == .harmonicBeatBlend)
+    #expect(plan.durationSeconds >= 5.5 && plan.durationSeconds <= 8.5)
+    #expect(plan.useBassSwap)
+}
+
+@Test func vocalClashEchoOutTrimsOverlapAndDelaysIncomingVocals() {
+    let dFlatMin = MusicalKey(pitchClass: 1, isMinor: true) // 12A
+    let aMaj = MusicalKey(pitchClass: 9, isMinor: false)    // 11B
+    let outVocalEnd = TrackAudioFeatures(
+        trackID: "out_vocal_end",
+        bpm: 118.0,
+        beatConfidence: 0.91,
+        beatOffsetSeconds: 0.0,
+        key: dFlatMin,
+        leadingSilenceSeconds: 0.0,
+        energy: 0.63,
+        introVocalPresence: 0.19
+    )
+    let inVocalStart = TrackAudioFeatures(
+        trackID: "in_vocal_start",
+        bpm: 99.0,
+        beatConfidence: 0.70,
+        beatOffsetSeconds: 0.0,
+        key: aMaj,
+        leadingSilenceSeconds: 0.0,
+        energy: 0.56,
+        introVocalPresence: 1.00,
+        tempoDriftBPM: 2.3
+    )
+
+    let plan = DJTransitionPlanner.plan(
+        outgoing: outVocalEnd,
+        incoming: inVocalStart,
+        outgoingPosition: 185.0,
+        baseCrossfadeDuration: 6.0,
+        allowIntroSkip: true,
+        allowCreativeEffects: true,
+        outgoingVocalPresence: 0.65,
+        aggression: DJMixStyle.wild.aggression
+    )
+    #expect(plan.mode == .echoOut)
+    #expect(plan.vocalClashDetected)
+    #expect(plan.durationSeconds >= 3.8 && plan.durationSeconds <= 4.5)
+
+    let early = DJTransitionPlanner.mixFrame(progress: 0.25, plan: plan)
+    #expect(early.incomingGain == 0.0)
+    let late = DJTransitionPlanner.mixFrame(progress: 0.65, plan: plan)
+    #expect(late.incomingGain > 0.75)
+}
+
+

@@ -1135,3 +1135,254 @@ private func makeTwoRowCard(
     #expect(parsed[1].album == "LOVE ALL SERVE ALL")
     #expect(parsed[1].albumID == "MPREb_lasa")
 }
+
+@Test func parseTopSearchResultsExtractsCardHeroArtistAndPreservesNestedSongs() {
+    let payload: [String: Any] = [
+        "contents": [
+            "tabbedSearchResultsRenderer": [
+                "tabs": [
+                    [
+                        "tabRenderer": [
+                            "content": [
+                                "sectionListRenderer": [
+                                    "contents": [
+                                        [
+                                            "musicCardShelfRenderer": [
+                                                "title": ["runs": [["text": "Laufey"]]],
+                                                "subtitle": ["runs": [["text": "Artist"], ["text": " • "], ["text": "1.2M monthly audience"]]],
+                                                "onTap": [
+                                                    "browseEndpoint": [
+                                                        "browseId": "UClaufey123",
+                                                        "browseEndpointContextSupportedConfigs": [
+                                                            "browseEndpointContextMusicConfig": [
+                                                                "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                                                            ]
+                                                        ]
+                                                    ]
+                                                ],
+                                                "contents": [
+                                                    makeRenderer(videoID: "trk_lover", title: "Lover Girl", artist: "Laufey", musicVideoType: "MUSIC_VIDEO_TYPE_ATV"),
+                                                    makeRenderer(videoID: "trk_start", title: "From The Start", artist: "Laufey", musicVideoType: "MUSIC_VIDEO_TYPE_ATV")
+                                                ]
+                                            ]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+    let parsed = SwiftyTubeAdapter.parseTopSearchResults(from: payload)
+    #expect(parsed.featuredResult == .artist(ArtistSummary(id: "UClaufey123", name: "Laufey", subtitle: "Artist • 1.2M monthly audience")))
+    let songIDs = parsed.items.compactMap { item -> String? in
+        if case let .song(track) = item { return track.id }
+        return nil
+    }
+    #expect(songIDs == ["trk_lover", "trk_start"])
+}
+
+@Test func parseCollabAndMultiColumnSongArtistsPreserveFullCredit() {
+    let bulletCollabRow: [String: Any] = [
+        "musicResponsiveListItemRenderer": [
+            "flexColumns": [
+                [
+                    "musicResponsiveListItemFlexColumnRenderer": [
+                        "text": ["runs": [["text": "No One Knows"]]]
+                    ]
+                ],
+                [
+                    "musicResponsiveListItemFlexColumnRenderer": [
+                        "text": [
+                            "runs": [
+                                ["text": "Song"],
+                                ["text": " • "],
+                                ["text": "Stephen Sanchez"],
+                                ["text": " & "],
+                                ["text": "Laufey"],
+                                ["text": " • "],
+                                ["text": "3:02"]
+                            ]
+                        ]
+                    ]
+                ]
+            ],
+            "playlistItemData": ["videoId": "song_collab_1"]
+        ]
+    ]
+
+    let multiColumnFallbackRow: [String: Any] = [
+        "musicResponsiveListItemRenderer": [
+            "flexColumns": [
+                [
+                    "musicResponsiveListItemFlexColumnRenderer": [
+                        "text": ["runs": [["text": "No One Knows (Live)"]]]
+                    ]
+                ],
+                [
+                    "musicResponsiveListItemFlexColumnRenderer": [
+                        "text": [
+                            "runs": [
+                                ["text": "Song"],
+                                ["text": " • "],
+                                ["text": "2:55"]
+                            ]
+                        ]
+                    ]
+                ],
+                [
+                    "musicResponsiveListItemFlexColumnRenderer": [
+                        "text": [
+                            "runs": [
+                                ["text": "Stephen Sanchez"],
+                                ["text": " & "],
+                                ["text": "Laufey"]
+                            ]
+                        ]
+                    ]
+                ]
+            ],
+            "playlistItemData": ["videoId": "song_collab_2"]
+        ]
+    ]
+
+    let payload: [String: Any] = [
+        "contents": [
+            "tabbedSearchResultsRenderer": [
+                "tabs": [
+                    [
+                        "tabRenderer": [
+                            "content": [
+                                "sectionListRenderer": [
+                                    "contents": [
+                                        [
+                                            "musicShelfRenderer": [
+                                                "contents": [bulletCollabRow, multiColumnFallbackRow]
+                                            ]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+    let parsed = SwiftyTubeAdapter.parseSongSearchResults(from: payload, audioTracksOnly: false)
+    #expect(parsed.count == 2)
+    #expect(parsed[0].artist == "Stephen Sanchez & Laufey")
+    #expect(parsed[0].album == nil)
+    #expect(parsed[0].duration == 182)
+    #expect(parsed[1].artist == "Stephen Sanchez & Laufey")
+    #expect(parsed[1].duration == 175)
+}
+
+@Test func parseTopSearchCardShelfWatchSongExtractsCollabArtistAndBylineFallback() {
+    let payloadWithSubtitle: [String: Any] = [
+        "contents": [
+            "tabbedSearchResultsRenderer": [
+                "tabs": [
+                    [
+                        "tabRenderer": [
+                            "content": [
+                                "sectionListRenderer": [
+                                    "contents": [
+                                        [
+                                            "musicCardShelfRenderer": [
+                                                "title": ["runs": [["text": "No One Knows"]]],
+                                                "subtitle": [
+                                                    "runs": [
+                                                        ["text": "Song"],
+                                                        ["text": " • "],
+                                                        ["text": "Stephen Sanchez"],
+                                                        ["text": " & "],
+                                                        ["text": "Laufey"],
+                                                        ["text": " • "],
+                                                        ["text": "2:58"]
+                                                    ]
+                                                ],
+                                                "onTap": [
+                                                    "watchEndpoint": ["videoId": "card_collab_1"]
+                                                ]
+                                            ]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+    let payloadWithBylineFallback: [String: Any] = [
+        "contents": [
+            "tabbedSearchResultsRenderer": [
+                "tabs": [
+                    [
+                        "tabRenderer": [
+                            "content": [
+                                "sectionListRenderer": [
+                                    "contents": [
+                                        [
+                                            "musicCardShelfRenderer": [
+                                                "title": ["runs": [["text": "No One Knows"]]],
+                                                "subtitle": [
+                                                    "runs": [
+                                                        ["text": "Song"],
+                                                        ["text": " • "],
+                                                        ["text": "2:58"]
+                                                    ]
+                                                ],
+                                                "shortBylineText": [
+                                                    "runs": [
+                                                        ["text": "Stephen Sanchez"],
+                                                        ["text": " & "],
+                                                        ["text": "Laufey"]
+                                                    ]
+                                                ],
+                                                "onTap": [
+                                                    "watchEndpoint": ["videoId": "card_collab_2"]
+                                                ]
+                                            ]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+    let parsed1 = SwiftyTubeAdapter.parseTopSearchResults(from: payloadWithSubtitle)
+    if case let .song(track1) = parsed1.featuredResult {
+        #expect(track1.id == "card_collab_1")
+        #expect(track1.title == "No One Knows")
+        #expect(track1.artist == "Stephen Sanchez & Laufey")
+        #expect(track1.album == nil)
+        #expect(track1.duration == 178)
+    } else {
+        Issue.record("Expected featuredResult to be .song, got \(String(describing: parsed1.featuredResult))")
+    }
+
+    let parsed2 = SwiftyTubeAdapter.parseTopSearchResults(from: payloadWithBylineFallback)
+    if case let .song(track2) = parsed2.featuredResult {
+        #expect(track2.id == "card_collab_2")
+        #expect(track2.title == "No One Knows")
+        #expect(track2.artist == "Stephen Sanchez & Laufey")
+        #expect(track2.album == nil)
+        #expect(track2.duration == 178)
+    } else {
+        Issue.record("Expected featuredResult to be .song, got \(String(describing: parsed2.featuredResult))")
+    }
+}
+
+

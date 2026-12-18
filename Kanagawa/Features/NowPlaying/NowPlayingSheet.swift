@@ -1090,15 +1090,10 @@ struct NowPlayingSheet: View {
                     playbackStore.activeNowPlayingMode = .artwork
                 }
             } label: {
-                AsyncImage(url: track?.artworkURL) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    } else {
-                        ink.opacity(0.15)
-                    }
+                ArtworkTileView(url: track?.artworkURL, cornerRadius: 8) {
+                    ink.opacity(0.15)
                 }
                 .frame(width: 48, height: 48)
-                .clipShape(.rect(cornerRadius: 8))
             }
             .buttonStyle(.plain)
             .matchedIf(!reduceMotion, id: "np-artwork", in: modeNamespace)

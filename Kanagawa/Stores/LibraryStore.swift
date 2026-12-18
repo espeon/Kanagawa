@@ -61,6 +61,27 @@ final class LibraryStore {
         return rows.map(\.asTrack)
     }
 
+    func topPlayHistory(limit: Int = 30) -> [(track: Track, playCount: Int)] {
+        var descriptor = FetchDescriptor<PlayHistoryEntity>(
+            sortBy: [
+                SortDescriptor(\.playCount, order: .reverse),
+                SortDescriptor(\.lastPlayedAt, order: .reverse)
+            ]
+        )
+        descriptor.fetchLimit = limit
+        let rows = (try? modelContext.fetch(descriptor)) ?? []
+        return rows.map { (track: $0.asTrack, playCount: $0.playCount) }
+    }
+
+    func savedArtistNames(limit: Int = 25) -> [String] {
+        var descriptor = FetchDescriptor<SavedArtistEntity>(
+            sortBy: [SortDescriptor(\.savedAt, order: .reverse)]
+        )
+        descriptor.fetchLimit = limit
+        let rows = (try? modelContext.fetch(descriptor)) ?? []
+        return rows.map(\.name).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
     func savedLikedTracks(limit: Int = 25) -> [Track] {
         var descriptor = FetchDescriptor<SavedTrackEntity>(
             sortBy: [SortDescriptor(\.savedAt, order: .reverse)]

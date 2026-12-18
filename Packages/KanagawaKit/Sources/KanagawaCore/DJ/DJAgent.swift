@@ -283,6 +283,7 @@ public struct DJAgent: Sendable {
         recentSeeds: [String] = [],
         isContinuation: Bool = false,
         sessionFeedback: DJSessionFeedback = DJSessionFeedback(),
+        tasteProfile: DJTasteProfile = DJTasteProfile(),
         nowPlaying: Track?,
         endpoint: String,
         model: String,
@@ -334,6 +335,9 @@ public struct DJAgent: Sendable {
         if hasPersonalizedHomeTracks {
             context.append("Personalized Home tracks (Quick picks / Listen again / Forgotten favorites): available")
         }
+        if let tasteSummary = tasteProfile.promptSummary() {
+            context.append(tasteSummary)
+        }
         if let feedbackSummary = sessionFeedback.promptSummary() {
             context.append(feedbackSummary)
         }
@@ -359,7 +363,7 @@ public struct DJAgent: Sendable {
         Rules:
         - When continuing an active set (Current set theme is present and no overriding Active user direction), choose ONE of two natural radio moves: (a) continue the current theme/vibe (for example "track_radio" from Now playing, or a closely matching For You mix/album), OR (b) pivot gently to an adjacent mood/genre that shares energy, instrumentation, or vibe with the current set (e.g. metal -> hard rock/post-metal, indie rock -> dream pop).
         - Avoid jarring genre whiplash (e.g. metal -> upbeat pop/Christmas) unless explicitly requested in Active user direction.
-        - If Active user direction is empty and not continuing an active set, prioritize Supermixes and personalized Commute / For You mixes ("home_playlist" such as Supermix / My Mixes / Discover Mix / Commute playlists, or "personalized_home" for a Supermix + Try Something New blend, plus "home_album", "track_radio" from Recent/Liked, "liked_rediscovery", "recent_mix"). Rotate away from Recently used seed angles/mixes and Recently overplayed artists instead of repeating the exact same set. Do NOT use "search" or "mood_chip" without an explicit user direction, and never pick generic mainstream/chart/global/holiday music.
+        - If Active user direction is empty and not continuing an active set, strongly favor Supermixes, personalized Home/For You mixes ("home_playlist" such as Supermix / My Mixes / Discover Mix / Personalized playlists, or "personalized_home" for a Supermix + For You blend with light discovery), alongside "track_radio" from Recent/Liked, "liked_rediscovery", and "recent_mix" (use "home_album" only sparingly since sets blend across many albums). Stay grounded in the listener's real taste profile above and avoid picking safe/generic mainstream playlists or unrelated genres. Rotate away from Recently used seed angles/mixes and Recently overplayed artists instead of repeating the exact same set. Do NOT use "search" or "mood_chip" without an explicit user direction, and never pick generic mainstream/chart/global/holiday music.
         - Honor active user direction first (use "search" or "mood_chip" when the user explicitly asked for a specific genre/era/artist/mood).
         - Only use exact browse_id from For You lists, exact params from Mood Chips, or exact track_id from Recent/Liked/Now Playing.
         - Steer away from the style, energy, or artists of quick-skipped or disliked tracks in this session, and lean toward the feel of tracks liked in this session.
@@ -444,6 +448,8 @@ public struct DJAgent: Sendable {
         recentArtists: [String] = [],
         isContinuation: Bool = false,
         sessionFeedback: DJSessionFeedback = DJSessionFeedback(),
+        tasteProfile: DJTasteProfile = DJTasteProfile(),
+        candidateLimit requestedCandidateLimit: Int = 60,
         nowPlaying: Track?,
         endpoint: String,
         model: String,
@@ -453,20 +459,21 @@ public struct DJAgent: Sendable {
             throw DJAgentError.noValidTracksSelected
         }
 
+        let clampedLimit = min(max(12, requestedCandidateLimit), 80)
         let useAppleIntelligence: Bool
         let candidateLimit: Int
         #if canImport(FoundationModels)
         if #available(iOS 26.0, macOS 26.0, visionOS 26.0, *),
            Self.usesAppleIntelligence(endpoint: endpoint, apiKey: apiKey) {
             useAppleIntelligence = true
-            candidateLimit = Self.isAppleIntelligenceUsingOnDeviceOnly ? 18 : 40
+            candidateLimit = Self.isAppleIntelligenceUsingOnDeviceOnly ? min(20, clampedLimit) : clampedLimit
         } else {
             useAppleIntelligence = false
-            candidateLimit = 40
+            candidateLimit = clampedLimit
         }
         #else
         useAppleIntelligence = false
-        candidateLimit = 40
+        candidateLimit = clampedLimit
         #endif
 
         let validIDs = Set(candidates.prefix(candidateLimit).map(\.id))
@@ -516,6 +523,9 @@ public struct DJAgent: Sendable {
         } else if !recentThemes.isEmpty {
             contextLines.append("Recent set themes (avoid repeating): \(recentThemes.joined(separator: "; "))")
         }
+        if let tasteSummary = tasteProfile.promptSummary() {
+            contextLines.append(tasteSummary)
+        }
         if let feedbackSummary = sessionFeedback.promptSummary() {
             contextLines.append(feedbackSummary)
         }
@@ -535,8 +545,9 @@ public struct DJAgent: Sendable {
         - Steer away from the style/energy/artists of session quick-skips and dislikes, and lean toward the feel of session likes.
         - Check track durations: avoid marathon tracks (over ~12-15 minutes, such as 30-60 minute ambient pieces, full-album uploads, or long DJ mixes) unless the user explicitly asks for long-form tracks.
         - When Transition mode is continuation, keep the set either on the current theme/vibe or a smooth adjacent pivot (never jarring genre whiplash like metal -> pop/holiday) unless Active user direction explicitly asks for a sudden change.
-        - Stay grounded in the listener's demonstrated taste (their personalized For You mixes, Albums for You, Daily Discover, recent plays, and liked songs). Never pick generic global chart hits, seasonal/holiday novelty tracks, or mainstream filler that doesn't fit the rest of the listener's personalized candidates unless explicitly requested.
-        - Aim for strong artist variety across the set: pick distinct artists first (at most 1-2 tracks per artist), sprinkle in 1-3 fresh discovery picks when `source: try-new:...` candidates fit the vibe, and avoid repeating Recently rotated artists when strong alternatives exist unless the user specifically asked for them.
+        - Stay grounded in the listener's actual taste profile above (their most-played artists, saved library artists, liked songs, personalized For You/Supermix/Quick picks/Listen again candidates, and `source: radio:...` from those tracks). Do NOT default to canonical or safe mainstream hits of a broad genre (for example famous indie/rock/pop anthems) unless they genuinely match the listener's demonstrated taste or were explicitly requested.
+        - Prefer `source: personalized:...`, `source: for-you:...`, `source: mix:...`, `source: commute:...`, `source: liked:...`, and `source: recent:...` candidates as the backbone of the set. Keep `source: try-new:...` discovery light: at most 0-1 (rarely 2) tracks per set, and only when it closely matches the listener's taste.
+        - Aim for strong artist and album variety across the set: spread across distinct artists and records first (at most 1 track per album and 1-2 tracks per artist unless the user asked for a specific artist/album), and avoid repeating Recently rotated artists when strong alternatives exist unless the user specifically asked for them.
         - Shape a natural energy arc across the set (ease in, build, peak, and breathe) instead of jumping erratically between mellow and intense tracks.
         - Skip covers, remixes, mashups, karaoke, tribute versions, UGC/unofficial reuploads, "slowed + reverb" / "sped up" / "nightcore" / "type beat" / "1 hour" edits, and AI-generated / Suno-style slop unless the user explicitly asked for them. Avoid obviously fake, gimmicky, or SEO-stuffed artist names and prefer authentic artists and official album/single releases.
         - Keep intro_script crisp and natural (1-2 sentences max, sentence case, under 25 words): always anchor to the incoming track/vibe you are introducing (never a post-mortem on the track that just ended), and never recite full tracklists or read every song title aloud. You may optionally use inline expression tags like [chuckle] sparingly.
