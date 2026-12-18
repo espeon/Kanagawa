@@ -5,15 +5,18 @@ public struct DJLLMConfig: Codable, Equatable, Hashable, Sendable {
     public var useTranslationCredentials: Bool
     public var apiEndpoint: String
     public var model: String
+    public var customDirections: String
 
     public init(
         useTranslationCredentials: Bool = true,
         apiEndpoint: String = OpenAICompatibleLyricsTranslator.openRouterEndpoint,
-        model: String = "google/gemini-2.5-flash"
+        model: String = "google/gemini-2.5-flash",
+        customDirections: String = ""
     ) {
         self.useTranslationCredentials = useTranslationCredentials
         self.apiEndpoint = apiEndpoint
         self.model = model
+        self.customDirections = customDirections
     }
 
     public init(from decoder: Decoder) throws {
@@ -23,6 +26,7 @@ public struct DJLLMConfig: Codable, Equatable, Hashable, Sendable {
             ?? OpenAICompatibleLyricsTranslator.openRouterEndpoint
         self.model = try container.decodeIfPresent(String.self, forKey: .model)
             ?? "google/gemini-2.5-flash"
+        self.customDirections = try container.decodeIfPresent(String.self, forKey: .customDirections) ?? ""
     }
 }
 

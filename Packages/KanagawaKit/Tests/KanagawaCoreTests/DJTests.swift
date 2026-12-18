@@ -832,6 +832,19 @@ private struct DeterministicTestRNG: RandomNumberGenerator {
     #expect(decoded.candidateLimit == 60)
 }
 
+@Test func djLLMConfigCustomDirectionsDefaultsAndFormatsHostPrompt() throws {
+    let legacy = #"{"useTranslationCredentials":true,"apiEndpoint":"https://example.com","model":"m"}"#
+    let decoded = try JSONDecoder().decode(DJLLMConfig.self, from: Data(legacy.utf8))
+    #expect(decoded.customDirections.isEmpty)
+
+    #expect(DJAgent.formatHostDirections("") == nil)
+    #expect(DJAgent.formatHostDirections("   \n\t  ") == nil)
+
+    let formatted = DJAgent.formatHostDirections("  Keep it dry and brief.  ")
+    #expect(formatted?.contains("Keep it dry and brief.") == true)
+    #expect(formatted?.contains("Listener directions") == true)
+}
+
 
 
 

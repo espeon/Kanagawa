@@ -116,6 +116,15 @@ public struct DJAgent: Sendable {
     - No AI clichés or overwrought phrasing: NEVER use em dashes or double hyphens; use commas, periods, or short separate sentences instead. Avoid negative parallelism ("not X, it's Y", "less X, more Y"), stacked three-adjective lists ("hazy, wistful, and restless"), purple prose ("tapestry", "soundscape", "sonic journey", "alchemy", "warm hug", "soft static", "drift through"), and assistant filler ("Here's a...", "Got it!", "I've queued...", "Enjoy!").
     """
 
+    public static func formatHostDirections(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return """
+        Listener directions for how you should act and speak (follow these unless they conflict with track-ID safety rules):
+        \(trimmed)
+        """
+    }
+
     public static func deClaudeText(_ raw: String) -> String {
         var text = stripLeakedToolMarkup(from: raw)
         text = text.replacingOccurrences(of: " — ", with: ", ")
@@ -285,6 +294,7 @@ public struct DJAgent: Sendable {
         sessionFeedback: DJSessionFeedback = DJSessionFeedback(),
         tasteProfile: DJTasteProfile = DJTasteProfile(),
         nowPlaying: Track?,
+        customDirections: String = "",
         endpoint: String,
         model: String,
         apiKey: String
@@ -369,6 +379,9 @@ public struct DJAgent: Sendable {
         - Steer away from the style, energy, or artists of quick-skipped or disliked tracks in this session, and lean toward the feel of tracks liked in this session.
         - Never seed from covers, remixes, mashups, karaoke, UGC, music videos, or AI-generated / Suno-style slop; stick to authentic artists and official releases.
         """
+        let fullStrategyPrompt = [systemPrompt, Self.formatHostDirections(customDirections)]
+            .compactMap { $0 }
+            .joined(separator: "\n\n")
 
         let userPrompt = """
         \(context.joined(separator: "\n"))
@@ -393,7 +406,7 @@ public struct DJAgent: Sendable {
         if #available(iOS 26.0, macOS 26.0, visionOS 26.0, *),
            Self.usesAppleIntelligence(endpoint: endpoint, apiKey: apiKey) {
             return try await Self.recommendSeedStrategyWithAppleIntelligence(
-                instructions: systemPrompt,
+                instructions: fullStrategyPrompt,
                 prompt: userPrompt,
                 validChipParams: validChipParams,
                 validTrackIDs: validTrackIDs,
@@ -407,7 +420,7 @@ public struct DJAgent: Sendable {
             "model": model.trimmingCharacters(in: .whitespacesAndNewlines),
             "temperature": 0.7,
             "messages": [
-                ["role": "system", "content": systemPrompt],
+                ["role": "system", "content": fullStrategyPrompt],
                 ["role": "user", "content": userPrompt]
             ]
         ]
@@ -451,6 +464,7 @@ public struct DJAgent: Sendable {
         tasteProfile: DJTasteProfile = DJTasteProfile(),
         candidateLimit requestedCandidateLimit: Int = 60,
         nowPlaying: Track?,
+        customDirections: String = "",
         endpoint: String,
         model: String,
         apiKey: String
@@ -553,6 +567,9 @@ public struct DJAgent: Sendable {
         - Keep intro_script crisp and natural (1-2 sentences max, sentence case, under 25 words): always anchor to the incoming track/vibe you are introducing (never a post-mortem on the track that just ended), and never recite full tracklists or read every song title aloud. You may optionally use inline expression tags like [chuckle] sparingly.
         \(Self.voiceWritingRules)
         """
+        let fullPlanPrompt = [systemPrompt, Self.formatHostDirections(customDirections)]
+            .compactMap { $0 }
+            .joined(separator: "\n\n")
 
         let userPrompt = """
         \(contextLines.joined(separator: "\n"))
@@ -564,7 +581,7 @@ public struct DJAgent: Sendable {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, macOS 26.0, visionOS 26.0, *), useAppleIntelligence {
             return try await Self.planSetWithAppleIntelligence(
-                instructions: systemPrompt,
+                instructions: fullPlanPrompt,
                 prompt: userPrompt,
                 validIDs: validIDs
             )
@@ -575,7 +592,7 @@ public struct DJAgent: Sendable {
             "model": model.trimmingCharacters(in: .whitespacesAndNewlines),
             "temperature": 0.7,
             "messages": [
-                ["role": "system", "content": systemPrompt],
+                ["role": "system", "content": fullPlanPrompt],
                 ["role": "user", "content": userPrompt]
             ]
         ]
@@ -606,6 +623,7 @@ public struct DJAgent: Sendable {
         nextAfterThat: Track?,
         theme: String,
         direction: DJDirection,
+        customDirections: String = "",
         endpoint: String,
         model: String,
         apiKey: String
@@ -632,13 +650,16 @@ public struct DJAgent: Sendable {
         - Otherwise return ONLY the spoken line (plain text, no quotes, no markdown): brief (1-2 short sentences, under 25 words, sentence case), anchored to the incoming track/vibe being introduced (never a post-mortem on the track that just ended).
         \(Self.voiceWritingRules)
         """
+        let fullInterludePrompt = [systemPrompt, Self.formatHostDirections(customDirections)]
+            .compactMap { $0 }
+            .joined(separator: "\n\n")
 
         let userPrompt = context.joined(separator: "\n")
         #if canImport(FoundationModels)
         if #available(iOS 26.0, macOS 26.0, visionOS 26.0, *),
            Self.usesAppleIntelligence(endpoint: endpoint, apiKey: apiKey) {
             return try await Self.planInterludeWithAppleIntelligence(
-                instructions: systemPrompt,
+                instructions: fullInterludePrompt,
                 prompt: userPrompt
             )
         }
@@ -648,7 +669,7 @@ public struct DJAgent: Sendable {
             "model": model.trimmingCharacters(in: .whitespacesAndNewlines),
             "temperature": 0.8,
             "messages": [
-                ["role": "system", "content": systemPrompt],
+                ["role": "system", "content": fullInterludePrompt],
                 ["role": "user", "content": userPrompt]
             ]
         ]
@@ -690,6 +711,7 @@ public struct DJAgent: Sendable {
         userMessage: String,
         history: [DJChatMessage],
         liveStateSummary: String,
+        customDirections: String = "",
         endpoint: String,
         model: String,
         apiKey: String,
@@ -712,12 +734,15 @@ public struct DJAgent: Sendable {
         Live Playback State:
         \(liveStateSummary)
         """
+        let fullChatPrompt = [systemPrompt, Self.formatHostDirections(customDirections)]
+            .compactMap { $0 }
+            .joined(separator: "\n\n")
 
         #if canImport(FoundationModels)
         if #available(iOS 26.0, macOS 26.0, visionOS 26.0, *),
            Self.usesAppleIntelligence(endpoint: endpoint, apiKey: apiKey) {
             return try await Self.chatWithAppleIntelligence(
-                instructions: systemPrompt,
+                instructions: fullChatPrompt,
                 history: history,
                 userMessage: userMessage,
                 executeTool: executeTool
@@ -726,7 +751,7 @@ public struct DJAgent: Sendable {
         #endif
 
         var messages: [[String: Any]] = [
-            ["role": "system", "content": systemPrompt]
+            ["role": "system", "content": fullChatPrompt]
         ]
         for payload in Self.chatHistoryPayloads(from: history) {
             messages.append(payload)

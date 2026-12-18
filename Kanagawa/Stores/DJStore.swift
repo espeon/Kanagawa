@@ -560,6 +560,7 @@ final class DJStore {
             tasteProfile: tasteProfile,
             candidateLimit: effectiveConfig.candidateLimit,
             nowPlaying: playbackStore.currentTrack,
+            customDirections: llmConfig.customDirections,
             endpoint: effectiveLLMEndpoint,
             model: llmConfig.model,
             apiKey: effectiveLLMAPIKey
@@ -666,6 +667,7 @@ final class DJStore {
                 tasteProfile: tasteProfile,
                 candidateLimit: curationConfig.candidateLimit,
                 nowPlaying: playbackStore.currentTrack,
+                customDirections: llmConfig.customDirections,
                 endpoint: effectiveLLMEndpoint,
                 model: llmConfig.model,
                 apiKey: effectiveLLMAPIKey
@@ -917,6 +919,7 @@ final class DJStore {
                 userMessage: trimmed,
                 history: priorHistory,
                 liveStateSummary: snapshot,
+                customDirections: llmConfig.customDirections,
                 endpoint: effectiveLLMEndpoint,
                 model: llmConfig.model,
                 apiKey: effectiveLLMAPIKey
@@ -1065,6 +1068,7 @@ final class DJStore {
                 nextAfterThat: nextAfterThat,
                 theme: currentTheme,
                 direction: direction,
+                customDirections: llmConfig.customDirections,
                 endpoint: effectiveLLMEndpoint,
                 model: llmConfig.model,
                 apiKey: effectiveLLMAPIKey
@@ -1166,6 +1170,7 @@ final class DJStore {
                 tasteProfile: tasteProfile,
                 candidateLimit: curationConfig.candidateLimit,
                 nowPlaying: currentTrack,
+                customDirections: llmConfig.customDirections,
                 endpoint: effectiveLLMEndpoint,
                 model: llmConfig.model,
                 apiKey: effectiveLLMAPIKey
@@ -1905,6 +1910,7 @@ final class DJStore {
                 sessionFeedback: sessionFeedback,
                 tasteProfile: tasteProfile,
                 nowPlaying: anchor,
+                customDirections: llmConfig.customDirections,
                 endpoint: effectiveLLMEndpoint,
                 model: llmConfig.model,
                 apiKey: effectiveLLMAPIKey
