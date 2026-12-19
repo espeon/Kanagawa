@@ -183,6 +183,7 @@ final class DJStore {
     private(set) var reverbTTSDownloadProgress: Double = 0
     private(set) var reverbTTSDownloadLabel = ""
     private(set) var reverbTTSEncoderInstalled = ReverbTTSModelManager.isEncoderInstalled()
+    private(set) var installedReverbTTSEncoderVariant: ReverbEncoderVariant? = ReverbTTSModelManager.installedEncoderVariant()
     private(set) var reverbTTSCustomVoiceReady = ReverbTTSModelManager.hasCustomVoice()
     private(set) var isDownloadingReverbTTSEncoder = false
     private(set) var isEncodingReverbTTSVoice = false
@@ -1372,6 +1373,7 @@ final class DJStore {
         installedReverbTTSVariant = ReverbTTSModelManager.installedVariant()
         reverbTTSModelBytes = ReverbTTSModelManager.installedByteCount()
         reverbTTSEncoderInstalled = ReverbTTSModelManager.isEncoderInstalled()
+        installedReverbTTSEncoderVariant = ReverbTTSModelManager.installedEncoderVariant()
         reverbTTSCustomVoiceReady = ReverbTTSModelManager.hasCustomVoice()
     }
 
@@ -1420,7 +1422,9 @@ final class DJStore {
 
         do {
             await ReverbTTSRuntimeCache.shared.unloadEncoder()
-            try await ReverbTTSModelManager.downloadEncoder { [weak self] progress, label in
+            try await ReverbTTSModelManager.downloadEncoder(
+                variant: voiceConfig.reverbTTSEncoderVariant
+            ) { [weak self] progress, label in
                 Task { @MainActor in
                     self?.reverbTTSEncoderDownloadProgress = progress
                     self?.reverbTTSEncoderDownloadLabel = label
@@ -1462,6 +1466,35 @@ final class DJStore {
         } catch {
             return .failure(error)
         }
+    }
+
+    func importReverbTTSVoiceJSON(from sourceURL: URL) async -> Result<ReverbVoice, Error> {
+        let didStartAccessing = sourceURL.startAccessingSecurityScopedResource()
+        defer {
+            if didStartAccessing {
+                sourceURL.stopAccessingSecurityScopedResource()
+            }
+            refreshReverbTTSModelStatus()
+        }
+        do {
+            let voice = try ReverbTTSModelManager.importCustomVoice(from: sourceURL)
+            await ReverbTTSRuntimeCache.shared.cacheCustomVoice(voice)
+            voiceConfig.reverbTTSUseCustomVoice = true
+            if !voice.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                voiceConfig.reverbTTSCustomTranscript = voice.transcript
+            }
+            if ReverbTTSVoiceOption.supportedLanguages.contains(where: { $0.code == voice.language }) {
+                voiceConfig.reverbTTSCustomLanguage = voice.language
+            }
+            return .success(voice)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    var reverbTTSCustomVoiceExportURL: URL? {
+        let url = ReverbTTSModelManager.customVoiceURL()
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
     func clearReverbTTSCustomVoice() async {

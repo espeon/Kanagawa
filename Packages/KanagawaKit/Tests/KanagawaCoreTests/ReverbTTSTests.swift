@@ -113,6 +113,7 @@ import Testing
     let decoded = try JSONDecoder().decode(DJVoiceConfig.self, from: Data(legacy.utf8))
     #expect(decoded.provider == .pocketTTS)
     #expect(decoded.reverbTTSModelVariant == .int4)
+    #expect(decoded.reverbTTSEncoderVariant == .int8)
     #expect(decoded.reverbTTSVoiceID == "en_female_narrator")
     #expect(decoded.reverbTTSSpeed == 1.0)
     #expect(decoded.reverbTTSUseCustomVoice == false)
@@ -133,4 +134,37 @@ import Testing
     let clip = silence1s + toneHalfS + silence1s + toneHalfS + silence1s
     let measured = ReverbTextPipeline.speechLength(audio: clip)
     #expect(measured >= 1.7 && measured <= 1.9)
+}
+
+@Test func reverbModelManagerImportsCustomVoiceJSONAndRejectsInvalidData() throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("ReverbImportTest-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+    let badFile = tempDir.appendingPathComponent("bad.json")
+    try Data("{}".utf8).write(to: badFile)
+    #expect(throws: Error.self) {
+        _ = try ReverbTTSModelManager.importCustomVoice(from: badFile, to: tempDir)
+    }
+    #expect(!ReverbTTSModelManager.hasCustomVoice(at: tempDir))
+
+    let codes = (0..<16).map(Int64.init)
+    let voice = ReverbVoice(codes: codes, transcript: "Test voice.", language: "en", speechFrames: 2)
+    let goodFile = tempDir.appendingPathComponent("custom_voice.json")
+    try voice.toJSONData().write(to: goodFile)
+
+    let imported = try ReverbTTSModelManager.importCustomVoice(from: goodFile, to: tempDir)
+    #expect(imported == voice)
+    #expect(ReverbTTSModelManager.hasCustomVoice(at: tempDir))
+    let savedData = try Data(contentsOf: ReverbTTSModelManager.customVoiceURL(in: tempDir))
+    #expect(try ReverbVoice.parse(from: savedData) == voice)
+
+    let encoderURL = tempDir.appendingPathComponent("codec_encoder.pte")
+    try Data([0]).write(to: encoderURL)
+    #expect(ReverbTTSModelManager.installedEncoderVariant(at: tempDir) == .int8)
+    try "int4".write(to: tempDir.appendingPathComponent(".encoder_variant"), atomically: true, encoding: .utf8)
+    #expect(ReverbTTSModelManager.installedEncoderVariant(at: tempDir) == .int4)
+    try ReverbTTSModelManager.deleteEncoder(at: tempDir)
+    #expect(ReverbTTSModelManager.installedEncoderVariant(at: tempDir) == nil)
 }

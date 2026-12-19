@@ -239,6 +239,7 @@ public struct DJVoiceConfig: Codable, Equatable, Hashable, Sendable {
     public var pocketTTSUseReferenceAudio: Bool
     public var pocketTTSReferenceAudioPath: String?
     public var reverbTTSModelVariant: ReverbModelVariant
+    public var reverbTTSEncoderVariant: ReverbEncoderVariant
     public var reverbTTSVoiceID: String
     public var reverbTTSSpeed: Double
     public var reverbTTSUseCustomVoice: Bool
@@ -278,6 +279,7 @@ public struct DJVoiceConfig: Codable, Equatable, Hashable, Sendable {
         case pocketTTSUseReferenceAudio
         case pocketTTSReferenceAudioPath
         case reverbTTSModelVariant
+        case reverbTTSEncoderVariant
         case reverbTTSVoiceID
         case reverbTTSSpeed
         case reverbTTSUseCustomVoice
@@ -311,6 +313,7 @@ public struct DJVoiceConfig: Codable, Equatable, Hashable, Sendable {
         pocketTTSUseReferenceAudio: Bool = false,
         pocketTTSReferenceAudioPath: String? = nil,
         reverbTTSModelVariant: ReverbModelVariant = .int4,
+        reverbTTSEncoderVariant: ReverbEncoderVariant = .int8,
         reverbTTSVoiceID: String = ReverbTTSVoiceOption.allVoices[0].id,
         reverbTTSSpeed: Double = 1.0,
         reverbTTSUseCustomVoice: Bool = false,
@@ -341,6 +344,7 @@ public struct DJVoiceConfig: Codable, Equatable, Hashable, Sendable {
         self.pocketTTSUseReferenceAudio = pocketTTSUseReferenceAudio
         self.pocketTTSReferenceAudioPath = pocketTTSReferenceAudioPath
         self.reverbTTSModelVariant = reverbTTSModelVariant
+        self.reverbTTSEncoderVariant = reverbTTSEncoderVariant
         self.reverbTTSVoiceID = reverbTTSVoiceID
         self.reverbTTSSpeed = reverbTTSSpeed
         self.reverbTTSUseCustomVoice = reverbTTSUseCustomVoice
@@ -399,6 +403,8 @@ public struct DJVoiceConfig: Codable, Equatable, Hashable, Sendable {
         self.pocketTTSReferenceAudioPath = try container.decodeIfPresent(String.self, forKey: .pocketTTSReferenceAudioPath)
         self.reverbTTSModelVariant = try container.decodeIfPresent(ReverbModelVariant.self, forKey: .reverbTTSModelVariant)
             ?? .int4
+        self.reverbTTSEncoderVariant = try container.decodeIfPresent(ReverbEncoderVariant.self, forKey: .reverbTTSEncoderVariant)
+            ?? .int8
         self.reverbTTSVoiceID = try container.decodeIfPresent(String.self, forKey: .reverbTTSVoiceID)
             ?? ReverbTTSVoiceOption.allVoices[0].id
         self.reverbTTSSpeed = try container.decodeIfPresent(Double.self, forKey: .reverbTTSSpeed) ?? 1.0
@@ -448,6 +454,7 @@ public struct DJVoiceConfig: Codable, Equatable, Hashable, Sendable {
         try container.encode(pocketTTSUseReferenceAudio, forKey: .pocketTTSUseReferenceAudio)
         try container.encodeIfPresent(pocketTTSReferenceAudioPath, forKey: .pocketTTSReferenceAudioPath)
         try container.encode(reverbTTSModelVariant, forKey: .reverbTTSModelVariant)
+        try container.encode(reverbTTSEncoderVariant, forKey: .reverbTTSEncoderVariant)
         try container.encode(reverbTTSVoiceID, forKey: .reverbTTSVoiceID)
         try container.encode(reverbTTSSpeed, forKey: .reverbTTSSpeed)
         try container.encode(reverbTTSUseCustomVoice, forKey: .reverbTTSUseCustomVoice)

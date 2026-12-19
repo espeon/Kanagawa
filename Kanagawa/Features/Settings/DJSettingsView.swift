@@ -11,7 +11,7 @@ struct DJSettingsView: View {
 
     private static let directionPresets: [(name: String, text: String)] = [
         ("Dry & brief", "Keep lines short and deadpan. One quick sentence max, no hype, skip trivia unless it's genuinely interesting."),
-        ("Late-night radio", "Act like a calm late-night college radio host. Warm, unhurried, understated, and focused on mood and texture."),
+        ("College radio", "Act like a sharp college radio host. Grounded, direct, and focused on mood, texture, and momentum."),
         ("Music nerd", "Share one sharp detail about production, songwriting, era, or how the incoming track connects to the scene."),
         ("Playful", "Be upbeat and light with dry humor, still concise and never cheesy.")
     ]
@@ -24,7 +24,7 @@ struct DJSettingsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     LongFormTextEditor(
                         title: "DJ Directions",
-                        placeholder: "Describe how the DJ should act, speak, and curate sets. e.g. Dry and brief, late-night college radio vibe, skip track trivia, lean toward album cuts.",
+                        placeholder: "Describe how the DJ should act, speak, and curate sets. e.g. Dry and brief, college radio vibe, skip track trivia, lean toward album cuts.",
                         text: $dj.llmConfig.customDirections,
                         minHeight: 120
                     )
@@ -289,6 +289,11 @@ private struct DJVoiceProviderSettingsView: View {
         case inworldClone
         case pocketTTSReference
         case reverbTTSReference
+        case reverbTTSVoiceJSON
+
+        var allowedContentTypes: [UTType] {
+            self == .reverbTTSVoiceJSON ? [.json] : [.audio]
+        }
     }
 
     @State private var isReferenceImporterPresented = false
@@ -397,7 +402,7 @@ private struct DJVoiceProviderSettingsView: View {
         }
         .fileImporter(
             isPresented: $isReferenceImporterPresented,
-            allowedContentTypes: [.audio],
+            allowedContentTypes: audioImportPurpose.allowedContentTypes,
             allowsMultipleSelection: false
         ) { result in
             handleFileImport(result)
@@ -874,9 +879,20 @@ private struct DJVoiceProviderSettingsView: View {
             Toggle("Clone Voice from Reference Audio", isOn: dj.voiceConfig.reverbTTSUseCustomVoice)
 
             if djStore.voiceConfig.reverbTTSUseCustomVoice {
+                Picker("Encoder Variant", selection: dj.voiceConfig.reverbTTSEncoderVariant) {
+                    ForEach(ReverbEncoderVariant.allCases) { variant in
+                        Text(variant.displayName).tag(variant)
+                    }
+                }
+
                 LabeledContent("Cloning Encoder") {
-                    Text(djStore.reverbTTSEncoderInstalled ? "Ready" : "Not Downloaded (~168 MB)")
-                        .foregroundStyle(djStore.reverbTTSEncoderInstalled ? .green : .secondary)
+                    if let installed = djStore.installedReverbTTSEncoderVariant {
+                        Text("\(installed.shortLabel) Ready")
+                            .foregroundStyle(.green)
+                    } else {
+                        Text("Not Downloaded")
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 if djStore.isDownloadingReverbTTSEncoder {
@@ -886,19 +902,23 @@ private struct DJVoiceProviderSettingsView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                } else if !djStore.reverbTTSEncoderInstalled {
-                    Button("Download Voice Cloning Encoder (~168 MB)") {
-                        reverbTTSError = nil
-                        Task {
-                            let result = await djStore.downloadReverbTTSEncoder()
-                            if case let .failure(error) = result {
-                                reverbTTSError = error.localizedDescription
+                } else {
+                    if djStore.installedReverbTTSEncoderVariant != djStore.voiceConfig.reverbTTSEncoderVariant {
+                        Button("Download \(djStore.voiceConfig.reverbTTSEncoderVariant.displayName)") {
+                            reverbTTSError = nil
+                            Task {
+                                let result = await djStore.downloadReverbTTSEncoder()
+                                if case let .failure(error) = result {
+                                    reverbTTSError = error.localizedDescription
+                                }
                             }
                         }
                     }
-                } else {
-                    Button("Delete Cloning Encoder", role: .destructive) {
-                        Task { await djStore.deleteReverbTTSEncoder() }
+
+                    if djStore.reverbTTSEncoderInstalled {
+                        Button("Delete Cloning Encoder", role: .destructive) {
+                            Task { await djStore.deleteReverbTTSEncoder() }
+                        }
                     }
                 }
 
@@ -952,6 +972,20 @@ private struct DJVoiceProviderSettingsView: View {
                     }
                 }
 
+                HStack(spacing: 10) {
+                    Button("Import Voice JSON…") {
+                        requestAudioImport(for: .reverbTTSVoiceJSON)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    if let exportURL = djStore.reverbTTSCustomVoiceExportURL {
+                        ShareLink("Export JSON…", item: exportURL)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                }
+
                 if let reverbTTSCloneStatus {
                     Text(reverbTTSCloneStatus)
                         .font(.caption)
@@ -968,7 +1002,7 @@ private struct DJVoiceProviderSettingsView: View {
             Text("Voice")
         } footer: {
             if djStore.voiceConfig.reverbTTSUseCustomVoice {
-                Text("Cloning requires the optional CoreML encoder (~168 MB), a 1–20s clip, and its exact transcript. The encoded voice is saved on-device when you import the clip.")
+                Text("Encoding on-device requires a CoreML encoder (INT8 or INT4), a 1–20s clip, and its exact transcript. Or import a pre-encoded custom_voice.json with no encoder download.")
             }
         }
 
@@ -1035,6 +1069,19 @@ private struct DJVoiceProviderSettingsView: View {
                         reverbTTSCloneStatus = error.localizedDescription
                     }
                 }
+            case .reverbTTSVoiceJSON:
+                reverbTTSCloneStatus = nil
+                Task {
+                    let importResult = await djStore.importReverbTTSVoiceJSON(from: url)
+                    switch importResult {
+                    case let .success(voice):
+                        reverbTTSCloneSucceeded = true
+                        reverbTTSCloneStatus = String(format: "Imported voice JSON (%.1fs clip).", Double(voice.frameCount) / Double(ReverbTextPipeline.frameRate))
+                    case let .failure(error):
+                        reverbTTSCloneSucceeded = false
+                        reverbTTSCloneStatus = error.localizedDescription
+                    }
+                }
             }
         case let .failure(error):
             switch audioImportPurpose {
@@ -1045,7 +1092,7 @@ private struct DJVoiceProviderSettingsView: View {
                 inworldCloneStatus = error.localizedDescription
             case .pocketTTSReference:
                 pocketTTSError = error.localizedDescription
-            case .reverbTTSReference:
+            case .reverbTTSReference, .reverbTTSVoiceJSON:
                 reverbTTSCloneSucceeded = false
                 reverbTTSCloneStatus = error.localizedDescription
             }

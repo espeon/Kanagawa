@@ -376,10 +376,14 @@ struct MacMainView: View {
                         .padding(.top, 4)
                         .padding(.bottom, 76)
                 case .dj:
-                    DJView()
-                        .padding(.horizontal, 12)
-                        .padding(.top, 4)
-                        .padding(.bottom, 76)
+                    MacDJInspectorView(
+                        onViewQueue: {
+                            withAnimation(uiSpring) {
+                                inspectorMode = .queue
+                            }
+                        }
+                    )
+                    .padding(.bottom, 76)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

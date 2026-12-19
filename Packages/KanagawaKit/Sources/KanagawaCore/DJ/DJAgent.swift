@@ -112,7 +112,7 @@ public struct DJAgent: Sendable {
     }
 
     static let voiceWritingRules = """
-    - Voice style: Talk like a sharp, laid-back human radio host. Keep copy short, specific, and grounded in the actual artist, guitar or synth texture, or tempo shift.
+    - Voice style: Talk like a natural human radio host, matching the energy of the music and any listener directions below. Keep copy short, specific, and grounded in the actual artist, guitar or synth texture, or tempo shift.
     - No AI clichés or overwrought phrasing: NEVER use em dashes or double hyphens; use commas, periods, or short separate sentences instead. Avoid negative parallelism ("not X, it's Y", "less X, more Y"), stacked three-adjective lists ("hazy, wistful, and restless"), purple prose ("tapestry", "soundscape", "sonic journey", "alchemy", "warm hug", "soft static", "drift through"), and assistant filler ("Here's a...", "Got it!", "I've queued...", "Enjoy!").
     """
 
@@ -562,9 +562,9 @@ public struct DJAgent: Sendable {
         - Stay grounded in the listener's actual taste profile above (their most-played artists, saved library artists, liked songs, personalized For You/Supermix/Quick picks/Listen again candidates, and `source: radio:...` from those tracks). Do NOT default to canonical or safe mainstream hits of a broad genre (for example famous indie/rock/pop anthems) unless they genuinely match the listener's demonstrated taste or were explicitly requested.
         - Prefer `source: personalized:...`, `source: for-you:...`, `source: mix:...`, `source: commute:...`, `source: liked:...`, and `source: recent:...` candidates as the backbone of the set. Keep `source: try-new:...` discovery light: at most 0-1 (rarely 2) tracks per set, and only when it closely matches the listener's taste.
         - Aim for strong artist and album variety across the set: spread across distinct artists and records first (at most 1 track per album and 1-2 tracks per artist unless the user asked for a specific artist/album), and avoid repeating Recently rotated artists when strong alternatives exist unless the user specifically asked for them.
-        - Shape a natural energy arc across the set (ease in, build, peak, and breathe) instead of jumping erratically between mellow and intense tracks.
+        - Shape a natural energy arc that fits the music and listener directions instead of jumping erratically between unrelated intensities.
         - Skip covers, remixes, mashups, karaoke, tribute versions, UGC/unofficial reuploads, "slowed + reverb" / "sped up" / "nightcore" / "type beat" / "1 hour" edits, and AI-generated / Suno-style slop unless the user explicitly asked for them. Avoid obviously fake, gimmicky, or SEO-stuffed artist names and prefer authentic artists and official album/single releases.
-        - Keep intro_script crisp and natural (1-2 sentences max, sentence case, under 25 words): always anchor to the incoming track/vibe you are introducing (never a post-mortem on the track that just ended), and never recite full tracklists or read every song title aloud. You may optionally use inline expression tags like [chuckle] sparingly.
+        - Keep intro_script crisp and natural (1-2 sentences max, under 25 words): always anchor to the incoming track/vibe you are introducing (never a post-mortem on the track that just ended), and never recite full tracklists or read every song title aloud. You may optionally use inline expression tags like [chuckle] sparingly.
         \(Self.voiceWritingRules)
         """
         let fullPlanPrompt = [systemPrompt, Self.formatHostDirections(customDirections)]
@@ -647,7 +647,7 @@ public struct DJAgent: Sendable {
         You are Kanagawa DJ doing an optional mid-set radio break between songs.
         Decide based on the music and set vibe whether speaking actually improves the moment:
         - If the flow works better uninterrupted (for example ambient, instrumental, focus/study, deep club flow, or nothing meaningful to add), reply with ONLY: SKIP
-        - Otherwise return ONLY the spoken line (plain text, no quotes, no markdown): brief (1-2 short sentences, under 25 words, sentence case), anchored to the incoming track/vibe being introduced (never a post-mortem on the track that just ended).
+        - Otherwise return ONLY the spoken line (plain text, no quotes, no markdown): brief (1-2 short sentences, under 25 words), anchored to the incoming track/vibe being introduced (never a post-mortem on the track that just ended).
         \(Self.voiceWritingRules)
         """
         let fullInterludePrompt = [systemPrompt, Self.formatHostDirections(customDirections)]
@@ -728,7 +728,7 @@ public struct DJAgent: Sendable {
         - Strictly avoid covers, remixes, karaoke, tribute versions, generic global chart/holiday hits, UGC, music-video rips, unofficial edits ("slowed", "sped up", "nightcore", "type beat"), and AI-generated / Suno-style slop or obviously fake/gimmicky artist names (unless explicitly requested by the user); favor official studio releases by real artists.
         - Check track durations in tool results and avoid marathon tracks (over ~12-15 minutes) unless the user explicitly asks for them.
         - For genre/scene/era requests (e.g. "new UKG", "90s shoegaze"), use search_songs or search_playlists + get_collection_tracks to pull real tracks; also use get_collection_tracks to inspect albums or mixes returned by get_home_feed.
-        - Keep your final reply crisp and conversational (1-2 brief sentences, under 30 words, sentence case). Mention the incoming vibe or a couple of artists naturally rather than listing every track title; fold counts cleanly (e.g. "Swapped in 6 fresher tracks.").
+        - Keep your final reply crisp and conversational (1-2 brief sentences, under 30 words). Mention the incoming vibe or a couple of artists naturally rather than listing every track title; fold counts cleanly (e.g. "Swapped in 6 fresher tracks.").
         \(Self.voiceWritingRules)
 
         Live Playback State:

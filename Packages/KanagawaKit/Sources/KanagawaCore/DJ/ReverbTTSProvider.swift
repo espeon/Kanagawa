@@ -28,6 +28,38 @@ public enum ReverbModelVariant: String, CaseIterable, Codable, Identifiable, Sen
     }
 }
 
+public enum ReverbEncoderVariant: String, CaseIterable, Codable, Identifiable, Sendable {
+    case int8
+    case int4
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .int8:
+            "CoreML INT8 (~176 MB)"
+        case .int4:
+            "CoreML INT4 (~136 MB)"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .int8: "INT8"
+        case .int4: "INT4"
+        }
+    }
+
+    var remoteEncoderPath: String {
+        switch self {
+        case .int8:
+            "encoder/coreml/int8/codec_encoder_coreml_int8.pte"
+        case .int4:
+            "encoder/coreml/int4/codec_encoder_coreml_int4.pte"
+        }
+    }
+}
+
 public struct ReverbTTSVoiceOption: Identifiable, Hashable, Sendable {
     public let id: String
     public let displayName: String
@@ -449,8 +481,8 @@ public enum ReverbTTSModelManager {
     private static let customVoiceFilename = "custom_voice.json"
     private static let tokenizerFilename = "tokenizer.json"
     private static let variantMarkerFilename = ".variant"
+    private static let encoderVariantMarkerFilename = ".encoder_variant"
     private static let remoteCodecDecoderPath = "decoder/coreml/int8/codec_decoder_coreml_int8.pte"
-    private static let remoteCodecEncoderPath = "encoder/coreml/int8/codec_encoder_coreml_int8.pte"
 
     public static var defaultDirectoryURL: URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -471,6 +503,16 @@ public enum ReverbTTSModelManager {
 
     public static func isEncoderInstalled(at directory: URL = defaultDirectoryURL) -> Bool {
         FileManager.default.fileExists(atPath: codecEncoderURL(in: directory).path)
+    }
+
+    public static func installedEncoderVariant(at directory: URL = defaultDirectoryURL) -> ReverbEncoderVariant? {
+        guard isEncoderInstalled(at: directory) else { return nil }
+        let marker = directory.appendingPathComponent(encoderVariantMarkerFilename)
+        if let raw = try? String(contentsOf: marker, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+           let parsed = ReverbEncoderVariant(rawValue: raw) {
+            return parsed
+        }
+        return .int8
     }
 
     public static func hasCustomVoice(at directory: URL = defaultDirectoryURL) -> Bool {
@@ -558,16 +600,17 @@ public enum ReverbTTSModelManager {
     }
 
     public static func downloadEncoder(
+        variant: ReverbEncoderVariant = .int8,
         to directory: URL = defaultDirectoryURL,
         session: URLSession = .shared,
         onProgress: @escaping @Sendable (Double, String) -> Void
     ) async throws {
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
-        guard let url = URL(string: "\(codecRepoBaseURL)/\(remoteCodecEncoderPath)") else {
+        guard let url = URL(string: "\(codecRepoBaseURL)/\(variant.remoteEncoderPath)") else {
             throw ReverbTTSError.downloadFailed("Invalid encoder URL")
         }
-        onProgress(0.05, "Codec encoder (CoreML int8, ~168 MB)")
+        onProgress(0.05, "Codec encoder (\(variant.displayName))")
         let (tempURL, response) = try await session.download(from: url)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             try? fm.removeItem(at: tempURL)
@@ -578,14 +621,33 @@ public enum ReverbTTSModelManager {
             try fm.removeItem(at: destination)
         }
         try fm.moveItem(at: tempURL, to: destination)
-        onProgress(1.0, "Codec encoder ready")
+        let marker = directory.appendingPathComponent(encoderVariantMarkerFilename)
+        try variant.rawValue.write(to: marker, atomically: true, encoding: .utf8)
+        onProgress(1.0, "Codec encoder ready (\(variant.shortLabel))")
     }
 
     public static func deleteEncoder(at directory: URL = defaultDirectoryURL) throws {
+        let fm = FileManager.default
         let url = codecEncoderURL(in: directory)
-        if FileManager.default.fileExists(atPath: url.path) {
-            try FileManager.default.removeItem(at: url)
+        if fm.fileExists(atPath: url.path) {
+            try fm.removeItem(at: url)
         }
+        let marker = directory.appendingPathComponent(encoderVariantMarkerFilename)
+        if fm.fileExists(atPath: marker.path) {
+            try fm.removeItem(at: marker)
+        }
+    }
+
+    public static func importCustomVoice(
+        from sourceURL: URL,
+        to directory: URL = defaultDirectoryURL
+    ) throws -> ReverbVoice {
+        let data = try Data(contentsOf: sourceURL)
+        let voice = try ReverbVoice.parse(from: data)
+        let destination = customVoiceURL(in: directory)
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try voice.toJSONData().write(to: destination, options: .atomic)
+        return voice
     }
 
     public static func deleteCustomVoice(at directory: URL = defaultDirectoryURL) throws {
@@ -607,7 +669,7 @@ public enum ReverbTTSModelManager {
         directory.appendingPathComponent(codecEncoderFilename)
     }
 
-    static func customVoiceURL(in directory: URL) -> URL {
+    public static func customVoiceURL(in directory: URL = defaultDirectoryURL) -> URL {
         directory.appendingPathComponent("voices/\(customVoiceFilename)")
     }
 
@@ -655,6 +717,10 @@ public actor ReverbTTSRuntimeCache {
 
     public func invalidateCustomVoice(in modelDirectory: URL = ReverbTTSModelManager.defaultDirectoryURL) {
         voiceCache.removeValue(forKey: "\(modelDirectory.path):custom_voice")
+    }
+
+    public func cacheCustomVoice(_ voice: ReverbVoice, in modelDirectory: URL = ReverbTTSModelManager.defaultDirectoryURL) {
+        voiceCache["\(modelDirectory.path):custom_voice"] = voice
     }
 
     public func encodeAndSaveCustomVoice(
