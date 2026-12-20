@@ -98,6 +98,21 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+namespace_headers() {
+    local xcf="$1"
+    local slice headers_dir target_dir file
+    for slice in macos-arm64 ios-arm64 ios-arm64-simulator; do
+        headers_dir="${xcf}/${slice}/Headers"
+        target_dir="${headers_dir}/pocket_tts_iosFFI"
+        for file in pocket_tts_iosFFI.h module.modulemap; do
+            if [[ -f "${headers_dir}/${file}" ]]; then
+                mkdir -p "$target_dir"
+                mv "${headers_dir}/${file}" "${target_dir}/${file}"
+            fi
+        done
+    done
+}
+
 validate_xcframework() {
     local xcf="$1"
     local required=(
@@ -105,10 +120,12 @@ validate_xcframework() {
         "${xcf}/macos-arm64/libpocket_tts_ios.a"
         "${xcf}/ios-arm64/libpocket_tts_ios.a"
         "${xcf}/ios-arm64-simulator/libpocket_tts_ios.a"
-        "${xcf}/macos-arm64/Headers/pocket_tts_iosFFI.h"
-        "${xcf}/macos-arm64/Headers/module.modulemap"
-        "${xcf}/ios-arm64/Headers/pocket_tts_iosFFI.h"
-        "${xcf}/ios-arm64-simulator/Headers/pocket_tts_iosFFI.h"
+        "${xcf}/macos-arm64/Headers/pocket_tts_iosFFI/pocket_tts_iosFFI.h"
+        "${xcf}/macos-arm64/Headers/pocket_tts_iosFFI/module.modulemap"
+        "${xcf}/ios-arm64/Headers/pocket_tts_iosFFI/pocket_tts_iosFFI.h"
+        "${xcf}/ios-arm64/Headers/pocket_tts_iosFFI/module.modulemap"
+        "${xcf}/ios-arm64-simulator/Headers/pocket_tts_iosFFI/pocket_tts_iosFFI.h"
+        "${xcf}/ios-arm64-simulator/Headers/pocket_tts_iosFFI/module.modulemap"
     )
     local path
     for path in "${required[@]}"; do
@@ -216,6 +233,11 @@ if [[ "$MODE" == "download" ]]; then
         FOUND_XCF="${UNPACK_DIR}/PocketTTS.xcframework"
     else
         FOUND_XCF="$(find "$UNPACK_DIR" -maxdepth 3 -type d -name "PocketTTS.xcframework" | head -n 1 || true)"
+    fi
+
+    if [[ -n "$FOUND_XCF" ]]; then
+        # Avoid ProcessXCFramework colliding on include/module.modulemap with executorch.xcframework.
+        namespace_headers "$FOUND_XCF"
     fi
 
     if [[ -z "$FOUND_XCF" ]] || ! validate_xcframework "$FOUND_XCF"; then
@@ -358,7 +380,7 @@ PYEOF
 cp -R "${SCRIPT_DIR}/pockettts-ffi" "$FFI_DIR"
 
 OUTPUT_DIR="${FFI_DIR}/target/xcframework"
-mkdir -p "${OUTPUT_DIR}/headers" "${OUTPUT_DIR}/bindings"
+mkdir -p "${OUTPUT_DIR}/headers/pocket_tts_iosFFI" "${OUTPUT_DIR}/bindings"
 
 pushd "$FFI_DIR" >/dev/null
 for target in "${RUST_TARGETS[@]}"; do
@@ -369,13 +391,13 @@ done
 echo "Generating UniFFI Swift bindings..."
 cargo run --bin uniffi-bindgen generate src/pocket_tts.udl --language swift --out-dir "${OUTPUT_DIR}/bindings"
 
-cat > "${OUTPUT_DIR}/headers/module.modulemap" <<'EOF'
+cat > "${OUTPUT_DIR}/headers/pocket_tts_iosFFI/module.modulemap" <<'EOF'
 module pocket_tts_iosFFI {
     header "pocket_tts_iosFFI.h"
     export *
 }
 EOF
-cp "${OUTPUT_DIR}/bindings/pocket_tts_iosFFI.h" "${OUTPUT_DIR}/headers/"
+cp "${OUTPUT_DIR}/bindings/pocket_tts_iosFFI.h" "${OUTPUT_DIR}/headers/pocket_tts_iosFFI/"
 
 echo "Assembling PocketTTS.xcframework..."
 xcodebuild -create-xcframework \
