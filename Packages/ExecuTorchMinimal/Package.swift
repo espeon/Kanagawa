@@ -23,7 +23,7 @@ let package = Package(
         ),
         .library(
             name: "backend_mlx",
-            targets: ["backend_mlx_with_dependencies"]
+            targets: ["backend_mlx_with_dependencies", "MLXMemoryControl"]
         ),
         .library(
             name: "backend_coreml",
@@ -76,6 +76,15 @@ let package = Package(
                 .linkedFramework("Metal"),
                 .linkedFramework("Foundation"),
                 .linkedFramework("QuartzCore")
+            ]
+        ),
+        .target(
+            name: "MLXMemoryControl",
+            dependencies: ["backend_mlx"],
+            path: "Sources/MLXMemoryControl",
+            publicHeadersPath: "include",
+            linkerSettings: [
+                .linkedLibrary("c++")
             ]
         ),
         .target(

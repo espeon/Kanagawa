@@ -2,6 +2,9 @@ import Foundation
 #if canImport(ExecuTorch)
 import ExecuTorch
 #endif
+#if canImport(MLXMemoryControl)
+import MLXMemoryControl
+#endif
 
 public enum ReverbModelVariant: String, CaseIterable, Codable, Identifiable, Sendable {
     case int4
@@ -685,6 +688,33 @@ public enum ReverbTTSModelManager {
 
 public actor ReverbTTSRuntimeCache {
     public static let shared = ReverbTTSRuntimeCache()
+    public static let mlxCacheLimitBytes = 64 * 1024 * 1024
+
+    public static func configureMLXCacheLimit(_ bytes: Int = mlxCacheLimitBytes) {
+        #if canImport(MLXMemoryControl)
+        _ = et_mlx_set_cache_limit(max(0, bytes))
+        #endif
+    }
+
+    public static func clearMLXCache() {
+        #if canImport(MLXMemoryControl)
+        et_mlx_clear_cache()
+        #endif
+    }
+
+    public static func mlxCacheMemoryBytes() -> Int {
+        #if canImport(MLXMemoryControl)
+        return Int(et_mlx_get_cache_memory())
+        #else
+        return 0
+        #endif
+    }
+
+    public static func setMLXMetallibPathForTesting(_ path: String) {
+        #if canImport(MLXMemoryControl)
+        path.withCString { et_mlx_set_metallib_path($0) }
+        #endif
+    }
 
     private var loadedDirectoryPath: String?
     #if canImport(ExecuTorch) && !targetEnvironment(simulator)
@@ -698,14 +728,20 @@ public actor ReverbTTSRuntimeCache {
 
     public func unload() {
         #if canImport(ExecuTorch) && !targetEnvironment(simulator)
+        let hadBackbone = backbone != nil
         backbone = nil
         decoder = nil
         encoder = nil
         encoderDirectoryPath = nil
+        #else
+        let hadBackbone = false
         #endif
         tokenizer = nil
         voiceCache.removeAll()
         loadedDirectoryPath = nil
+        if hadBackbone {
+            Self.clearMLXCache()
+        }
     }
 
     public func unloadEncoder() {
@@ -800,6 +836,7 @@ public actor ReverbTTSRuntimeCache {
         throw ReverbTTSError.runtimeUnavailable
         #else
         let (activeBackbone, activeDecoder, activeTokenizer) = try ensureLoaded(at: modelDirectory)
+        defer { Self.clearMLXCache() }
         let voice = try loadVoice(id: voiceID, useCustomVoice: useCustomVoice, in: modelDirectory)
         let clampedSpeed = min(max(speed, 0.5), 2.0)
         let paceFrames = voice.speechFrames ?? voice.frameCount
@@ -901,6 +938,7 @@ public actor ReverbTTSRuntimeCache {
             if pauseSamples > 0 {
                 combinedSamples.append(contentsOf: repeatElement(0, count: pauseSamples))
             }
+            Self.clearMLXCache()
         }
 
         guard !combinedSamples.isEmpty else {
@@ -934,6 +972,7 @@ public actor ReverbTTSRuntimeCache {
         unload()
         let newBackbone = Module(filePath: ReverbTTSModelManager.backboneURL(in: directory).path, loadMode: .mmap)
         try newBackbone.load("prefill")
+        Self.configureMLXCacheLimit()
         try newBackbone.load("step")
         try newBackbone.load("polish")
 

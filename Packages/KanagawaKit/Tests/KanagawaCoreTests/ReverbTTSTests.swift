@@ -168,3 +168,28 @@ import Testing
     try ReverbTTSModelManager.deleteEncoder(at: tempDir)
     #expect(ReverbTTSModelManager.installedEncoderVariant(at: tempDir) == nil)
 }
+
+@Test
+func reverbMLXCacheControlLinksAndClears() {
+    // Safe before backend_mlx registers the metallib path.
+    ReverbTTSRuntimeCache.configureMLXCacheLimit(16 * 1024 * 1024)
+    ReverbTTSRuntimeCache.clearMLXCache()
+    #expect(ReverbTTSRuntimeCache.mlxCacheMemoryBytes() == 0)
+
+    let repoRoot = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent() // KanagawaCoreTests
+        .deletingLastPathComponent() // Tests
+        .deletingLastPathComponent() // KanagawaKit
+        .deletingLastPathComponent() // Packages
+    let metallibCandidates = [
+        Bundle.main.bundleURL.appendingPathComponent("executorch_backend_mlx_resources.bundle/mlx-macos.metallib"),
+        repoRoot.appendingPathComponent("ExecuTorchMinimal/Sources/backend_mlx_resources/mlx-macos.metallib")
+    ]
+    if let metallibURL = metallibCandidates.first(where: { FileManager.default.fileExists(atPath: $0.path) }) {
+        ReverbTTSRuntimeCache.setMLXMetallibPathForTesting(metallibURL.path)
+        ReverbTTSRuntimeCache.configureMLXCacheLimit(16 * 1024 * 1024)
+        ReverbTTSRuntimeCache.clearMLXCache()
+        #expect(ReverbTTSRuntimeCache.mlxCacheMemoryBytes() == 0)
+        ReverbTTSRuntimeCache.configureMLXCacheLimit()
+    }
+}
